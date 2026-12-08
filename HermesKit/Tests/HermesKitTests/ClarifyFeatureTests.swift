@@ -535,13 +535,15 @@ struct ClarifyFeatureTests {
     await store.receive(\.legacyRespondFailed) {
       $0.transcript = [ChatRow(id: self.uuid(0), kind: .status(kind: "clarify", text: "Failed to send"))]
       $0.errorBanner = "Failed to send the clarify response."
+      $0.present(.clarify(request)) // #204: answerable again, fresh token
     }
     #expect(calls.value == 1)
   }
 
   @Test func legacyClarifyFailureSurfaces() async {
+    let request = ClarifyRequest(requestID: "c1", question: "Which file?")
     var initial = readyState()
-    initial.present(.clarify(ClarifyRequest(requestID: "c1", question: "Which file?")))
+    initial.present(.clarify(request))
     let store = TestStore(initialState: initial) { ChatFeature() } withDependencies: {
       $0.uuid = .incrementing
       $0.hermesGateway.send = { @Sendable method, _ in throw GatewayError.timedOut(method: method) }
@@ -550,10 +552,15 @@ struct ClarifyFeatureTests {
       $0.pendingInteraction = nil
       $0.transcript = [ChatRow(id: self.uuid(0), kind: .status(kind: "clarify", text: "notes.md"))]
     }
+    let token = store.state.pendingInteractionToken
     await store.receive(\.legacyRespondFailed) {
       $0.transcript = [ChatRow(id: self.uuid(0), kind: .status(kind: "clarify", text: "Failed to send"))]
       $0.errorBanner = "Failed to send the clarify response."
+      // #204: a legacy clarify card survives turn end, so it comes back whatever the turn
+      // state, with a fresh token.
+      $0.present(.clarify(request))
     }
+    #expect(store.state.pendingInteractionToken == token + 1)
   }
 
   // MARK: - v7 sudo / secret server requests
@@ -705,6 +712,7 @@ struct ClarifyFeatureTests {
     await store.receive(\.legacyRespondFailed) {
       $0.transcript = [ChatRow(id: self.uuid(0), kind: .status(kind: "secret", text: "Failed to send"))]
       $0.errorBanner = kind == .sudo ? "Failed to send the password." : "Failed to send the secret."
+      $0.present(.secret(kind, SecretPrompt(requestID: "s1"))) // #204: fresh token, empty field
     }
     assertValueNeverStored(store.state)
   }

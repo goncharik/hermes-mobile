@@ -567,6 +567,7 @@ struct ChatInteractionTests {
       $0.pendingInteraction = nil
       $0.expectsPendingApproval = false
       $0.transcript = [ChatRow(id: self.uuid(0), kind: .status(kind: "approval", text: "Approved"))]
+      $0.legacyApprovalAnswersThisTurn = [self.uuid(0)]
     }
     await store.finish()
 
@@ -601,6 +602,7 @@ struct ChatInteractionTests {
     await store.send(.respondToApproval(token: store.state.pendingInteractionToken, approve: true, all: true)) {
       $0.pendingInteraction = nil
       $0.transcript = [ChatRow(id: self.uuid(0), kind: .status(kind: "approval", text: "Approved"))]
+      $0.legacyApprovalAnswersThisTurn = [self.uuid(0)]
     }
     await store.finish()
 
@@ -628,6 +630,7 @@ struct ChatInteractionTests {
     await store.send(.respondToApproval(token: store.state.pendingInteractionToken, approve: false, all: false)) {
       $0.pendingInteraction = nil
       $0.transcript = [ChatRow(id: self.uuid(0), kind: .status(kind: "approval", text: "Denied"))]
+      $0.legacyApprovalAnswersThisTurn = [self.uuid(0)]
     }
     await store.finish()
 
@@ -656,6 +659,7 @@ struct ChatInteractionTests {
     await store.send(.respondToApproval(token: store.state.pendingInteractionToken, approve: true, all: true)) {
       $0.pendingInteraction = nil
       $0.transcript = [ChatRow(id: self.uuid(0), kind: .status(kind: "approval", text: "Approved"))]
+      $0.legacyApprovalAnswersThisTurn = [self.uuid(0)]
     }
     await store.finish()
 
@@ -678,6 +682,7 @@ struct ChatInteractionTests {
     await store.send(.respondToApproval(token: store.state.pendingInteractionToken, approve: true, all: true)) {
       $0.pendingInteraction = nil
       $0.transcript = [ChatRow(id: self.uuid(0), kind: .status(kind: "approval", text: "Approved"))]
+      $0.legacyApprovalAnswersThisTurn = [self.uuid(0)]
     }
     await store.finish()
 
@@ -701,6 +706,7 @@ struct ChatInteractionTests {
     await store.send(.respondToApproval(token: store.state.pendingInteractionToken, approve: false, all: false)) {
       $0.pendingInteraction = nil
       $0.transcript = [ChatRow(id: self.uuid(0), kind: .status(kind: "approval", text: "Denied"))]
+      $0.legacyApprovalAnswersThisTurn = [self.uuid(0)]
     }
     await store.finish()
 
@@ -727,6 +733,7 @@ struct ChatInteractionTests {
     await store.send(.respondToApproval(token: store.state.pendingInteractionToken, approve: true, all: false)) {
       $0.pendingInteraction = nil
       $0.transcript = [ChatRow(id: self.uuid(0), kind: .status(kind: "approval", text: "Approved"))]
+      $0.legacyApprovalAnswersThisTurn = [self.uuid(0)]
     }
     await store.receive(\.approvalRespondResult) {
       $0.transcript[id: self.uuid(0)]?.kind = .status(kind: "approval", text: "Already handled elsewhere")
@@ -746,28 +753,172 @@ struct ChatInteractionTests {
     #expect(store.state.errorBanner == nil)
   }
 
-  // RPC failure → the card is already dismissed, so the failure surfaces as a banner
-  // (no more silently-swallowed `try?`); the optimistic row is left as-is.
-  @Test func approvalRespondFailureSetsErrorBanner() async {
+  // #204: a thrown `approval.respond` (approve or deny, request-bound or FIFO) must not
+  // leave a false "Approved"/"Denied" row and no card: the row says "Failed to send", the
+  // banner surfaces, and the card comes back with a fresh token so it can be answered again.
+  @Test(arguments: [(true, "Approved"), (false, "Denied")], [nil, "req-1"] as [String?])
+  func approvalRespondFailureReRaisesTheCard(answer: (approve: Bool, echo: String), requestID: String?) async {
+    let request = ApprovalRequest(requestID: requestID, command: "rm -rf /tmp/x")
     var initial = readyState()
-    initial.pendingInteraction = .approval(request)
+    initial.isSending = true
+    initial.present(.approval(request))
     let store = TestStore(initialState: initial) { ChatFeature() } withDependencies: {
       $0.uuid = .incrementing
       $0.hermesGateway.send = { @Sendable _, _ in
         throw GatewayError.timedOut(method: "approval.respond")
       }
     }
+    let token = store.state.pendingInteractionToken
 
-    await store.send(.respondToApproval(token: store.state.pendingInteractionToken, approve: true, all: false)) {
+    await store.send(.respondToApproval(token: token, approve: answer.approve, all: false)) {
       $0.pendingInteraction = nil
-      $0.transcript = [ChatRow(id: self.uuid(0), kind: .status(kind: "approval", text: "Approved"))]
+      $0.transcript = [ChatRow(id: self.uuid(0), kind: .status(kind: "approval", text: answer.echo))]
+      $0.legacyApprovalAnswersThisTurn = [self.uuid(0)]
     }
-    await store.receive(\.approvalRespondResult) {
+    await store.receive(\.legacyRespondFailed) {
+      $0.transcript = [ChatRow(id: self.uuid(0), kind: .status(kind: "approval", text: "Failed to send"))]
+      $0.errorBanner = "Failed to send the approval response."
+      $0.legacyApprovalAnswersThisTurn = []
+      $0.present(.approval(request))
+    }
+    #expect(store.state.pendingInteractionToken == token + 1)
+
+    // The re-raised card answers like the original did.
+    await store.send(.respondToApproval(token: token + 1, approve: answer.approve, all: false)) {
+      $0.pendingInteraction = nil
+      $0.transcript.append(ChatRow(id: self.uuid(1), kind: .status(kind: "approval", text: answer.echo)))
+      $0.legacyApprovalAnswersThisTurn = [self.uuid(1)]
+    }
+    await store.receive(\.legacyRespondFailed) {
+      $0.transcript[id: self.uuid(1)]?.kind = .status(kind: "approval", text: "Failed to send")
+      $0.legacyApprovalAnswersThisTurn = []
+      $0.present(.approval(request))
+    }
+  }
+
+  /// A store whose `approval.respond` throws only once `clock` passes 30 s, so events can
+  /// reduce while the answer is in flight.
+  private func slowFailingRespondStore(clock: TestClock<Duration>) -> TestStoreOf<ChatFeature> {
+    var initial = readyState()
+    initial.isSending = true
+    initial.present(.approval(request))
+    let store = TestStore(initialState: initial) { ChatFeature() } withDependencies: {
+      $0.uuid = .incrementing
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.continuousClock = clock
+      // The drop's reconnect dials an idle socket.
+      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.send = { @Sendable method, _ in
+        try await clock.sleep(for: .seconds(30))
+        throw GatewayError.timedOut(method: method)
+      }
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+    return store
+  }
+
+  // The likeliest #204 path: the socket drops while the answer is in flight. The drop
+  // clears `isSending` but does not end the turn server-side, so the card comes back.
+  @Test func approvalRespondFailureAfterSocketDropReRaises() async {
+    let clock = TestClock()
+    let store = slowFailingRespondStore(clock: clock)
+
+    await store.send(.respondToApproval(token: store.state.pendingInteractionToken, approve: true, all: false))
+    await store.send(.gatewayClosed)
+    #expect(store.state.isSending == false)
+    await clock.advance(by: .seconds(30))
+    await store.receive(\.legacyRespondFailed)
+
+    #expect(store.state.pendingInteraction == .approval(request))
+    #expect(store.state.transcript[id: uuid(0)]?.kind == .status(kind: "approval", text: "Failed to send"))
+  }
+
+  // A failure that lands after the turn ended stays dismissed, even when the NEXT turn is
+  // already running: turn end clears a standing approval card, and a re-raised one would
+  // outlive its turn and lock the composer.
+  @Test(arguments: [false, true])
+  func approvalRespondFailureAfterTurnEndDoesNotReRaise(nextTurnStarted: Bool) async {
+    let clock = TestClock()
+    let store = slowFailingRespondStore(clock: clock)
+
+    await store.send(.respondToApproval(token: store.state.pendingInteractionToken, approve: true, all: false))
+    await store.send(.gatewayEvent(.error(message: "boom")))
+    if nextTurnStarted {
+      await store.send(.gatewayEvent(.messageStart))
+      #expect(store.state.isSending)
+    }
+    await clock.advance(by: .seconds(30))
+    await store.receive(\.legacyRespondFailed)
+
+    #expect(store.state.pendingInteraction == nil)
+    #expect(store.state.transcript[id: uuid(0)]?.kind == .status(kind: "approval", text: "Failed to send"))
+    #expect(store.state.errorBanner == "Failed to send the approval response.")
+  }
+
+  // A card that arrived while the failed send was in flight is never replaced by the
+  // re-raise.
+  @Test func approvalRespondFailureKeepsANewerCard() async {
+    let newer = ApprovalRequest(requestID: "req-2", command: "ls /tmp")
+    var initial = readyState()
+    initial.isSending = true
+    let store = TestStore(initialState: initial) { ChatFeature() }
+
+    let rowID = uuid(7)
+    await store.send(.gatewayEvent(.approvalRequest(newer))) {
+      $0.present(.approval(newer))
+    }
+    let token = store.state.pendingInteractionToken
+    await store.send(.legacyRespondFailed(
+      rowID: rowID, interaction: .approval(request), banner: "Failed to send the approval response."
+    )) {
       $0.errorBanner = "Failed to send the approval response."
     }
-    // The row is untouched — whether the turn continues server-side is unknowable
-    // offline; the banner is the honest signal.
+    #expect(store.state.pendingInteraction == .approval(newer))
+    #expect(store.state.pendingInteractionToken == token)
+  }
+
+  // #17: a stale live id heals once (re-resume the stored session) and the respond is
+  // replayed against the fresh id; the optimistic row stands, no banner, no card.
+  @Test func approvalRespondSelfHealsOnSessionNotFound() async {
+    let calls = LockIsolated<[(method: String, sessionID: String?)]>([])
+    var initial = readyState()
+    initial.liveSessionID = "stale-live"
+    initial.storedSessionID = "stored123"
+    initial.awaitsFirstPersist = false
+    initial.isSending = true
+    initial.present(.approval(request))
+    let store = TestStore(initialState: initial) { ChatFeature() } withDependencies: {
+      $0.uuid = .incrementing
+      $0.hermesGateway.send = { @Sendable method, params in
+        let sid = params["session_id"]?.stringValue
+        calls.withValue { $0.append((method, sid)) }
+        switch method {
+        case "approval.respond":
+          if sid == "stale-live" { throw GatewayError.server("session not found") }
+          return .object(["resolved": .number(1)])
+        case "session.resume":
+          return .object([
+            "session_id": .string("fresh-live"),
+            "stored_session_id": .string("stored123"),
+            "messages": .array([]),
+            "running": .bool(true),
+          ])
+        default:
+          return .object([:])
+        }
+      }
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    await store.send(.respondToApproval(token: store.state.pendingInteractionToken, approve: true, all: false))
+    await store.receive(\.liveSessionIDRefreshed)
+    await store.finish()
+
+    #expect(calls.value.map(\.method) == ["approval.respond", "session.resume", "approval.respond"])
+    #expect(calls.value.last?.sessionID == "fresh-live")
     #expect(store.state.transcript[id: uuid(0)]?.kind == .status(kind: "approval", text: "Approved"))
+    #expect(store.state.errorBanner == nil)
+    #expect(store.state.pendingInteraction == nil)
   }
 
   // The "Approve all in this session" escalation is offered only when the card has real
