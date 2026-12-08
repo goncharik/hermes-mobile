@@ -17,7 +17,8 @@ notConnectedToInternet` with nothing telling it apart from a real outage.
 
 Fix: when a connection fails as "not connected" (`.offline`), read the device's general network
 path through a new `NetworkPathClient`. A satisfied path means the phone is online, so the
-failure is reported as "iOS blocked it" with the Local Network hint for any address kind.
+failure is reported as "iOS blocked it" with the Local Network hint on every address kind but
+loopback.
 Reading the path status is not Local Network detection, so TN3179 (no explainer, no denial
 detection) still holds.
 
@@ -26,7 +27,7 @@ detection) still holds.
 Goal
 - Server step: an `.offline` probe failure on a satisfied path becomes the new
   `ProbeFailure.blockedWhileOnline`, whose card says the phone is online but iOS blocked the
-  connection, and always shows the Local Network hint line (any address kind).
+  connection, and shows the Local Network hint line on every address kind but `.loopback`.
 - Launch retry screen: an `.offline` launch/retry failure on a satisfied path keeps routing as
   `.offline` (retryable) but says the phone is online and points at Local Network access.
 - `connect.failed` diagnostics line: the same failure carries ` (network path satisfied)`.
@@ -128,8 +129,8 @@ Non-goals
       one-shot `NWPathMonitor` (resume once via `LockIsolated`, cancel after the first update),
       `DependencyValues.networkPath`, plus an `refine` helper for each failure type that queries
       the path only for `.offline`
-- [x] `ProbeFailure.blockedWhileOnline` (not transport, fails Reaching, Local Network hint for
-      any kind) and pure `refined(pathSatisfied:)`
+- [x] `ProbeFailure.blockedWhileOnline` (not transport, fails Reaching, Local Network hint on
+      every kind but `.loopback`) and pure `refined(pathSatisfied:)`
 - [x] `ConnectionFailure.networkPathSatisfied` + pure `refined(pathSatisfied:)` (only an
       `.offline` reason changes; detail gains ` (network path satisfied)`)
 - [x] Unit tests for criteria 1, 2 and the `ConnectionFailure` refinement

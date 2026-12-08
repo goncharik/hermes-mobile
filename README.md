@@ -29,16 +29,16 @@ away from your desk and still keep your agent moving.
   also tries the dashboard's default port 9119 — and the app checks it before asking you to
   sign in. If the address doesn't work, a card says what went wrong and what to try: Tailscale
   is off, the dashboard isn't running, the agent rejected the address, the certificate isn't
-  trusted, or the phone is offline. Then sign in the way your agent is configured:
-  a username and password when the server runs gated auth (the recommended setup), your
+  trusted, the phone is offline, or iOS blocked the connection (Local Network access). Then
+  sign in the way your agent is configured: a username and password when the server runs gated auth (the recommended setup), your
   identity provider via OAuth (Nous Research or your own OIDC server — it opens in Safari,
   so your existing session and passkeys just work), or a static token
   (loopback/`--insecure`). The app detects which methods the server offers and shows the
   right options. Credentials live in the iOS Keychain and the app
   auto-logs-in on launch; if a gated session expires while you're using it, a quick
   re-auth prompt gets you back in without losing your place. And if the agent simply
-  isn't reachable at launch — VPN/Tailscale off, no internet, agent down — you get a
-  retry screen naming the server instead of a sign-in form (it retries by itself when
+  isn't reachable at launch — VPN/Tailscale off, no internet, Local Network access denied,
+  agent down — you get a retry screen naming the server instead of a sign-in form (it retries by itself when
   you foreground the app, right after you flip the VPN on); only a real rejection sends
   you back to sign-in.
 - **Find any session.** Browse sessions as inbox-style cards (workspace, title, preview,

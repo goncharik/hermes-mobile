@@ -317,7 +317,9 @@ diagnostics log as `connect.failed` (#193). Never a URL, header, cookie or
 the onboarding Server step's typed failure cards (`ProbeFailure`, each with a setup-guide
 button) and a post-login drop keeps the chat reconnect banner. The credentials-verdict
 fallback lands on the Server step for the stored URL, which probes on its own and then opens
-Sign in with the token prefilled (`ConnectionFeature.State(recovering:token:)`).
+Sign in with the token prefilled (`ConnectionFeature.State(recovering:token:)`). An `.offline`
+failure on a satisfied network path keeps this routing but gets an online reason line and a
+` (network path satisfied)` detail suffix (#205, `docs/features/onboarding.md`).
 
 A few protocol facts that shape the reducer (verified against the real Hermes source,
 not assumed):

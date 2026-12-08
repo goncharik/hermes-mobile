@@ -81,8 +81,9 @@ host is lowercased, with IPv6 brackets and a trailing root dot removed.
 | `publicHost` | everything else |
 
 An IPv4-mapped IPv6 literal classifies as its IPv4 address. The kind is a heuristic: a wrong
-guess only changes copy — the Local Network hint, the kind-specific `hostNotFound`, `timedOut`
-and `offline` cards (table below) and, for `publicHost`, the cleartext warning on Sign in.
+guess only changes copy — the Local Network hint, the kind-specific `hostNotFound`, `timedOut`,
+`offline` and `blockedWhileOnline` cards (table below) and, for `publicHost`, the cleartext
+warning on Sign in.
 
 - `candidates`: the URL as typed, then the same URL on `:9119` (`ServerAddress.fallbackPort`,
   the dashboard's default) when the scheme is http and no port was given. The fallback keeps
@@ -179,13 +180,13 @@ doesn't trigger the prompt; the user-facing string is unchanged.
 (split DNS, a local override), and a denied permission then fails it as `offline` with no hint
 — the card said "This phone is offline" while Safari, with its own grant, loaded the same URL.
 So an `offline` failure reads the device's general network path through `NetworkPathClient`
-(`isSatisfied`; live = a one-shot `NWPathMonitor`, first update then cancel, unsatisfied if none within 1 s; `testValue` =
-unsatisfied, so `.offline` tests keep today's behaviour). A satisfied path means the phone is
-online, and the failure becomes `blockedWhileOnline` whatever the address kind. Reading the path
-status is not Local Network detection (no Bonjour browse, no test connection), so TN3179 still
-holds. The path is read ONLY after an `offline` failure, never on success or any other failure.
-A per-app mobile-data denial makes the app's path unsatisfied (`.cellularDenied`), so it stays
-`offline`, whose card already covers it.
+(`isSatisfied`; live = a one-shot `NWPathMonitor`, first update then cancel, unsatisfied if none
+within 1 s; `testValue` = unsatisfied, so `.offline` tests keep today's behaviour). A satisfied
+path means the phone is online, and the failure becomes `blockedWhileOnline` whatever the
+address kind. Reading the path status is not Local Network detection (no Bonjour browse, no
+test connection), so TN3179 still holds. The path is read ONLY after an `offline` failure, never
+on success or any other failure. A per-app mobile-data denial makes the app's path unsatisfied
+(`.cellularDenied`), so it stays `offline`, whose card already covers it.
 
 `ProbeFailure.showsLocalNetworkHint(for:)` is pure: `blockedWhileOnline` shows the line on every
 address kind but `loopback` (a single-label name classifies `tailnet` but is as often a LAN
@@ -368,5 +369,6 @@ REST call. Demo mode pins the tips dismissed, so the list captures are unchanged
   follow-up.
 - Device-only checks (not automatable): the iOS Local Network alert on a fresh install, Tailscale
   on/off, the dashboard stopped / bound to a specific IP, the `:9119` fallback being saved, a
-  real Nous agent's OAuth round trip with cancel and swipe-back, and no system prompt before
-  Turn on.
+  real Nous agent's OAuth round trip with cancel and swipe-back, no system prompt before
+  Turn on, and a hostname resolving to a LAN address (split DNS) with Local Network denied for
+  Hermes showing the `blockedWhileOnline` card and the retry screen's online copy (#205).
