@@ -468,6 +468,7 @@ public struct AppFeature {
   @Dependency(\.backgroundTask) var backgroundTask
   @Dependency(\.chatSnapshot) var chatSnapshot
   @Dependency(\.debugLog) var debugLog
+  @Dependency(\.networkPath) var networkPath
   @Dependency(\.widgetMirror) var widgetMirror
   @Dependency(\.liveActivity) var liveActivity
   @Dependency(\.date) var date
@@ -537,7 +538,7 @@ public struct AppFeature {
         let connection = ServerConnection(baseURL: url, auth: session)
         return .merge(
           observers,
-          .run { [rest, keychain, bearerTokens, debugLog] send in
+          .run { [rest, keychain, bearerTokens, debugLog, networkPath] send in
             // Bearer restore (#19) must happen BEFORE the probe: a `.bearer` connection
             // resolves its `Authorization` header through the token store, so probing an
             // unseeded store sends the request with no credentials at all and 401s a
@@ -551,7 +552,9 @@ public struct AppFeature {
               // A dead refresh token surfaces here as `RESTError.unauthorized` (the store
               // maps the 401 verdict), so it takes the existing credentials-verdict branch
               // in `.autoConnectFailed` — the #62 routing rule needs no bearer carve-out.
-              let failure = ConnectionFailure(error, step: .sessionsProbe)
+              // An `.offline` failure is refined by the network path (#205) BEFORE it is
+              // logged, so the `connect.failed` line says when the phone was online.
+              let failure = await networkPath.refine(ConnectionFailure(error, step: .sessionsProbe))
               debugLog.note(ConnectionFailure.logType, failure.detail)
               await send(.autoConnectFailed(connection, failure))
             }
@@ -578,7 +581,8 @@ public struct AppFeature {
         // onboarding (which, in password mode, would demand a password that never expired just
         // because the VPN was off).
         state.connectionFailed = ConnectionFailedFeature.State(
-          connection: connection, reason: failure.reason, details: failure.detail
+          connection: connection, reason: failure.reason, details: failure.detail,
+          networkPathSatisfied: failure.networkPathSatisfied
         )
         return .none
 

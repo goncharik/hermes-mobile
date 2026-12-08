@@ -81,8 +81,9 @@ host is lowercased, with IPv6 brackets and a trailing root dot removed.
 | `publicHost` | everything else |
 
 An IPv4-mapped IPv6 literal classifies as its IPv4 address. The kind is a heuristic: a wrong
-guess only changes copy — the Local Network hint, the kind-specific `hostNotFound`, `timedOut`
-and `offline` cards (table below) and, for `publicHost`, the cleartext warning on Sign in.
+guess only changes copy — the Local Network hint, the kind-specific `hostNotFound`, `timedOut`,
+`offline` and `blockedWhileOnline` cards (table below) and, for `publicHost`, the cleartext
+warning on Sign in.
 
 - `candidates`: the URL as typed, then the same URL on `:9119` (`ServerAddress.fallbackPort`,
   the dashboard's default) when the scheme is http and no port was given. The fallback keeps
@@ -97,7 +98,10 @@ One cancellable effect (`CancelID.probe`):
    `failure.triesNextCandidate`: nothing answered (`isTransport`), or something that isn't
    Hermes answered (`notHermes`, e.g. a NAS or web server on port 80). Every other failure
    stops the loop. When the walk ends in failure, it reports a `FailedServerProbe`: the address,
-   the candidates `tried`, and the LAST one's failure (for a bare host, the `:9119` verdict).
+   the candidates `tried`, and the LAST one's failure (for a bare host, the `:9119` verdict),
+   refined by the network path first (`networkPath.refine`, #205): an `offline` on a satisfied
+   path becomes `blockedWhileOnline`. Only that final failure is refined, and only an `offline`
+   one reads the path.
 2. On a status, send `.statusReceived` (`.reaching` → `.readingSignInOptions`). When
    `authRequired == true`, fetch `rest.authProviders`; a failure is swallowed as no providers,
    as the launch probe does.
@@ -134,6 +138,7 @@ non-HTTP response is `.requestFailed`.
 | Case | Source | `isTransport` | Fails | Card |
 |---|---|---|---|---|
 | `offline` | `.notConnectedToInternet`, `.dataNotAllowed`, `.internationalRoamingOff` | no | Reaching | "This phone is offline" ("Can't reach \<host\>", same-Wi-Fi / Airplane Mode fixes, on a `localNetwork` address) |
+| `blockedWhileOnline` | `offline` on a satisfied network path (`refined(pathSatisfied:)`, never from `classify`) | no | Reaching | "Can't reach \<host\>": the phone is online but iOS didn't let Hermes connect (plus a Local Network sentence on a `publicHost`); Tailscale/VPN and same-Wi-Fi fixes on a `tailnet` address (single-label names included), a "points at the phone itself" fix on `loopback`, same-Wi-Fi fix otherwise, then "Check the address" |
 | `hostNotFound` | `.cannotFindHost`, `.dnsLookupFailed` | yes | Reaching | "Is Tailscale on?" on a `tailnet` address, else "Can't find \<host\>" |
 | `refused` | `.cannotConnectToHost` | yes | Reaching | "The computer is there, but the dashboard isn't" (`--host 0.0.0.0`, port 9119) |
 | `timedOut` | `.timedOut`, `.networkConnectionLost` | yes | Reaching | "No answer from \<host\>" (same-Wi-Fi fixes for a `localNetwork` address, Tailscale/VPN fixes otherwise) |
@@ -164,15 +169,42 @@ on screen.
 
 The app shows **no explainer before the alert and doesn't try to detect a denial**. Instead,
 when a probe to a `localNetwork` address fails with nothing answering, or as `offline` (a
-denied Local Network permission fails as "not connected") —
-`ProbeFailure.showsLocalNetworkHint(for:)` = `address.kind == .localNetwork && (isTransport ||
-self == .offline)` — the failure card adds one line: "If iOS asked about Local Network access,
-allow it and try again. You can change it in Settings › Privacy & Security › Local Network."
-That covers both
-the first request failing behind the alert and a user who tapped Don't Allow, without
-device-only code. It's a view decision with no reducer state. The `NSLocalNetworkUsageDescription`
-comment in `Project.swift` records that Tailscale/VPN traffic doesn't trigger the prompt; the
-user-facing string is unchanged.
+denied Local Network permission fails as "not connected"), the failure card adds one line: "If
+iOS asked about Local Network access, allow it and try again. You can change it in Settings ›
+Privacy & Security › Local Network." That covers both the first request failing behind the
+alert and a user who tapped Don't Allow, without device-only code. The
+`NSLocalNetworkUsageDescription` comment in `Project.swift` records that Tailscale/VPN traffic
+doesn't trigger the prompt; the user-facing string is unchanged.
+
+**The network-path refinement (#205).** A public-looking hostname can resolve to a LAN address
+(split DNS, a local override), and a denied permission then fails it as `offline` with no hint
+— the card said "This phone is offline" while Safari, with its own grant, loaded the same URL.
+So an `offline` failure reads the device's general network path through `NetworkPathClient`
+(`isSatisfied`; live = a one-shot `NWPathMonitor`, first update then cancel, unsatisfied if none
+within 1 s; `testValue` = unsatisfied, so `.offline` tests keep today's behaviour). A satisfied
+path means the phone is online, and the failure becomes `blockedWhileOnline` whatever the
+address kind. Reading the path status is not Local Network detection (no Bonjour browse, no
+test connection), so TN3179 still holds. The path is read ONLY after an `offline` failure, never
+on success or any other failure. A per-app mobile-data denial makes the app's path unsatisfied
+(`.cellularDenied`), so it stays `offline`, whose card already covers it.
+
+`ProbeFailure.showsLocalNetworkHint(for:)` is pure: `blockedWhileOnline` shows the line on every
+address kind but `loopback` (a single-label name classifies `tailnet` but is as often a LAN
+name); every other failure shows it on a `localNetwork` address when
+`isTransport || self == .offline`. The card reads the refined failure, so the decision is no
+longer view-only: the refinement runs in the probe effect, and the card and hint stay derived
+from the failure and the address.
+
+**The launch path** keeps `RESTError.offline` and its routing (`isRetryable`, #62). The launch
+auto-connect catch and the retry screen's probe refine their `ConnectionFailure` through the
+same client BEFORE logging it: on a satisfied path it gets `networkPathSatisfied = true` and its
+detail gains ` (network path satisfied)`, so the `connect.failed` line and the retry screen's
+Details read e.g. `GET /api/sessions: URLError -1009 notConnectedToInternet (network path
+satisfied)`. `ConnectionFailedFeature.State.networkPathSatisfied` is seeded by
+`autoConnectFailed` and refreshed on every `retryFailed`; `reasonText` for `.offline` + satisfied
+says "This phone is online, but iOS didn't let Hermes reach the server…" and points at Settings ›
+Privacy & Security › Local Network. The WebSocket / ticket-mint `connect.failed` lines,
+`ReauthFeature` and the app's other `.offline` banners are unchanged.
 
 ## Sign in step
 
@@ -337,5 +369,6 @@ REST call. Demo mode pins the tips dismissed, so the list captures are unchanged
   follow-up.
 - Device-only checks (not automatable): the iOS Local Network alert on a fresh install, Tailscale
   on/off, the dashboard stopped / bound to a specific IP, the `:9119` fallback being saved, a
-  real Nous agent's OAuth round trip with cancel and swipe-back, and no system prompt before
-  Turn on.
+  real Nous agent's OAuth round trip with cancel and swipe-back, no system prompt before
+  Turn on, and a hostname resolving to a LAN address (split DNS) with Local Network denied for
+  Hermes showing the `blockedWhileOnline` card and the retry screen's online copy (#205).

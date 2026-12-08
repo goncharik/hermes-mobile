@@ -63,4 +63,34 @@ struct ConnectionFailureTests {
     let failure = ConnectionFailure(reason: .offline, detail: "GET /api/sessions: URLError -1009")
     #expect(ConnectionFailure(failure, step: .webSocket) == failure)
   }
+
+  // MARK: - Network path refinement (#205)
+
+  /// An `.offline` failure on a satisfied path keeps its reason (routing is unchanged), is
+  /// flagged, and its line says the path was up.
+  @Test func offlineOnASatisfiedPathIsFlagged() {
+    let failure = ConnectionFailure(URLError(.notConnectedToInternet), step: .sessionsProbe)
+    #expect(failure.networkPathSatisfied == false)
+    let refined = failure.refined(pathSatisfied: true)
+    #expect(refined == ConnectionFailure(
+      reason: .offline,
+      detail: "GET /api/sessions: URLError -1009 notConnectedToInternet (network path satisfied)",
+      networkPathSatisfied: true
+    ))
+    // Refining again never doubles the suffix.
+    #expect(refined.refined(pathSatisfied: true) == refined)
+    // An unsatisfied path is a real outage: unchanged.
+    #expect(failure.refined(pathSatisfied: false) == failure)
+  }
+
+  /// Any other reason is unchanged either way.
+  @Test(arguments: [
+    RESTError.unreachable, .unauthorized, .notFound, .serviceUnavailable,
+    .server(status: 502, detail: nil), .decoding,
+  ])
+  func nonOfflineReasonsAreNeverRefined(_ reason: RESTError) {
+    let failure = ConnectionFailure(reason: reason, detail: "GET /api/sessions: x")
+    #expect(failure.refined(pathSatisfied: true) == failure)
+    #expect(failure.refined(pathSatisfied: false) == failure)
+  }
 }

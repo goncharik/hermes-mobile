@@ -148,6 +148,7 @@ struct ProbeFailureTests {
 
   @Test(arguments: [
     (ProbeFailure.offline, false, false),
+    (.blockedWhileOnline, false, false),
     (.hostNotFound, true, true),
     (.refused, true, true),
     (.timedOut, true, true),
@@ -187,10 +188,45 @@ struct ProbeFailureTests {
     }
   }
 
+  /// Online but blocked (#205): a public-looking or single-label name (classified `.tailnet`)
+  /// can resolve to a LAN address, so the hint rides on every kind but loopback.
+  @Test func blockedWhileOnlineHint() {
+    let failure = ProbeFailure.blockedWhileOnline
+    #expect(failure.showsLocalNetworkHint(for: Self.localAddress))
+    #expect(failure.showsLocalNetworkHint(for: ServerAddress("mac.local")!))
+    #expect(failure.showsLocalNetworkHint(for: Self.publicAddress))
+    #expect(failure.showsLocalNetworkHint(for: Self.tailnetAddress))
+    #expect(failure.showsLocalNetworkHint(for: Self.shortNameAddress))
+    #expect(!failure.showsLocalNetworkHint(for: ServerAddress("localhost")!))
+    #expect(!failure.showsLocalNetworkHint(for: ServerAddress("127.0.0.1:9119")!))
+  }
+
+  // MARK: - Network path refinement
+
+  /// Only `.offline` on a satisfied path changes; every other case is kept either way.
+  @Test(arguments: [
+    ProbeFailure.offline,
+    .blockedWhileOnline,
+    .hostNotFound,
+    .refused,
+    .timedOut,
+    .untrustedCertificate,
+    .notHermes(httpStatus: 404),
+    .hostRejected(detail: "Invalid Host header."),
+    .httpError("HTTP 500"),
+    .requestFailed("unsupported URL"),
+  ])
+  func refinedByNetworkPath(_ failure: ProbeFailure) {
+    let expected: ProbeFailure = failure == .offline ? .blockedWhileOnline : failure
+    expectNoDifference(failure.refined(pathSatisfied: true), expected)
+    expectNoDifference(failure.refined(pathSatisfied: false), failure)
+  }
+
   // MARK: - Failed check
 
   @Test(arguments: [
     (ProbeFailure.offline, ServerStep.State.Check.reaching),
+    (.blockedWhileOnline, .reaching),
     (.hostNotFound, .reaching),
     (.refused, .reaching),
     (.timedOut, .reaching),

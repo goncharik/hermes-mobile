@@ -14,6 +14,7 @@ final class ConnectionFailedSnapshotTests: SnapshotTestCase {
     url: String = "http://mac.tailnet:9119",
     reason: RESTError,
     details: String? = nil,
+    networkPathSatisfied: Bool = false,
     isRetrying: Bool = false
   ) -> StoreOf<ConnectionFailedFeature> {
     Store(
@@ -21,6 +22,7 @@ final class ConnectionFailedSnapshotTests: SnapshotTestCase {
         connection: ServerConnection(baseURL: URL(string: url)!, token: "t"),
         reason: reason,
         details: details,
+        networkPathSatisfied: networkPathSatisfied,
         isRetrying: isRetrying
       )
     ) { ConnectionFailedFeature() }
@@ -39,6 +41,15 @@ final class ConnectionFailedSnapshotTests: SnapshotTestCase {
   /// Offline: "check Wi-Fi/cellular" copy — no point pointing the user at their VPN.
   func testConnectionFailedView_offline() {
     let view = ConnectionFailedView(store: store(reason: .offline))
+    assertSnapshot(of: view, as: deviceImage())
+  }
+
+  /// Offline on a satisfied network path (#205): the phone is online, so the copy points at
+  /// Local Network access instead of Wi-Fi/cellular.
+  func testConnectionFailedView_offlineWhileOnline() {
+    let view = ConnectionFailedView(
+      store: store(url: "https://hermes.example.com", reason: .offline, networkPathSatisfied: true)
+    )
     assertSnapshot(of: view, as: deviceImage())
   }
 

@@ -129,7 +129,8 @@ bullets below are the compressed rules.
   only with a `ServerProbe` and connects to the URL that answered (the `:9119` fallback is what's
   saved); popping it cancels its effects (that abandons OAuth). Probe failures are a typed
   `ProbeFailure` from `probeStatus` — never widen `RESTError`. Local Network gets a card hint
-  line, no explainer or detection (TN3179). Details: `docs/features/onboarding.md`.
+  line, no explainer or detection (TN3179); offline on a satisfied path (`NetworkPathClient`)
+  reads as iOS blocking it (#205). Details: `docs/features/onboarding.md`.
 - **Login help**: the `AgentSetupGuideView` sheet is the single connection-help surface
   (Welcome, the Server step, each failure card, the retry screen — view-local `@State`, never
   reducer state). Keep the README quick-start (incl. the Hermes Cloud copy) and the sheet
@@ -420,7 +421,7 @@ bullets below are the compressed rules.
   (assert `contentSize` vs `bounds`, hosted `sizeThatFits`) — see
   `MarkdownTableLayoutTests.swift` and `ApprovalCardLayoutTests.swift`. Pin
   `.dynamicTypeSize(.large)`, and vary it where a `@ScaledMetric` cap is under test.
-- **`make snapshot` is clean** (407/407), so any failure is a real signal. A view change
+- **`make snapshot` is clean** (411/411), so any failure is a real signal. A view change
   re-records its own baselines in the same PR. If a future runtime drifts, judge by size
   first: differing render size = regression; equal size with small pixel residual = drift,
   re-recorded in its own commit. Details: `docs/development.md`.

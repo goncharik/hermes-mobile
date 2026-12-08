@@ -1,8 +1,9 @@
 import Foundation
 
 /// A failed connection step together with its raw cause, for the diagnostics log and the
-/// retry screen's Details (#193). The user-facing copy stays keyed on `reason` (the same
-/// `RESTError` routing as before, #62); `detail` is the one line a bug report needs and the
+/// retry screen's Details (#193). The user-facing copy stays keyed on `reason` (plus
+/// `networkPathSatisfied` for an `.offline` reason, #205; the same `RESTError` routing as
+/// before, #62); `detail` is the one line a bug report needs and the
 /// flattened `RESTError` lost: which step failed and the `URLError` code, HTTP status or
 /// WebSocket close code behind it.
 ///
@@ -15,13 +16,21 @@ public struct ConnectionFailure: Error, Equatable, Sendable {
   public var reason: RESTError
   /// `"<step>: <cause>"`, e.g. `GET /api/sessions: URLError -1001 timedOut`.
   public var detail: String
+  /// The failure was `.offline` while the device's network path was satisfied (#205): the
+  /// phone is online, so iOS blocked the request. `refined(pathSatisfied:)` is the production
+  /// path that sets it.
+  public var networkPathSatisfied: Bool
 
   /// The diagnostics-log entry type every connection failure is recorded under.
   public static let logType = "connect.failed"
 
-  public init(reason: RESTError, detail: String) {
+  /// The suffix `refined(pathSatisfied:)` appends to an online `.offline` detail line.
+  private static let networkPathSatisfiedSuffix = " (network path satisfied)"
+
+  public init(reason: RESTError, detail: String, networkPathSatisfied: Bool = false) {
     self.reason = reason
     self.detail = detail
+    self.networkPathSatisfied = networkPathSatisfied
   }
 
   /// Classify whatever a connection step threw. A raw `URLError` keeps its code (and maps to
@@ -34,6 +43,17 @@ public struct ConnectionFailure: Error, Equatable, Sendable {
     }
     reason = asRESTError(error)
     detail = "\(step.label): \(ConnectionDiagnostics.cause(of: error))"
+    networkPathSatisfied = false
+  }
+
+  /// This failure, given whether the device's network path is satisfied: only an `.offline`
+  /// reason on a satisfied path changes — it is flagged and its detail gains
+  /// ` (network path satisfied)`. The reason (and so the routing) stays `.offline`.
+  public func refined(pathSatisfied: Bool) -> ConnectionFailure {
+    guard reason == .offline, pathSatisfied, !networkPathSatisfied else { return self }
+    return ConnectionFailure(
+      reason: reason, detail: detail + Self.networkPathSatisfiedSuffix, networkPathSatisfied: true
+    )
   }
 }
 

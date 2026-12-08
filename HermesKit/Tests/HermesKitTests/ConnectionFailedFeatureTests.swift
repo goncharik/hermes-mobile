@@ -52,6 +52,27 @@ struct ConnectionFailedFeatureTests {
     )
   }
 
+  /// An `.offline` failure on a satisfied network path (#205) says the phone is online and
+  /// points at Local Network access; the flag changes nothing for any other reason.
+  @Test func offlineOnASatisfiedPathGetsTheOnlineCopy() {
+    var online = state(reason: .offline)
+    online.networkPathSatisfied = true
+    #expect(
+      online.reasonText
+        == "This phone is online, but iOS didn’t let Hermes reach the server. If it’s on your local network, allow Local Network access for Hermes in Settings › Privacy & Security › Local Network."
+    )
+    #expect(
+      state(reason: .offline).reasonText
+        == "You appear to be offline. Check Wi-Fi or cellular data and try again."
+    )
+    for reason in [RESTError.unreachable, .serviceUnavailable, .notFound, .rateLimited, .decoding,
+                   .server(status: 502)] {
+      var flagged = state(reason: reason)
+      flagged.networkPathSatisfied = true
+      #expect(flagged.reasonText == state(reason: reason).reasonText)
+    }
+  }
+
   /// Every non-transport reason that can reach the screen gets its OWN copy — telling a user
   /// whose reverse proxy answered 502 (or whose captive portal answered HTML) to check their
   /// VPN would send them hunting in the wrong place.
@@ -372,6 +393,78 @@ struct ConnectionFailedFeatureTests {
     }
   }
 
+  // MARK: - Network path refinement (#205)
+
+  /// A -1009 retry on a satisfied path stays `.offline` (retryable, routing unchanged) but is
+  /// flagged, and BOTH Details and the `connect.failed` line carry the suffix — the refine
+  /// runs before the log call.
+  @Test func retryOfflineOnASatisfiedPathIsFlaggedAndLogged() async {
+    let logged = LockIsolated<[String]>([])
+    let store = TestStore(initialState: state(reason: .unreachable)) {
+      ConnectionFailedFeature()
+    } withDependencies: {
+      $0.hermesREST.validateConnection = { @Sendable _ in throw URLError(.notConnectedToInternet) }
+      $0.networkPath.isSatisfied = { true }
+      $0.debugLog.note = { @Sendable type, summary in logged.withValue { $0.append("\(type) \(summary)") } }
+    }
+
+    let detail = "GET /api/sessions: URLError -1009 notConnectedToInternet (network path satisfied)"
+    await store.send(.retryTapped) { $0.isRetrying = true }
+    await store.receive(\.retryFailed) {
+      $0.isRetrying = false
+      $0.reason = .offline
+      $0.details = detail
+      $0.networkPathSatisfied = true
+    }
+    #expect(logged.value == ["connect.failed \(detail)"])
+  }
+
+  @Test func retryOfflineOnAnUnsatisfiedPathStaysAsToday() async {
+    let logged = LockIsolated<[String]>([])
+    let store = TestStore(initialState: state(reason: .unreachable)) {
+      ConnectionFailedFeature()
+    } withDependencies: {
+      $0.hermesREST.validateConnection = { @Sendable _ in throw URLError(.notConnectedToInternet) }
+      $0.networkPath.isSatisfied = { false }
+      $0.debugLog.note = { @Sendable type, summary in logged.withValue { $0.append("\(type) \(summary)") } }
+    }
+
+    let detail = "GET /api/sessions: URLError -1009 notConnectedToInternet"
+    await store.send(.retryTapped) { $0.isRetrying = true }
+    await store.receive(\.retryFailed) {
+      $0.isRetrying = false
+      $0.reason = .offline
+      $0.details = detail
+    }
+    #expect(logged.value == ["connect.failed \(detail)"])
+  }
+
+  /// Every `retryFailed` refreshes the flag: an online-offline screen whose next retry times
+  /// out drops the online copy, and the non-offline failure never queried the path.
+  @Test func aLaterNonOfflineRetryClearsTheFlagWithoutQueryingThePath() async {
+    let pathQueries = LockIsolated(0)
+    var initial = state(reason: .offline)
+    initial.networkPathSatisfied = true
+    let store = TestStore(initialState: initial) {
+      ConnectionFailedFeature()
+    } withDependencies: {
+      $0.hermesREST.validateConnection = { @Sendable _ in throw URLError(.timedOut) }
+      $0.networkPath.isSatisfied = {
+        pathQueries.withValue { $0 += 1 }
+        return true
+      }
+    }
+
+    await store.send(.retryTapped) { $0.isRetrying = true }
+    await store.receive(\.retryFailed) {
+      $0.isRetrying = false
+      $0.reason = .unreachable
+      $0.details = "GET /api/sessions: URLError -1001 timedOut"
+      $0.networkPathSatisfied = false
+    }
+    #expect(pathQueries.value == 0)
+  }
+
   // MARK: - Foreground auto-retry
 
   @Test func sceneBecameActiveRetries() async {
@@ -437,6 +530,45 @@ struct ConnectionFailedFeatureTests {
     // The stalled probe was cancelled, so nothing further ever lands (TestStore fails on an
     // unasserted trailing action).
     releaseStall.finish()
+  }
+
+  /// A probe superseded while it reads the network path (#205) stays silent: the path read is
+  /// a suspension point after the failure, and the stale probe must not write its
+  /// `connect.failed` line once it resumes.
+  @Test func probeSupersededDuringThePathReadLogsNothing() async {
+    let firstRead = LockIsolated<CheckedContinuation<Bool, Never>?>(nil)
+    let reads = LockIsolated(0)
+    let logged = LockIsolated<[String]>([])
+    let store = TestStore(initialState: state()) {
+      ConnectionFailedFeature()
+    } withDependencies: {
+      $0.hermesREST.validateConnection = { @Sendable _ in throw URLError(.notConnectedToInternet) }
+      $0.networkPath.isSatisfied = {
+        let read = reads.withValue { value -> Int in
+          value += 1
+          return value
+        }
+        guard read == 1 else { return false }
+        // The first read stalls (ignoring cancellation) until the test releases it.
+        return await withCheckedContinuation { continuation in firstRead.setValue(continuation) }
+      }
+      $0.debugLog.note = { @Sendable type, summary in logged.withValue { $0.append("\(type) \(summary)") } }
+    }
+
+    await store.send(.retryTapped) { $0.isRetrying = true }
+    while firstRead.value == nil { await Task.yield() }
+    await store.send(.sceneBecameActive)
+    let detail = "GET /api/sessions: URLError -1009 notConnectedToInternet"
+    await store.receive(\.retryFailed) {
+      $0.isRetrying = false
+      $0.reason = .offline
+      $0.details = detail
+    }
+    // Release the superseded probe with a satisfied path: had it logged, its line would carry
+    // the suffix.
+    firstRead.value?.resume(returning: true)
+    await store.finish()
+    #expect(logged.value == ["connect.failed \(detail)"])
   }
 
   // MARK: - Logout
