@@ -224,12 +224,12 @@ struct ProbeFailureCard: View {
       case .blockedWhileOnline:
         systemImage = "wifi.exclamationmark"
         title = "Can’t reach \(host)"
-        message = address.kind == .publicHost
-          ? """
-          This phone is online, but iOS didn’t let Hermes connect to \(host). A name that points \
-          to a computer on your network needs Local Network access, even when it looks public.
+        let blocked = "This phone is online, but iOS didn’t let Hermes connect to \(host)."
+        let publicName = """
+          A name that points to a computer on your network needs Local Network access, even \
+          when it looks public.
           """
-          : "This phone is online, but iOS didn’t let Hermes connect to \(host)."
+        message = address.kind == .publicHost ? "\(blocked) \(publicName)" : blocked
         // A `.tailnet` kind is also every single-label name (`nas`), which is as often a LAN
         // name: both fixes.
         let networkFixes: [String] = switch address.kind {
@@ -238,7 +238,10 @@ struct ProbeFailureCard: View {
         case .tailnet:
           [
             "Turn on Tailscale or your VPN on this phone.",
-            "If the computer is on your home network, check this phone is on the same Wi-Fi.",
+            """
+            If the computer is on your home network, check that this phone is on the same \
+            Wi-Fi as the agent’s computer.
+            """,
           ]
         case .localNetwork, .publicHost:
           ["Check that this phone is on the same Wi-Fi as the agent’s computer."]

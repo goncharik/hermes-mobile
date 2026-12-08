@@ -1,8 +1,9 @@
 import Foundation
 
 /// A failed connection step together with its raw cause, for the diagnostics log and the
-/// retry screen's Details (#193). The user-facing copy stays keyed on `reason` (the same
-/// `RESTError` routing as before, #62); `detail` is the one line a bug report needs and the
+/// retry screen's Details (#193). The user-facing copy stays keyed on `reason` (plus
+/// `networkPathSatisfied` for an `.offline` reason, #205; the same `RESTError` routing as
+/// before, #62); `detail` is the one line a bug report needs and the
 /// flattened `RESTError` lost: which step failed and the `URLError` code, HTTP status or
 /// WebSocket close code behind it.
 ///
@@ -16,7 +17,8 @@ public struct ConnectionFailure: Error, Equatable, Sendable {
   /// `"<step>: <cause>"`, e.g. `GET /api/sessions: URLError -1001 timedOut`.
   public var detail: String
   /// The failure was `.offline` while the device's network path was satisfied (#205): the
-  /// phone is online, so iOS blocked the request. Set only by `refined(pathSatisfied:)`.
+  /// phone is online, so iOS blocked the request. `refined(pathSatisfied:)` is the production
+  /// path that sets it.
   public var networkPathSatisfied: Bool
 
   /// The diagnostics-log entry type every connection failure is recorded under.

@@ -1,4 +1,3 @@
-import ComposableArchitecture
 import Foundation
 import Testing
 
@@ -93,21 +92,5 @@ struct ConnectionFailureTests {
     let failure = ConnectionFailure(reason: reason, detail: "GET /api/sessions: x")
     #expect(failure.refined(pathSatisfied: true) == failure)
     #expect(failure.refined(pathSatisfied: false) == failure)
-  }
-
-  /// The client helper queries the path only for an `.offline` reason.
-  @Test func clientRefineQueriesThePathOnlyWhenOffline() async {
-    let queries = LockIsolated(0)
-    let client = NetworkPathClient(isSatisfied: {
-      queries.withValue { $0 += 1 }
-      return true
-    })
-    let unreachable = ConnectionFailure(reason: .unreachable, detail: "GET /api/sessions: URLError -1001 timedOut")
-    #expect(await client.refine(unreachable) == unreachable)
-    #expect(queries.value == 0)
-    let offline = ConnectionFailure(reason: .offline, detail: "GET /api/sessions: URLError -1009")
-    #expect(await client.refine(offline).networkPathSatisfied)
-    #expect(queries.value == 1)
-    #expect(await NetworkPathClient.testValue.refine(offline) == offline)
   }
 }

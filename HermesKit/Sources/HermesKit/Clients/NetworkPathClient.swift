@@ -28,7 +28,7 @@ extension NetworkPathClient: DependencyKey {
   /// How long the live read waits for the monitor's first update before answering `false`
   /// (unsatisfied — today's `.offline` behaviour), so a late or missing update never holds a
   /// probe.
-  static let liveTimeout: DispatchTimeInterval = .seconds(1)
+  static let liveTimeout: Duration = .seconds(1)
 
   /// One-shot `NWPathMonitor`: the first path update answers, then the monitor is cancelled;
   /// no update within `liveTimeout` answers `false`. `NWPathMonitor` exists on macOS too, so
@@ -36,7 +36,7 @@ extension NetworkPathClient: DependencyKey {
   public static var liveValue: NetworkPathClient {
     NetworkPathClient(isSatisfied: {
       await withCheckedContinuation { continuation in
-        let queue = DispatchQueue(label: "hermes.network-path")
+        let queue = DispatchQueue(label: "me.honcharenko.HermesKit.network-path")
         let monitor = NWPathMonitor()
         let resumed = LockIsolated(false)
         // The update handler and the timeout race, and the handler can fire again before
@@ -52,7 +52,7 @@ extension NetworkPathClient: DependencyKey {
           continuation.resume(returning: satisfied)
         }
         monitor.pathUpdateHandler = { path in finish(path.status == .satisfied) }
-        queue.asyncAfter(deadline: .now() + liveTimeout) { finish(false) }
+        queue.asyncAfter(deadline: .now() + liveTimeout / .seconds(1)) { finish(false) }
         monitor.start(queue: queue)
       }
     })
