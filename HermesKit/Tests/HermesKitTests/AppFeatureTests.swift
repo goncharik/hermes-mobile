@@ -4406,6 +4406,98 @@ struct AppFeatureTests {
     }
   }
 
+  /// #205: a -1009 launch failure on a satisfied network path is the phone being online and
+  /// iOS blocking the request. It still routes as `.offline` (the retry screen), but the
+  /// screen is seeded with the flag and BOTH Details and the `connect.failed` line carry the
+  /// suffix — the refine runs before the log call.
+  @Test func autoConnectOfflineOnASatisfiedPathIsFlaggedAndLogged() async {
+    let logged = LockIsolated<[String]>([])
+    let store = TestStore(initialState: AppFeature.State()) {
+      AppFeature()
+    } withDependencies: {
+      $0.keychain.loadSession = { @Sendable _ in .token("tok") }
+      $0.preferences.loadServerURL = { "http://hermes.example.com" }
+      $0.hermesREST.validateConnection = { @Sendable _ in
+        throw URLError(.notConnectedToInternet)
+      }
+      $0.networkPath.isSatisfied = { true }
+      $0.debugLog.note = { @Sendable type, summary in logged.withValue { $0.append("\(type) \(summary)") } }
+    }
+
+    let detail = "GET /api/sessions: URLError -1009 notConnectedToInternet (network path satisfied)"
+    await store.send(.task) {
+      $0.didRunLaunchProbe = true
+      $0.autoConnecting = true
+    }
+    await store.receive(\.autoConnectFailed) {
+      $0.autoConnecting = false
+      $0.connectionFailed = ConnectionFailedFeature.State(
+        connection: ServerConnection(baseURL: URL(string: "http://hermes.example.com")!, token: "tok"),
+        reason: .offline, details: detail, networkPathSatisfied: true
+      )
+    }
+    #expect(store.state.connectionFailed?.networkPathSatisfied == true)
+    #expect(logged.value == ["connect.failed \(detail)"])
+  }
+
+  /// The same failure on an unsatisfied path stays exactly as today: no flag, no suffix.
+  @Test func autoConnectOfflineOnAnUnsatisfiedPathStaysAsToday() async {
+    let logged = LockIsolated<[String]>([])
+    let store = TestStore(initialState: AppFeature.State()) {
+      AppFeature()
+    } withDependencies: {
+      $0.keychain.loadSession = { @Sendable _ in .token("tok") }
+      $0.preferences.loadServerURL = { "http://mac.tailnet:9119" }
+      $0.hermesREST.validateConnection = { @Sendable _ in
+        throw URLError(.notConnectedToInternet)
+      }
+      $0.networkPath.isSatisfied = { false }
+      $0.debugLog.note = { @Sendable type, summary in logged.withValue { $0.append("\(type) \(summary)") } }
+    }
+
+    let detail = "GET /api/sessions: URLError -1009 notConnectedToInternet"
+    await store.send(.task) {
+      $0.didRunLaunchProbe = true
+      $0.autoConnecting = true
+    }
+    await store.receive(\.autoConnectFailed) {
+      $0.autoConnecting = false
+      $0.connectionFailed = ConnectionFailedFeature.State(
+        connection: self.connection, reason: .offline, details: detail
+      )
+    }
+    #expect(logged.value == ["connect.failed \(detail)"])
+  }
+
+  /// A non-offline launch failure never reads the path, even when it would be satisfied.
+  @Test func autoConnectNonOfflineFailureNeverQueriesThePath() async {
+    let pathQueries = LockIsolated(0)
+    let store = TestStore(initialState: AppFeature.State()) {
+      AppFeature()
+    } withDependencies: {
+      $0.keychain.loadSession = { @Sendable _ in .token("tok") }
+      $0.preferences.loadServerURL = { "http://mac.tailnet:9119" }
+      $0.hermesREST.validateConnection = { @Sendable _ in throw URLError(.timedOut) }
+      $0.networkPath.isSatisfied = {
+        pathQueries.withValue { $0 += 1 }
+        return true
+      }
+    }
+
+    await store.send(.task) {
+      $0.didRunLaunchProbe = true
+      $0.autoConnecting = true
+    }
+    await store.receive(\.autoConnectFailed) {
+      $0.autoConnecting = false
+      $0.connectionFailed = ConnectionFailedFeature.State(
+        connection: self.connection, reason: .unreachable,
+        details: "GET /api/sessions: URLError -1001 timedOut"
+      )
+    }
+    #expect(pathQueries.value == 0)
+  }
+
   /// A re-sent `.task` while the retry screen is up must NOT start a second launch probe —
   /// it would flip the UI back to the spinner and, on success, build `home` beside a
   /// still-populated slot (a phantom child probing on every foreground forever).

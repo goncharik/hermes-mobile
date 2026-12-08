@@ -72,17 +72,23 @@ public struct ConnectionFailedFeature {
     /// status), shown under the screen's Details disclosure so a screenshot or bug report
     /// carries the cause (#193). Secret-free by construction; `nil` hides the disclosure.
     public var details: String?
+    /// The last failure was `.offline` while the device's network path was satisfied (#205):
+    /// the phone is online, so iOS most likely blocked the request (a denied Local Network
+    /// permission). Changes only the reason line; routing still reads `reason`.
+    public var networkPathSatisfied: Bool
     /// Log Out wipes the keychain session, every pref and the snapshot cache, and it sits one
     /// tap away on a launch screen a frustrated user is poking at — so it confirms first
     /// (project convention: destructive actions are state-driven dialogs).
     @Presents public var confirmationDialog: ConfirmationDialogState<Action.Dialog>?
 
     public init(
-      connection: ServerConnection, reason: RESTError, details: String? = nil, isRetrying: Bool = false
+      connection: ServerConnection, reason: RESTError, details: String? = nil,
+      networkPathSatisfied: Bool = false, isRetrying: Bool = false
     ) {
       self.connection = connection
       self.reason = reason
       self.details = details
+      self.networkPathSatisfied = networkPathSatisfied
       self.isRetrying = isRetrying
     }
 
@@ -95,6 +101,8 @@ public struct ConnectionFailedFeature {
     /// rendering VPN advice for it.
     public var reasonText: String {
       switch reason {
+      case .offline where networkPathSatisfied:
+        "This phone is online, but iOS didn’t let Hermes reach the server. If it’s on your local network, allow Local Network access for Hermes in Settings › Privacy & Security › Local Network."
       case .offline:
         "You appear to be offline. Check Wi-Fi or cellular data and try again."
       case .unreachable:
@@ -267,6 +275,7 @@ public struct ConnectionFailedFeature {
 
   @Dependency(\.hermesREST) var rest
   @Dependency(\.debugLog) var debugLog
+  @Dependency(\.networkPath) var networkPath
 
   public init() {}
 
@@ -300,6 +309,7 @@ public struct ConnectionFailedFeature {
         // unreachable ⇄ a proxy's 502 can flip between attempts).
         state.reason = failure.reason
         state.details = failure.detail
+        state.networkPathSatisfied = failure.networkPathSatisfied
         return .none
 
       case .logoutButtonTapped:
@@ -338,7 +348,7 @@ public struct ConnectionFailedFeature {
   private func probe(_ state: inout State) -> Effect<Action> {
     state.isRetrying = true
     let connection = state.connection
-    return .run { [rest, debugLog] send in
+    return .run { [rest, debugLog, networkPath] send in
       do {
         try await rest.validateConnection(connection)
         await send(.retrySucceeded)
@@ -346,7 +356,11 @@ public struct ConnectionFailedFeature {
         // Superseded by a newer probe (`cancelInFlight`; URLSession throws `URLError
         // .cancelled`) — not a connection failure to log, and its send would be dropped.
         guard !Task.isCancelled else { return }
-        let failure = ConnectionFailure(error, step: .sessionsProbe)
+        // Refined by the network path (#205) BEFORE logging, so the `connect.failed` line
+        // says when the phone was online.
+        let failure = await networkPath.refine(ConnectionFailure(error, step: .sessionsProbe))
+        // The path read is a suspension point: a probe superseded during it stays silent.
+        guard !Task.isCancelled else { return }
         debugLog.note(ConnectionFailure.logType, failure.detail)
         await send(.retryFailed(failure))
       }

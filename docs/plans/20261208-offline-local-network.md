@@ -142,18 +142,18 @@ Non-goals
 - Modify: `HermesKit/Tests/HermesKitTests/AppFeatureTests.swift`
 - Modify: `HermesKit/Tests/HermesKitTests/ConnectionFailedFeatureTests.swift`
 
-- [ ] Add `networkPath` to each effect's capture list (`ServerStep` `[rest]`, `AppFeature`
+- [x] Add `networkPath` to each effect's capture list (`ServerStep` `[rest]`, `AppFeature`
       launch `[rest, keychain, bearerTokens, debugLog]`, `ConnectionFailedFeature.probe`
       `[rest, debugLog]`)
-- [ ] `ServerStep` refines the walk's final failure before reporting it
-- [ ] `AppFeature` launch catch and `ConnectionFailedFeature.probe` refine the
+- [x] `ServerStep` refines the walk's final failure before reporting it
+- [x] `AppFeature` launch catch and `ConnectionFailedFeature.probe` refine the
       `ConnectionFailure` BEFORE logging it, so the `connect.failed` line carries the suffix
-- [ ] `ConnectionFailedFeature.State.networkPathSatisfied` (defaulted `init` parameter so the
+- [x] `ConnectionFailedFeature.State.networkPathSatisfied` (defaulted `init` parameter so the
       existing `State(connection:reason:)` call sites compile), seeded in
       `AppFeature.autoConnectFailed` from `failure.networkPathSatisfied` and refreshed on every
       `retryFailed`; `reasonText` online copy for `.offline` + satisfied
-- [ ] TestStore tests for criteria 3, 4, 5
-- [ ] `make test` passes
+- [x] TestStore tests for criteria 3, 4, 5
+- [x] `make test` passes
 
 ### Task 3: Card and snapshots
 

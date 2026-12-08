@@ -319,6 +319,134 @@ struct ServerStepTests {
     }
   }
 
+  // MARK: - Network path refinement (#205)
+
+  /// An `.offline` walk on a satisfied network path is iOS blocking the request (a denied
+  /// Local Network permission fails as -1009), not the phone being offline.
+  @Test func offlineOnASatisfiedPathReportsBlockedWhileOnline() async {
+    let pathQueries = LockIsolated(0)
+    let store = TestStore(initialState: state("https://hermes.example.com")) {
+      ServerStep()
+    } withDependencies: {
+      $0.hermesREST.probeStatus = { _ in .failure(.offline) }
+      $0.networkPath.isSatisfied = {
+        pathQueries.withValue { $0 += 1 }
+        return true
+      }
+    }
+    await store.send(.continueButtonTapped) { $0.phase = .probing(.reaching) }
+    await store.receive(\.probeResponse.failure) {
+      $0.phase = failed(.blockedWhileOnline, "https://hermes.example.com")
+    }
+    #expect(pathQueries.value == 1)
+  }
+
+  /// `.offline` is final, so a bare host's walk stops on the typed URL; the one failure it
+  /// reports is still refined.
+  @Test func offlineOnTheTypedURLOfAFallbackAddressIsRefinedOnce() async {
+    let pathQueries = LockIsolated(0)
+    let store = TestStore(initialState: state("mac")) {
+      ServerStep()
+    } withDependencies: {
+      $0.hermesREST.probeStatus = { _ in .failure(.offline) }
+      $0.networkPath.isSatisfied = {
+        pathQueries.withValue { $0 += 1 }
+        return true
+      }
+    }
+    await store.send(.continueButtonTapped) { $0.phase = .probing(.reaching) }
+    await store.receive(\.probeResponse.failure) {
+      $0.phase = failed(.blockedWhileOnline, "mac", tried: 1)
+    }
+    #expect(pathQueries.value == 1)
+  }
+
+  @Test func offlineOnAnUnsatisfiedPathStaysOffline() async {
+    let pathQueries = LockIsolated(0)
+    let store = TestStore(initialState: state("https://hermes.example.com")) {
+      ServerStep()
+    } withDependencies: {
+      $0.hermesREST.probeStatus = { _ in .failure(.offline) }
+      $0.networkPath.isSatisfied = {
+        pathQueries.withValue { $0 += 1 }
+        return false
+      }
+    }
+    await store.send(.continueButtonTapped) { $0.phase = .probing(.reaching) }
+    await store.receive(\.probeResponse.failure) {
+      $0.phase = failed(.offline, "https://hermes.example.com")
+    }
+    #expect(pathQueries.value == 1)
+  }
+
+  /// Only `.offline` reads the path: every other final failure is reported as-is, without a
+  /// query, even on a satisfied path.
+  @Test(arguments: [
+    ProbeFailure.hostNotFound,
+    .refused,
+    .timedOut,
+    .untrustedCertificate,
+    .notHermes(httpStatus: 404),
+    .hostRejected(detail: "Invalid Host header"),
+    .httpError("HTTP 500"),
+    .requestFailed("unsupported URL"),
+  ])
+  func aNonOfflineFailureNeverQueriesThePath(failure: ProbeFailure) async {
+    let pathQueries = LockIsolated(0)
+    let store = TestStore(initialState: state("https://hermes.example.com")) {
+      ServerStep()
+    } withDependencies: {
+      $0.hermesREST.probeStatus = { _ in .failure(failure) }
+      $0.networkPath.isSatisfied = {
+        pathQueries.withValue { $0 += 1 }
+        return true
+      }
+    }
+    await store.send(.continueButtonTapped) { $0.phase = .probing(.reaching) }
+    await store.receive(\.probeResponse.failure) {
+      $0.phase = failed(failure, "https://hermes.example.com")
+    }
+    #expect(pathQueries.value == 0)
+  }
+
+  /// A refused typed URL then an offline `:9119` reports the refined last failure, and the
+  /// refused candidate on the way never queried the path.
+  @Test func onlyTheWalksFinalFailureIsRefined() async {
+    let pathQueries = LockIsolated(0)
+    let store = TestStore(initialState: state("mac")) {
+      ServerStep()
+    } withDependencies: {
+      $0.hermesREST.probeStatus = { url in .failure(url.port == 9119 ? .offline : .refused) }
+      $0.networkPath.isSatisfied = {
+        pathQueries.withValue { $0 += 1 }
+        return true
+      }
+    }
+    await store.send(.continueButtonTapped) { $0.phase = .probing(.reaching) }
+    await store.receive(\.probeResponse.failure) {
+      $0.phase = failed(.blockedWhileOnline, "mac")
+    }
+    #expect(pathQueries.value == 1)
+  }
+
+  @Test func aSuccessNeverQueriesThePath() async {
+    let pathQueries = LockIsolated(0)
+    let store = TestStore(initialState: state("mac:9119")) {
+      ServerStep()
+    } withDependencies: {
+      $0.hermesREST.probeStatus = { _ in .success(tokenOnlyStatus) }
+      $0.networkPath.isSatisfied = {
+        pathQueries.withValue { $0 += 1 }
+        return true
+      }
+    }
+    await store.send(.continueButtonTapped) { $0.phase = .probing(.reaching) }
+    await store.receive(\.statusReceived) { $0.phase = .probing(.readingSignInOptions) }
+    await store.receive(\.probeResponse.success) { $0.phase = .idle }
+    await store.receive(\.delegate.probeSucceeded)
+    #expect(pathQueries.value == 0)
+  }
+
   @Test func retryAfterAFailureProbesAgain() async {
     let attempts = LockIsolated(0)
     var initial = state("mac:9119")

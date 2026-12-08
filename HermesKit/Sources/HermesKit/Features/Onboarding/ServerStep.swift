@@ -119,6 +119,7 @@ public struct ServerStep {
   private enum CancelID { case probe }
 
   @Dependency(\.hermesREST) var rest
+  @Dependency(\.networkPath) var networkPath
 
   public init() {}
 
@@ -170,7 +171,7 @@ public struct ServerStep {
   private func startProbe(_ state: inout State) -> Effect<Action> {
     guard !state.isProbing, let address = state.address else { return .none }
     state.phase = .probing(.reaching)
-    return .run { [rest] send in
+    return .run { [rest, networkPath] send in
       // `candidates` is never empty; the placeholder is always overwritten.
       var lastFailure = ProbeFailure.requestFailed("No address to probe")
       var tried: [URL] = []
@@ -202,8 +203,12 @@ public struct ServerStep {
         await send(.probeResponse(.success(probe)))
         return
       }
+      // Only the walk's FINAL failure is refined (#205): an `.offline` on a satisfied network
+      // path is iOS blocking the request, not the phone being offline. Any other failure
+      // never queries the path.
+      let failure = await networkPath.refine(lastFailure)
       await send(
-        .probeResponse(.failure(FailedServerProbe(address: address, failure: lastFailure, tried: tried)))
+        .probeResponse(.failure(FailedServerProbe(address: address, failure: failure, tried: tried)))
       )
     }
     .cancellable(id: CancelID.probe, cancelInFlight: true)
