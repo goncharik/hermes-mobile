@@ -121,6 +121,12 @@ public struct ChatFeature {
     /// confirms (`ok` / `expired`) so a failed answer leaves it answerable; this guards a
     /// second tap meanwhile from sending a second answer.
     var answeringServerRequestID: String?
+    /// The echo rows of legacy `approval.respond`s sent in this turn. Emptied by
+    /// `clearStalePrompts` (turn end, a `running == false` hydrate): the events that dismiss
+    /// a standing approval card. A failed respond re-raises its card (#204) only while its
+    /// row is still listed — never fenced on `isSending`, which a socket drop clears while
+    /// the turn, and its approval, may still be open.
+    var legacyApprovalAnswersThisTurn: Set<ChatRow.ID> = []
     /// The server request behind the presented card, if the card is one (`nil` for a legacy
     /// `*.request` card or the push-tap recovered approval).
     public var presentedServerRequest: PendingServerRequest? {
@@ -1317,9 +1323,9 @@ public struct ChatFeature {
     /// after a cancel or hydrate replaced the card never answers its successor.
     case respondToApproval(token: Int, approve: Bool, all: Bool)
     /// Outcome of the LEGACY `approval.respond`. `resolved == 0` patches the optimistic row
-    /// to "Already handled elsewhere"; `nil` surfaces a send failure. Successful answers
-    /// need no action: the optimistic row is already correct.
-    case approvalRespondResult(rowID: ChatRow.ID, resolved: Int?)
+    /// to "Already handled elsewhere". Successful answers need no action (the optimistic row
+    /// is already correct); a throw is `legacyRespondFailed`.
+    case approvalRespondResult(rowID: ChatRow.ID, resolved: Int)
     /// Outcome of a v7 `request.answer {id, result}`: `.ok` → the entry leaves the queue
     /// with the `echo` row; `.expired` → it leaves with "Already handled elsewhere"; a
     /// failure → `errorBanner`, and the card stays (the request is still open server-side).
@@ -1333,9 +1339,10 @@ public struct ChatFeature {
     /// Skip the whole clarify card: v0.21.6+ `{}` (cancel all), intermediate single
     /// `{answer: ""}`, legacy an empty `clarify.respond`.
     case skipClarify(token: Int)
-    /// A legacy `*.respond` send threw: patch its optimistic echo row to "Failed to send"
-    /// and banner (the card is already gone — the legacy path is optimistic).
-    case legacyRespondFailed(rowID: ChatRow.ID, banner: String)
+    /// A legacy `*.respond` send threw: patch its optimistic echo row to "Failed to send",
+    /// banner, and re-raise the `interaction` it answered so it can be answered again (#204;
+    /// the legacy path is optimistic, so the card went before the send).
+    case legacyRespondFailed(rowID: ChatRow.ID, interaction: PendingInteraction, banner: String)
     /// Answer the presented sudo / secret card with the typed value: v7 →
     /// `request.answer {value}`; legacy → `sudo.respond {password}` / `secret.respond
     /// {value}`. The value is never stored, logged or echoed into the transcript.
@@ -2247,25 +2254,36 @@ public struct ChatFeature {
         state.transcript.append(
           ChatRow(id: rowID, kind: .status(kind: interaction.statusKind, text: approve ? "Approved" : "Denied"))
         )
-        let params: JSONValue
+        let fields: [String: JSONValue]
         if let requestID = request.requestID {
-          params = .object([
-            "session_id": .string(sessionID),
+          fields = [
             "request_id": .string(requestID),
             "choice": .string(effectiveChoice),
             "all": .bool(false),
-          ])
+          ]
         } else {
           let choice = approve ? (all ? "session" : "once") : "deny"
-          params = .object([
-            "session_id": .string(sessionID),
+          fields = [
             "choice": .string(choice),
             "all": .bool(all),
-          ])
+          ]
         }
+        let heal = state.healTarget
+        state.legacyApprovalAnswersThisTurn.insert(rowID)
         return .run { [gateway] send in
+          func respond(_ targetID: String) async throws -> JSONValue {
+            try await gateway.send(
+              "approval.respond",
+              .object(fields.merging(["session_id": .string(targetID)]) { _, new in new })
+            )
+          }
           do {
-            let result = try await gateway.send("approval.respond", params)
+            // A stale live id self-heals once and replays (#17). The server resolves a
+            // request-bound respond by its `request_id` on its own; the FIFO shape (older
+            // agents, the push-tap recovered card) needs the healed id.
+            let result = try await withSessionHeal(
+              respond, sessionID: sessionID, heal: heal, gateway: gateway, send: send
+            )
             // The server answers `{"resolved": n}` — the count of queue entries this
             // respond resolved. `0` means the queue was already empty (handled on another
             // client, or a recovered-card blind respond after the fact), so the optimistic
@@ -2275,7 +2293,9 @@ public struct ChatFeature {
               await send(.approvalRespondResult(rowID: rowID, resolved: 0))
             }
           } catch {
-            await send(.approvalRespondResult(rowID: rowID, resolved: nil))
+            await send(.legacyRespondFailed(
+              rowID: rowID, interaction: interaction, banner: Self.approvalFailureBanner
+            ))
           }
         }
 
@@ -2309,24 +2329,13 @@ public struct ChatFeature {
         return drainQueueIfReady(into: &state)
 
       case let .approvalRespondResult(rowID, resolved):
-        switch resolved {
-        case .some(0):
-          // Nothing was resolved server-side (verified no-op) — the approval was already
-          // handled elsewhere. Patch the optimistic status row honestly; the next hydrate
-          // replaces it wholesale with deterministic ids anyway (server wins), and a row
-          // already replaced by such a hydrate is a silent nil-lookup no-op.
-          if case let .status(kind, _) = state.transcript[id: rowID]?.kind {
-            state.transcript[id: rowID]?.kind = .status(kind: kind, text: "Already handled elsewhere")
-          }
-        case .none:
-          // The RPC threw — the card is already dismissed, so surface the failure instead
-          // of silently swallowing it. The optimistic row stands: whether the answer reached
-          // the server is unknowable here, and the banner is the signal.
-          state.errorBanner = Self.approvalFailureBanner
-        default:
-          // Defensive only: the effect never feeds back a resolved >= 1 (the optimistic
-          // "Approved"/"Denied" row is already correct, no action needed).
-          break
+        // Nothing was resolved server-side (verified no-op) — the approval was already
+        // handled elsewhere. Patch the optimistic status row honestly; the next hydrate
+        // replaces it wholesale with deterministic ids anyway (server wins), and a row
+        // already replaced by such a hydrate is a silent nil-lookup no-op. The effect never
+        // feeds back a resolved >= 1 (the optimistic row is already correct).
+        if resolved == 0, case let .status(kind, _) = state.transcript[id: rowID]?.kind {
+          state.transcript[id: rowID]?.kind = .status(kind: kind, text: "Already handled elsewhere")
         }
         return .none
 
@@ -2338,12 +2347,27 @@ public struct ChatFeature {
         guard token == state.pendingInteractionToken else { return .none }
         return answerClarify(nil, into: &state)
 
-      case let .legacyRespondFailed(rowID, banner):
+      case let .legacyRespondFailed(rowID, interaction, banner):
         // The optimistic echo row must stop claiming an answer the server never got.
         if case let .status(kind, _) = state.transcript[id: rowID]?.kind {
           state.transcript[id: rowID]?.kind = .status(kind: kind, text: "Failed to send")
         }
         state.errorBanner = banner
+        // #204: the request is still open server-side, so bring its card back (fresh token)
+        // rather than leave it to time out unanswerable. Never over a card that arrived
+        // meanwhile, and never an approval once its turn ended (its row left
+        // `legacyApprovalAnswersThisTurn`): turn end dismisses a standing approval card, and
+        // one must not outlive its turn and lock the composer. A socket drop alone does not
+        // end it. A re-answer the server had already received comes back `resolved: 0`
+        // ("Already handled elsewhere").
+        let approvalTurnEnded = if case .approval = interaction {
+          state.legacyApprovalAnswersThisTurn.remove(rowID) == nil
+        } else {
+          false
+        }
+        if state.pendingInteraction == nil, !approvalTurnEnded {
+          state.present(interaction)
+        }
         return .none
 
       case let .respondToSecret(token, value):
@@ -3895,6 +3919,7 @@ public struct ChatFeature {
     }
     state.serverRequests.removeAll()
     state.answeringServerRequestID = nil
+    state.legacyApprovalAnswersThisTurn.removeAll()
     // A replayed (#98) turn end is a past turn's: the push-tap hint is for the hydrate's.
     if !state.isFoldingReplay { state.expectsPendingApproval = false }
   }
@@ -4036,7 +4061,7 @@ public struct ChatFeature {
       do {
         _ = try await gateway.send(method, params)
       } catch {
-        await send(.legacyRespondFailed(rowID: rowID, banner: banner))
+        await send(.legacyRespondFailed(rowID: rowID, interaction: interaction, banner: banner))
       }
     }
   }
@@ -4077,7 +4102,9 @@ public struct ChatFeature {
           _ = try await gateway.send("clarify.respond", params)
         }
       } catch {
-        await send(.legacyRespondFailed(rowID: rowID, banner: Self.clarifyFailureBanner))
+        await send(.legacyRespondFailed(
+          rowID: rowID, interaction: interaction, banner: Self.clarifyFailureBanner
+        ))
       }
     }
   }

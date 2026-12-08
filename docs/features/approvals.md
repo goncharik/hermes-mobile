@@ -178,8 +178,16 @@ Agents up to v2026.9.11 get today's wire byte for byte (pinned by whole-frame te
 `ChatInteractionTests`). The legacy events raise their card through `present(_:)`; a
 `clarify.request`, `sudo.request` or `secret.request` without `request_id` stays `.unknown`.
 Answers are optimistic: the card goes and the echo row is appended before the RPC. A throw
-banners instead of a swallowed `try?`; for clarify, sudo and secret it also patches the row to
-"Failed to send" (`legacyRespondFailed`), while an approval's row stands. Skip sends the same respond with an empty value. Turn end and a `running == false`
+(`legacyRespondFailed`, every kind) patches the row to "Failed to send", banners, and **re-raises
+the card through `present(_:)`** (fresh token) so it can be answered again — the request is still
+open server-side, and without the card it can only time out (#204). The re-raise never replaces a
+card that arrived meanwhile, and an approval is not re-raised once its turn ended, since turn end
+dismisses a standing approval card: the answer lists its row in `legacyApprovalAnswersThisTurn`,
+which every `clearStalePrompts` (turn end, a `running == false` hydrate) empties. Never fence on `isSending`: a
+socket drop clears it while the turn, and its approval, may still be open. A re-answer the server had in fact received
+(a timeout after delivery) comes back `resolved: 0`, "Already handled elsewhere". `approval.respond`
+also goes through the #17 heal: the server resolves a request-bound respond on a stale live id by
+its `request_id` itself, but the FIFO shape needs the healed id. Skip sends the same respond with an empty value. Turn end and a `running == false`
 hydrate clear a standing approval card and the push-tap hint; legacy clarify and secret cards
 are keyed by their `request_id` and stay.
 
