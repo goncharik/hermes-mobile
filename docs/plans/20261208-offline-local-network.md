@@ -176,10 +176,10 @@ Non-goals
 - Modify: `docs/features/onboarding.md`
 - Modify: `CLAUDE.md`
 
-- [ ] onboarding.md: `blockedWhileOnline` row in the `ProbeFailure` table, the path rule in
+- [x] onboarding.md: `blockedWhileOnline` row in the `ProbeFailure` table, the path rule in
       "The Local Network rule (TN3179)", and the retry-screen / diagnostics note
-- [ ] onboarding.md: rewrite "It's a view decision with no reducer state" (the refinement now
+- [x] onboarding.md: rewrite "It's a view decision with no reducer state" (the refinement now
       runs in the probe effect) and add a sibling row next to `offline`
-- [ ] CLAUDE.md onboarding bullet: one clause for the rule (keep the bullet within 8 lines)
-- [ ] Snapshot count 407 → 409 in `CLAUDE.md` and `docs/development.md`
-- [ ] Move this plan to `docs/plans/completed/`
+- [x] CLAUDE.md onboarding bullet: one clause for the rule (keep the bullet within 8 lines)
+- [x] Snapshot count 407 → 409 in `CLAUDE.md` and `docs/development.md`
+- [x] Move this plan to `docs/plans/completed/` (done by the orchestrator at completion)
