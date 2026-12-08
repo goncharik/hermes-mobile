@@ -9,6 +9,10 @@ public enum ProbeFailure: Error, Equatable, Sendable {
   /// The device has no usable network (`.notConnectedToInternet` / `.dataNotAllowed` /
   /// `.internationalRoamingOff`).
   case offline
+  /// An `.offline` failure while the device's network path is satisfied (#205): the phone is
+  /// online, so iOS blocked the connection — most likely a denied Local Network permission
+  /// for a name that resolves to a LAN address. Produced only by `refined(pathSatisfied:)`.
+  case blockedWhileOnline
   /// DNS could not resolve the host (`.cannotFindHost` / `.dnsLookupFailed`).
   case hostNotFound
   /// Nothing listens on that port (`.cannotConnectToHost`).
@@ -37,7 +41,9 @@ public enum ProbeFailure: Error, Equatable, Sendable {
   public var isTransport: Bool {
     switch self {
     case .hostNotFound, .refused, .timedOut: true
-    case .offline, .untrustedCertificate, .notHermes, .hostRejected, .httpError, .requestFailed: false
+    case .offline, .blockedWhileOnline, .untrustedCertificate, .notHermes, .hostRejected, .httpError,
+      .requestFailed:
+      false
     }
   }
 
@@ -52,16 +58,28 @@ public enum ProbeFailure: Error, Equatable, Sendable {
   /// Whether the failure card for `address` adds the Local Network hint line ("If iOS asked
   /// about Local Network access, allow it and try again…"): a same-network address that
   /// nothing answered, or that iOS reported as offline (a denied Local Network permission
-  /// fails as "not connected"). No device-only detection (TN3179).
+  /// fails as "not connected"). `.blockedWhileOnline` also shows it on a public-looking host,
+  /// which can resolve to a LAN address; never on a tailnet or loopback address (VPN and
+  /// loopback traffic never trigger the iOS alert). No device-only detection (TN3179).
   public func showsLocalNetworkHint(for address: ServerAddress) -> Bool {
-    address.kind == .localNetwork && (isTransport || self == .offline)
+    if self == .blockedWhileOnline {
+      return address.kind == .localNetwork || address.kind == .publicHost
+    }
+    return address.kind == .localNetwork && (isTransport || self == .offline)
+  }
+
+  /// This failure, given whether the device's network path is satisfied: an `.offline` on a
+  /// satisfied path is `.blockedWhileOnline` (any address kind); everything else is unchanged.
+  public func refined(pathSatisfied: Bool) -> ProbeFailure {
+    self == .offline && pathSatisfied ? .blockedWhileOnline : self
   }
 
   /// Which onboarding probe check this failure fails: no HTTP answer fails "Reaching", an
   /// HTTP answer that is not a usable `/api/status` fails "Checking it's a Hermes agent".
   public var failedCheck: ServerStep.State.Check {
     switch self {
-    case .offline, .hostNotFound, .refused, .timedOut, .untrustedCertificate, .requestFailed:
+    case .offline, .blockedWhileOnline, .hostNotFound, .refused, .timedOut, .untrustedCertificate,
+      .requestFailed:
       .reaching
     case .notHermes, .hostRejected, .httpError:
       .hermes

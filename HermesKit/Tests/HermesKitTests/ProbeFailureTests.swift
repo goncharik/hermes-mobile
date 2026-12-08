@@ -1,3 +1,4 @@
+import ComposableArchitecture
 import CustomDump
 import Foundation
 import Testing
@@ -148,6 +149,7 @@ struct ProbeFailureTests {
 
   @Test(arguments: [
     (ProbeFailure.offline, false, false),
+    (.blockedWhileOnline, false, false),
     (.hostNotFound, true, true),
     (.refused, true, true),
     (.timedOut, true, true),
@@ -187,10 +189,61 @@ struct ProbeFailureTests {
     }
   }
 
+  /// Online but blocked (#205): a public-looking name can resolve to a LAN address, so the hint
+  /// rides on public hosts too — but never on a tailnet or loopback address (TN3179).
+  @Test func blockedWhileOnlineHint() {
+    let failure = ProbeFailure.blockedWhileOnline
+    #expect(failure.showsLocalNetworkHint(for: Self.localAddress))
+    #expect(failure.showsLocalNetworkHint(for: ServerAddress("mac.local")!))
+    #expect(failure.showsLocalNetworkHint(for: Self.publicAddress))
+    #expect(!failure.showsLocalNetworkHint(for: Self.tailnetAddress))
+    #expect(!failure.showsLocalNetworkHint(for: Self.shortNameAddress))
+    #expect(!failure.showsLocalNetworkHint(for: ServerAddress("localhost")!))
+  }
+
+  // MARK: - Network path refinement
+
+  /// Only `.offline` on a satisfied path changes; every other case is kept either way.
+  @Test(arguments: [
+    ProbeFailure.offline,
+    .blockedWhileOnline,
+    .hostNotFound,
+    .refused,
+    .timedOut,
+    .untrustedCertificate,
+    .notHermes(httpStatus: 404),
+    .hostRejected(detail: "Invalid Host header."),
+    .httpError("HTTP 500"),
+    .requestFailed("unsupported URL"),
+  ])
+  func refinedByNetworkPath(_ failure: ProbeFailure) {
+    let expected: ProbeFailure = failure == .offline ? .blockedWhileOnline : failure
+    expectNoDifference(failure.refined(pathSatisfied: true), expected)
+    expectNoDifference(failure.refined(pathSatisfied: false), failure)
+  }
+
+  /// The client helper queries the path only for `.offline`.
+  @Test func clientRefineQueriesThePathOnlyWhenOffline() async {
+    let queries = LockIsolated(0)
+    let client = NetworkPathClient(isSatisfied: {
+      queries.withValue { $0 += 1 }
+      return true
+    })
+    let refused = await client.refine(ProbeFailure.refused)
+    #expect(refused == .refused)
+    #expect(queries.value == 0)
+    let offline = await client.refine(ProbeFailure.offline)
+    #expect(offline == .blockedWhileOnline)
+    #expect(queries.value == 1)
+    let unsatisfied = await NetworkPathClient.testValue.refine(ProbeFailure.offline)
+    #expect(unsatisfied == .offline)
+  }
+
   // MARK: - Failed check
 
   @Test(arguments: [
     (ProbeFailure.offline, ServerStep.State.Check.reaching),
+    (.blockedWhileOnline, .reaching),
     (.hostNotFound, .reaching),
     (.refused, .reaching),
     (.timedOut, .reaching),

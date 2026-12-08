@@ -119,18 +119,18 @@ Non-goals
 - Modify: `HermesKit/Tests/HermesKitTests/ProbeFailureTests.swift`
 - Modify: `HermesKit/Tests/HermesKitTests/ConnectionFailureTests.swift`
 
-- [ ] `NetworkPathClient` (`@DependencyClient`, `isSatisfied`), spelled-out
+- [x] `NetworkPathClient` (`@DependencyClient`, `isSatisfied`), spelled-out
       `testValue = Self(isSatisfied: { false })` (a bare macro default would report
       "Unimplemented" in every existing `.offline` test), live
       one-shot `NWPathMonitor` (resume once via `LockIsolated`, cancel after the first update),
       `DependencyValues.networkPath`, plus an `refine` helper for each failure type that queries
       the path only for `.offline`
-- [ ] `ProbeFailure.blockedWhileOnline` (not transport, fails Reaching, Local Network hint for
+- [x] `ProbeFailure.blockedWhileOnline` (not transport, fails Reaching, Local Network hint for
       any kind) and pure `refined(pathSatisfied:)`
-- [ ] `ConnectionFailure.networkPathSatisfied` + pure `refined(pathSatisfied:)` (only an
+- [x] `ConnectionFailure.networkPathSatisfied` + pure `refined(pathSatisfied:)` (only an
       `.offline` reason changes; detail gains ` (network path satisfied)`)
-- [ ] Unit tests for criteria 1, 2 and the `ConnectionFailure` refinement
-- [ ] `make test` passes
+- [x] Unit tests for criteria 1, 2 and the `ConnectionFailure` refinement
+- [x] `make test` passes
 
 ### Task 2: Wire the path check into the three probes
 
