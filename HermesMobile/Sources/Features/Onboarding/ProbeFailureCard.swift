@@ -220,6 +220,26 @@ struct ProbeFailureCard: View {
         detail = "\(tried)\nNot connected to the internet"
         tint = .red
 
+      // "Not connected" while the phone's network path is up: iOS blocked this connection
+      // (typically a denied Local Network permission for a name that resolves to a LAN address).
+      case .blockedWhileOnline:
+        systemImage = "wifi.exclamationmark"
+        title = "Can’t reach \(host)"
+        message = address.kind == .publicHost
+          ? """
+          This phone is online, but iOS didn’t let Hermes connect to \(host). A name that points \
+          to a computer on your network needs Local Network access, even when it looks public.
+          """
+          : "This phone is online, but iOS didn’t let Hermes connect to \(host)."
+        fixes = [
+          address.kind == .tailnet
+            ? "Turn on Tailscale or your VPN on this phone."
+            : "Check that this phone is on the same Wi-Fi as the agent’s computer.",
+          "Check the address, then try again.",
+        ]
+        detail = "\(tried)\nNot connected to the internet, but the phone’s network is up"
+        tint = .red
+
       case let .notHermes(httpStatus):
         systemImage = "exclamationmark.triangle"
         title = "This isn’t a Hermes agent"

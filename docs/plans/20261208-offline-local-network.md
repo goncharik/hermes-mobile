@@ -162,11 +162,13 @@ Non-goals
 - Modify: `HermesMobileTests/ConnectionSnapshotTests.swift`
 - Modify: `HermesMobileTests/ConnectionFailedSnapshotTests.swift`
 
-- [ ] `ProbeFailureCard` case for `.blockedWhileOnline` (copy above)
-- [ ] `ConnectionFailedSnapshotTests.store(...)` helper gains a `networkPathSatisfied` param
-- [ ] Snapshot `testServerFailure_blockedWhileOnline` (public hostname, e.g.
+- [x] `ProbeFailureCard` case for `.blockedWhileOnline` (copy above)
+- [x] `ConnectionFailedSnapshotTests.store(...)` helper gains a `networkPathSatisfied` param
+- [x] Snapshot `testServerFailure_blockedWhileOnline` (public hostname, e.g.
       `hermes.example.com`, https) and `testConnectionFailedView_offlineWhileOnline`
-- [ ] `make snapshot` twice (record, then assert); only the two new baselines are added
+- [x] `make snapshot` twice (record, then assert); only the two new baselines are added
+      (new baselines pass; 220 pre-existing failures are Xcode 27.2 drift, also failing on
+      origin/main)
 
 ### Task 4: Docs
 

@@ -111,6 +111,13 @@ final class ConnectionSnapshotTests: SnapshotTestCase {
     assertFailure(.offline, address: "192.168.1.20", tried: 1)
   }
 
+  /// "Offline" while the phone's network path is satisfied (#205): a public-looking https name
+  /// that may resolve to a LAN address — the online copy, the public-name sentence, and the
+  /// Local Network hint line.
+  func testServerFailure_blockedWhileOnline() {
+    assertFailure(.blockedWhileOnline, address: "https://hermes.example.com")
+  }
+
   func testServerFailure_notHermes() {
     assertFailure(.notHermes(httpStatus: 404), address: "mac-mini.tail4c2e.ts.net:8080")
   }
