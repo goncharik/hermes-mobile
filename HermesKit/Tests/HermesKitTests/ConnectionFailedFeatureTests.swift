@@ -532,6 +532,45 @@ struct ConnectionFailedFeatureTests {
     releaseStall.finish()
   }
 
+  /// A probe superseded while it reads the network path (#205) stays silent: the path read is
+  /// a suspension point after the failure, and the stale probe must not write its
+  /// `connect.failed` line once it resumes.
+  @Test func probeSupersededDuringThePathReadLogsNothing() async {
+    let firstRead = LockIsolated<CheckedContinuation<Bool, Never>?>(nil)
+    let reads = LockIsolated(0)
+    let logged = LockIsolated<[String]>([])
+    let store = TestStore(initialState: state()) {
+      ConnectionFailedFeature()
+    } withDependencies: {
+      $0.hermesREST.validateConnection = { @Sendable _ in throw URLError(.notConnectedToInternet) }
+      $0.networkPath.isSatisfied = {
+        let read = reads.withValue { value -> Int in
+          value += 1
+          return value
+        }
+        guard read == 1 else { return false }
+        // The first read stalls (ignoring cancellation) until the test releases it.
+        return await withCheckedContinuation { continuation in firstRead.setValue(continuation) }
+      }
+      $0.debugLog.note = { @Sendable type, summary in logged.withValue { $0.append("\(type) \(summary)") } }
+    }
+
+    await store.send(.retryTapped) { $0.isRetrying = true }
+    while firstRead.value == nil { await Task.yield() }
+    await store.send(.sceneBecameActive)
+    let detail = "GET /api/sessions: URLError -1009 notConnectedToInternet"
+    await store.receive(\.retryFailed) {
+      $0.isRetrying = false
+      $0.reason = .offline
+      $0.details = detail
+    }
+    // Release the superseded probe with a satisfied path: had it logged, its line would carry
+    // the suffix.
+    firstRead.value?.resume(returning: true)
+    await store.finish()
+    #expect(logged.value == ["connect.failed \(detail)"])
+  }
+
   // MARK: - Logout
 
   /// Log Out wipes the keychain session, every pref and the chat cache — it confirms first,

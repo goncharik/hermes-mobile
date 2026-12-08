@@ -58,13 +58,11 @@ public enum ProbeFailure: Error, Equatable, Sendable {
   /// Whether the failure card for `address` adds the Local Network hint line ("If iOS asked
   /// about Local Network access, allow it and try again…"): a same-network address that
   /// nothing answered, or that iOS reported as offline (a denied Local Network permission
-  /// fails as "not connected"). `.blockedWhileOnline` also shows it on a public-looking host,
-  /// which can resolve to a LAN address; never on a tailnet or loopback address (VPN and
-  /// loopback traffic never trigger the iOS alert). No device-only detection (TN3179).
+  /// fails as "not connected"). `.blockedWhileOnline` shows it on every address but loopback:
+  /// a public-looking or single-label name (classified `.tailnet`) can resolve to a LAN
+  /// address. No device-only detection (TN3179).
   public func showsLocalNetworkHint(for address: ServerAddress) -> Bool {
-    if self == .blockedWhileOnline {
-      return address.kind == .localNetwork || address.kind == .publicHost
-    }
+    if self == .blockedWhileOnline { return address.kind != .loopback }
     return address.kind == .localNetwork && (isTransport || self == .offline)
   }
 

@@ -47,7 +47,9 @@ final class ConnectionFailedSnapshotTests: SnapshotTestCase {
   /// Offline on a satisfied network path (#205): the phone is online, so the copy points at
   /// Local Network access instead of Wi-Fi/cellular.
   func testConnectionFailedView_offlineWhileOnline() {
-    let view = ConnectionFailedView(store: store(reason: .offline, networkPathSatisfied: true))
+    let view = ConnectionFailedView(
+      store: store(url: "https://hermes.example.com", reason: .offline, networkPathSatisfied: true)
+    )
     assertSnapshot(of: view, as: deviceImage())
   }
 

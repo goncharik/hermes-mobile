@@ -189,16 +189,17 @@ struct ProbeFailureTests {
     }
   }
 
-  /// Online but blocked (#205): a public-looking name can resolve to a LAN address, so the hint
-  /// rides on public hosts too — but never on a tailnet or loopback address (TN3179).
+  /// Online but blocked (#205): a public-looking or single-label name (classified `.tailnet`)
+  /// can resolve to a LAN address, so the hint rides on every kind but loopback.
   @Test func blockedWhileOnlineHint() {
     let failure = ProbeFailure.blockedWhileOnline
     #expect(failure.showsLocalNetworkHint(for: Self.localAddress))
     #expect(failure.showsLocalNetworkHint(for: ServerAddress("mac.local")!))
     #expect(failure.showsLocalNetworkHint(for: Self.publicAddress))
-    #expect(!failure.showsLocalNetworkHint(for: Self.tailnetAddress))
-    #expect(!failure.showsLocalNetworkHint(for: Self.shortNameAddress))
+    #expect(failure.showsLocalNetworkHint(for: Self.tailnetAddress))
+    #expect(failure.showsLocalNetworkHint(for: Self.shortNameAddress))
     #expect(!failure.showsLocalNetworkHint(for: ServerAddress("localhost")!))
+    #expect(!failure.showsLocalNetworkHint(for: ServerAddress("127.0.0.1:9119")!))
   }
 
   // MARK: - Network path refinement
@@ -237,6 +238,16 @@ struct ProbeFailureTests {
     #expect(queries.value == 1)
     let unsatisfied = await NetworkPathClient.testValue.refine(ProbeFailure.offline)
     #expect(unsatisfied == .offline)
+  }
+
+  /// The live one-shot monitor answers (whatever the host's path is) and can be read again:
+  /// its continuation resumes exactly once per read — a double resume would crash, a missed
+  /// one would hang past the limit.
+  @Test(.timeLimit(.minutes(1)))
+  func liveClientAnswersEveryRead() async {
+    let client = NetworkPathClient.liveValue
+    _ = await client.isSatisfied()
+    _ = await client.isSatisfied()
   }
 
   // MARK: - Failed check

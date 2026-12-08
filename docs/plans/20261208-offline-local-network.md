@@ -49,14 +49,14 @@ Non-goals
   `ConnectionFailure` and `ConnectionFailedFeature.State`; `reasonText` switches on it. Source:
   assumed (alternative: a new `RESTError` case, which touches every `RESTError` switch app-wide).
 - **`NetworkPathClient.isSatisfied: () async -> Bool`**, live = one-shot `NWPathMonitor`
-  (first update, then cancel); queried ONLY after an `.offline` failure, never on success or
+  (first update, then cancel; `false` if none within 1 s); queried ONLY after an `.offline` failure, never on success or
   other failures. `testValue` returns `false` (unsatisfied), so every existing `.offline` test
   keeps today's behaviour. Source: ticket (path check) + CLAUDE.md (dependency client).
 - **The refinement ignores address kind; the card and hint do not.** Any `.offline` on a
   satisfied path becomes `.blockedWhileOnline`. The Local Network hint line shows for it on
-  `.localNetwork` and `.publicHost` addresses (a public-looking name can resolve to a LAN
-  address), NOT on `.tailnet` / `.loopback` (TN3179: VPN traffic never triggers the alert).
-  Source: assumed + plan review.
+  every address kind but `.loopback`: a public-looking name can resolve to a LAN address, and a
+  single-label name (`nas`, classified `.tailnet`) is as often a LAN name. Source: issue
+  ("any address kind") + review.
 - **No mobile-data fix on the new card**: a per-app cellular denial makes the app's
   `NWPathMonitor` path unsatisfied (`.cellularDenied`), so it stays `.offline`, whose card
   already says it.
@@ -64,8 +64,11 @@ Non-goals
   - Card title "Can’t reach \<host\>"; message "This phone is online, but iOS didn’t let Hermes
     connect to \<host\>." plus, on a `.publicHost`, " A name that points to a computer on your
     network needs Local Network access, even when it looks public." Fixes: on `.tailnet`,
-    "Turn on Tailscale or your VPN on this phone."; otherwise "Check that this phone is on the
-    same Wi-Fi as the agent’s computer."; then "Check the address, then try again." Details:
+    "Turn on Tailscale or your VPN on this phone." and "If the computer is on your home
+    network, check this phone is on the same Wi-Fi."; on `.loopback`, "This address points at
+    the phone itself. Use the address of the agent’s computer."; otherwise "Check that this
+    phone is on the same Wi-Fi as the agent’s computer."; then "Check the address, then try
+    again." Details:
     tried URLs + "Not connected to the internet, but the phone’s network is up".
   - Retry screen: "This phone is online, but iOS didn’t let Hermes reach the server. If it’s
     on your local network, allow Local Network access for Hermes in Settings › Privacy &
@@ -77,8 +80,8 @@ Non-goals
 
 1. `ProbeFailure.offline.refined(pathSatisfied: true) == .blockedWhileOnline`; unsatisfied
    keeps `.offline`; every other case is unchanged either way (unit test).
-2. `showsLocalNetworkHint(for:)` is true for `.blockedWhileOnline` on `.localNetwork` and
-   `.publicHost`, false on `.tailnet` / `.loopback`; unchanged for all other cases (unit test).
+2. `showsLocalNetworkHint(for:)` is true for `.blockedWhileOnline` on every kind but
+   `.loopback`; unchanged for all other cases (unit test).
 3. `ServerStep`: a probe whose walk ends `.offline` reports `.blockedWhileOnline` when the path
    is satisfied and `.offline` when it is not; a non-offline failure never queries the path
    (override `isSatisfied` with one that records a call / fails the test).

@@ -4,9 +4,8 @@ import SwiftUI
 /// The Server step's failure card (#136): what went wrong for THIS address, what to try, and a
 /// way into the setup guide — one card per `ProbeFailure` case, copy from the prototype.
 ///
-/// The Local Network hint line follows `ProbeFailure.showsLocalNetworkHint`: a same-network
-/// address that nothing answered may be iOS's Local Network alert (still up, or denied), so the
-/// card says how to allow it instead of the app detecting it (TN3179).
+/// The Local Network hint line shows when `ProbeFailure.showsLocalNetworkHint` says so: the card
+/// says how to allow Local Network access instead of the app detecting it (TN3179).
 struct ProbeFailureCard: View {
   let failed: FailedServerProbe
   let setupGuideButtonTapped: () -> Void
@@ -231,12 +230,20 @@ struct ProbeFailureCard: View {
           to a computer on your network needs Local Network access, even when it looks public.
           """
           : "This phone is online, but iOS didn’t let Hermes connect to \(host)."
-        fixes = [
-          address.kind == .tailnet
-            ? "Turn on Tailscale or your VPN on this phone."
-            : "Check that this phone is on the same Wi-Fi as the agent’s computer.",
-          "Check the address, then try again.",
-        ]
+        // A `.tailnet` kind is also every single-label name (`nas`), which is as often a LAN
+        // name: both fixes.
+        let networkFixes: [String] = switch address.kind {
+        case .loopback:
+          ["This address points at the phone itself. Use the address of the agent’s computer."]
+        case .tailnet:
+          [
+            "Turn on Tailscale or your VPN on this phone.",
+            "If the computer is on your home network, check this phone is on the same Wi-Fi.",
+          ]
+        case .localNetwork, .publicHost:
+          ["Check that this phone is on the same Wi-Fi as the agent’s computer."]
+        }
+        fixes = networkFixes + ["Check the address, then try again."]
         detail = "\(tried)\nNot connected to the internet, but the phone’s network is up"
         tint = .red
 

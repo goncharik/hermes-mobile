@@ -23,7 +23,7 @@ public struct ConnectionFailure: Error, Equatable, Sendable {
   public static let logType = "connect.failed"
 
   /// The suffix `refined(pathSatisfied:)` appends to an online `.offline` detail line.
-  public static let networkPathSatisfiedSuffix = " (network path satisfied)"
+  private static let networkPathSatisfiedSuffix = " (network path satisfied)"
 
   public init(reason: RESTError, detail: String, networkPathSatisfied: Bool = false) {
     self.reason = reason

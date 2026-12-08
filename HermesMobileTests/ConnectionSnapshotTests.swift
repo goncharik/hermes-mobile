@@ -118,6 +118,18 @@ final class ConnectionSnapshotTests: SnapshotTestCase {
     assertFailure(.blockedWhileOnline, address: "https://hermes.example.com")
   }
 
+  /// Online but blocked on a single-label name (classified `.tailnet`, often a LAN name): both
+  /// the Tailscale/VPN and the same-Wi-Fi fixes, and the Local Network hint line.
+  func testServerFailure_blockedWhileOnline_tailnet() {
+    assertFailure(.blockedWhileOnline, address: "mac")
+  }
+
+  /// Online but blocked on a LAN address: no public-name sentence, the same-Wi-Fi fix, and the
+  /// Local Network hint line.
+  func testServerFailure_blockedWhileOnline_localNetwork() {
+    assertFailure(.blockedWhileOnline, address: "192.168.1.20", tried: 1)
+  }
+
   func testServerFailure_notHermes() {
     assertFailure(.notHermes(httpStatus: 404), address: "mac-mini.tail4c2e.ts.net:8080")
   }

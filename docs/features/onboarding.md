@@ -137,7 +137,7 @@ non-HTTP response is `.requestFailed`.
 | Case | Source | `isTransport` | Fails | Card |
 |---|---|---|---|---|
 | `offline` | `.notConnectedToInternet`, `.dataNotAllowed`, `.internationalRoamingOff` | no | Reaching | "This phone is offline" ("Can't reach \<host\>", same-Wi-Fi / Airplane Mode fixes, on a `localNetwork` address) |
-| `blockedWhileOnline` | `offline` on a satisfied network path (`refined(pathSatisfied:)`, never from `classify`) | no | Reaching | "Can't reach \<host\>": the phone is online but iOS didn't let Hermes connect (plus a Local Network sentence on a `publicHost`); Tailscale/VPN fix on a `tailnet` address, same-Wi-Fi fix otherwise, then "Check the address" |
+| `blockedWhileOnline` | `offline` on a satisfied network path (`refined(pathSatisfied:)`, never from `classify`) | no | Reaching | "Can't reach \<host\>": the phone is online but iOS didn't let Hermes connect (plus a Local Network sentence on a `publicHost`); Tailscale/VPN and same-Wi-Fi fixes on a `tailnet` address (single-label names included), a "points at the phone itself" fix on `loopback`, same-Wi-Fi fix otherwise, then "Check the address" |
 | `hostNotFound` | `.cannotFindHost`, `.dnsLookupFailed` | yes | Reaching | "Is Tailscale on?" on a `tailnet` address, else "Can't find \<host\>" |
 | `refused` | `.cannotConnectToHost` | yes | Reaching | "The computer is there, but the dashboard isn't" (`--host 0.0.0.0`, port 9119) |
 | `timedOut` | `.timedOut`, `.networkConnectionLost` | yes | Reaching | "No answer from \<host\>" (same-Wi-Fi fixes for a `localNetwork` address, Tailscale/VPN fixes otherwise) |
@@ -179,7 +179,7 @@ doesn't trigger the prompt; the user-facing string is unchanged.
 (split DNS, a local override), and a denied permission then fails it as `offline` with no hint
 — the card said "This phone is offline" while Safari, with its own grant, loaded the same URL.
 So an `offline` failure reads the device's general network path through `NetworkPathClient`
-(`isSatisfied`; live = a one-shot `NWPathMonitor`, first update then cancel; `testValue` =
+(`isSatisfied`; live = a one-shot `NWPathMonitor`, first update then cancel, unsatisfied if none within 1 s; `testValue` =
 unsatisfied, so `.offline` tests keep today's behaviour). A satisfied path means the phone is
 online, and the failure becomes `blockedWhileOnline` whatever the address kind. Reading the path
 status is not Local Network detection (no Bonjour browse, no test connection), so TN3179 still
@@ -187,9 +187,9 @@ holds. The path is read ONLY after an `offline` failure, never on success or any
 A per-app mobile-data denial makes the app's path unsatisfied (`.cellularDenied`), so it stays
 `offline`, whose card already covers it.
 
-`ProbeFailure.showsLocalNetworkHint(for:)` is pure: `blockedWhileOnline` shows the line on a
-`localNetwork` or `publicHost` address and never on `tailnet` / `loopback` (VPN and loopback
-traffic never trigger the alert); every other failure shows it on a `localNetwork` address when
+`ProbeFailure.showsLocalNetworkHint(for:)` is pure: `blockedWhileOnline` shows the line on every
+address kind but `loopback` (a single-label name classifies `tailnet` but is as often a LAN
+name); every other failure shows it on a `localNetwork` address when
 `isTransport || self == .offline`. The card reads the refined failure, so the decision is no
 longer view-only: the refinement runs in the probe effect, and the card and hint stay derived
 from the failure and the address.

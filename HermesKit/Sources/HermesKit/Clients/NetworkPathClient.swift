@@ -25,15 +25,23 @@ extension NetworkPathClient: DependencyKey {
     NetworkPathClient(isSatisfied: { false })
   }
 
-  /// One-shot `NWPathMonitor`: the first path update answers, then the monitor is cancelled.
-  /// `NWPathMonitor` exists on macOS too, so this needs no platform guard.
+  /// How long the live read waits for the monitor's first update before answering `false`
+  /// (unsatisfied — today's `.offline` behaviour), so a late or missing update never holds a
+  /// probe.
+  static let liveTimeout: DispatchTimeInterval = .seconds(1)
+
+  /// One-shot `NWPathMonitor`: the first path update answers, then the monitor is cancelled;
+  /// no update within `liveTimeout` answers `false`. `NWPathMonitor` exists on macOS too, so
+  /// this needs no platform guard.
   public static var liveValue: NetworkPathClient {
     NetworkPathClient(isSatisfied: {
       await withCheckedContinuation { continuation in
+        let queue = DispatchQueue(label: "hermes.network-path")
         let monitor = NWPathMonitor()
         let resumed = LockIsolated(false)
-        // The handler can fire again before `cancel()` lands; resume exactly once.
-        monitor.pathUpdateHandler = { path in
+        // The update handler and the timeout race, and the handler can fire again before
+        // `cancel()` lands; resume exactly once.
+        let finish: @Sendable (Bool) -> Void = { satisfied in
           let alreadyResumed = resumed.withValue { flag -> Bool in
             defer { flag = true }
             return flag
@@ -41,9 +49,11 @@ extension NetworkPathClient: DependencyKey {
           guard !alreadyResumed else { return }
           monitor.cancel()
           monitor.pathUpdateHandler = nil
-          continuation.resume(returning: path.status == .satisfied)
+          continuation.resume(returning: satisfied)
         }
-        monitor.start(queue: DispatchQueue(label: "hermes.network-path"))
+        monitor.pathUpdateHandler = { path in finish(path.status == .satisfied) }
+        queue.asyncAfter(deadline: .now() + liveTimeout) { finish(false) }
+        monitor.start(queue: queue)
       }
     })
   }
@@ -66,7 +76,7 @@ public extension NetworkPathClient {
   /// A launch / retry-screen failure, refined by the path: only an `.offline` reason
   /// queries it.
   func refine(_ failure: ConnectionFailure) async -> ConnectionFailure {
-    guard failure.reason == .offline, !failure.networkPathSatisfied else { return failure }
+    guard failure.reason == .offline else { return failure }
     return failure.refined(pathSatisfied: await isSatisfied())
   }
 }
