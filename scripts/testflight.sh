@@ -11,8 +11,9 @@
 # Env:
 #   NO_UPLOAD=1     stop after the export, upload nothing
 #   ALLOW_DIRTY=1   build despite uncommitted changes
-#   TESTFLIGHT_ENV  config file (default: scripts/testflight.local.env, gitignored;
-#                   template: scripts/testflight.env.example)
+#   TESTFLIGHT_ENV  config file (default: scripts/testflight.local.env, gitignored, else
+#                   ${XDG_CONFIG_HOME:-~/.config}/hermes-mobile/testflight.env, which a
+#                   fresh clone or worktree also finds; template: scripts/testflight.env.example)
 #
 set -euo pipefail
 cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -24,8 +25,17 @@ BUNDLE_ID="me.honcharenko.HermesMobile"
 fail() { echo "✗ $*" >&2; exit 1; }
 
 # --- Config ---------------------------------------------------------------------------
-CONFIG="${TESTFLIGHT_ENV:-scripts/testflight.local.env}"
-[ -f "$CONFIG" ] || fail "No config at $CONFIG. Copy scripts/testflight.env.example there and fill it in."
+USER_CONFIG="${XDG_CONFIG_HOME:-$HOME/.config}/hermes-mobile/testflight.env"
+if [ -n "${TESTFLIGHT_ENV:-}" ]; then
+  CONFIG="$TESTFLIGHT_ENV"
+  [ -f "$CONFIG" ] || fail "No config at $CONFIG (from TESTFLIGHT_ENV)."
+elif [ -f scripts/testflight.local.env ]; then
+  CONFIG="scripts/testflight.local.env"
+elif [ -f "$USER_CONFIG" ]; then
+  CONFIG="$USER_CONFIG"
+else
+  fail "No config at scripts/testflight.local.env or $USER_CONFIG. Copy scripts/testflight.env.example to either and fill it in."
+fi
 # The ./ matters: `source` looks a slash-less name up in PATH first.
 case "$CONFIG" in /*) ;; *) CONFIG="./$CONFIG" ;; esac
 # shellcheck disable=SC1090
