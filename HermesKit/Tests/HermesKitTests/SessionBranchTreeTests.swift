@@ -6,14 +6,16 @@ import Testing
 struct SessionBranchTreeTests {
   private func session(
     _ id: String, parent: String? = nil, updatedAt: Double? = nil, startedAt: Double? = nil,
-    lineageRoot: String? = nil
+    lineageRoot: String? = nil, resetFrom: String? = nil, branchedFrom: String? = nil
   ) -> Session {
     Session(
       id: id,
       updatedAt: updatedAt.map { Date(timeIntervalSince1970: $0) },
       startedAt: startedAt.map { Date(timeIntervalSince1970: $0) },
       parentSessionID: parent,
-      lineageRootID: lineageRoot
+      lineageRootID: lineageRoot,
+      resetFromSessionID: resetFrom,
+      branchedFromSessionID: branchedFrom
     )
   }
 
@@ -218,6 +220,48 @@ struct SessionBranchTreeTests {
       session("b", parent: "  ", updatedAt: 5),
     ])
     #expect(entries.map(\.id) == ["a", "b"])
+    #expect(entries.allSatisfy { $0.branchStem == nil })
+  }
+
+  // MARK: - Fork parent (#186)
+
+  @Test func resetChainRendersAsTopLevelSiblings() {
+    let entries = flattenSessionsWithBranches([
+      session("a", updatedAt: 1),
+      session("b", parent: "a", updatedAt: 2, resetFrom: "a"),
+      session("c", parent: "b", updatedAt: 3, resetFrom: "b"),
+    ])
+    #expect(entries.map(\.id) == ["c", "b", "a"])
+    #expect(entries.allSatisfy { $0.branchStem == nil })
+  }
+
+  @Test func branchWithParentSessionIDOnlyStillNests() {
+    let entries = flattenSessionsWithBranches([
+      session("a", updatedAt: 1),
+      session("b", parent: "a", updatedAt: 2),
+    ])
+    #expect(entries.map(\.id) == ["a", "b"])
+    #expect(entries[1].branchStem == "└─ ")
+  }
+
+  @Test func branchedFromBeatsParentSessionID() {
+    let entries = flattenSessionsWithBranches([
+      session("a", updatedAt: 1),
+      session("z", updatedAt: 1),
+      session("b", parent: "a", updatedAt: 2, branchedFrom: "z"),
+    ])
+    #expect(entries.map(\.id) == ["z", "b", "a"])
+    #expect(entries[1].branchStem == "└─ ")
+    #expect(entries[2].branchStem == nil)
+  }
+
+  @Test func resetFromBeatsBranchedFromAndParent() {
+    let entries = flattenSessionsWithBranches([
+      session("a", updatedAt: 1),
+      session("z", updatedAt: 1),
+      session("b", parent: "a", updatedAt: 2, resetFrom: "a", branchedFrom: "z"),
+    ])
+    #expect(entries.first { $0.id == "b" }?.branchStem == nil)
     #expect(entries.allSatisfy { $0.branchStem == nil })
   }
 

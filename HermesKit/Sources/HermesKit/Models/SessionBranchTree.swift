@@ -20,7 +20,8 @@ public struct SessionBranchEntry: Equatable, Sendable, Identifiable {
 /// Flat list with branch sessions nested visually under their parent — a pure port of
 /// the desktop's `session-branch-tree.ts` over the mobile `Session` model:
 ///
-/// - children grouped by `parentSessionID` **within the given slice only** (an orphan
+/// - children grouped by `forkParentID` (reset → none, else `_branched_from`, else
+///   `parent_session_id`; /new and rotation resets stay top-level siblings, #186) **within the given slice only** (an orphan
 ///   whose parent is absent — archived, filtered, another lane — de-nests to a normal
 ///   top-level row; nothing is ever hidden); a parent is matched by row `id` OR by
 ///   `lineageRootID` (desktop `byVisibleId` aliasing) so branches keep nesting under a
@@ -61,7 +62,7 @@ public func flattenSessionsWithBranches(
 
   for session in sessions {
     guard
-      let parentID = session.parentSessionID?.trimmedNonEmpty,
+      let parentID = session.forkParentID,
       let parent = byVisibleID[parentID],
       parent.id != session.id
     else { continue }
