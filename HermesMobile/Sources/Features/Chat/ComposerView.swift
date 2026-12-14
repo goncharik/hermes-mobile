@@ -37,6 +37,11 @@ struct ComposerView: View {
   /// `ComposerTextView.blockingCardToken`. The composer is **not** disabled: only Send is
   /// (`canSend` is false while a card stands), so the field stays available for a draft.
   var blockingCardToken: Int? = nil
+  /// New-chat focus (#187): `ChatFeature.State.composerFocusToken` — the field takes focus
+  /// once per value. See `ComposerTextView.focusRequestToken`.
+  var focusRequestToken: Int? = nil
+  /// The field acted on `focusRequestToken` (→ `composerFocusRequestHandled(token:)`).
+  var onFocusRequestHandled: (Int) -> Void = { _ in }
   /// Read replies aloud (#74): the device-local auto-speak toggle's current value, and
   /// whether to offer it at all (`ChatFeature.State.ttsSupported` — hidden once the agent
   /// answers `speak` with a missing-endpoint verdict). Desktop keeps the toggle in its voice
@@ -97,6 +102,8 @@ struct ComposerView: View {
         // when the agent can't accept uploads.
         attachmentsSupported: attachmentsSupported,
         blockingCardToken: blockingCardToken,
+        focusRequestToken: focusRequestToken,
+        onFocusRequestHandled: onFocusRequestHandled,
         onPasteBegan: onPasteBegan,
         onPasteImages: onPasteImages
       )

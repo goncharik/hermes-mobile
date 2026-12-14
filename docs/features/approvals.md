@@ -343,7 +343,8 @@ the field untappable). It is a **resign, not a disable**: `canSend` is already f
 stands, but the field stays live so a draft is still possible — do not write "the composer is
 disabled", it never was. That is the cheapest room the fix buys, since the keyboard is what
 shrinks the region the card lives in (#65's own root cause: leaving and re-entering the chat
-"fixed" the truncation because the keyboard was down). A **landscape** phone whose composer is
+"fixed" the truncation because the keyboard was down). A raised card also clears a pending
+new-chat focus request (#187): `present(_:)` nils `composerFocusRequest`. A **landscape** phone whose composer is
 deliberately re-focused has ~100pt of fixed region and cannot hold the card (~250pt compressed)
 *and* the composer — true before this change too; there the Deny/Approve row stays inside the
 window (asserted on the buttons' own **accessibility frames**, the only place UIKit publishes

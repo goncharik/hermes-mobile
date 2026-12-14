@@ -108,6 +108,9 @@ public struct ChatFeature {
     public mutating func present(_ interaction: PendingInteraction) {
       pendingInteraction = interaction
       pendingInteractionToken &+= 1
+      // A raised card wins over a pending new-chat focus (#187): the card is the focal point
+      // and the composer is about to resign anyway (`blockingCardToken`).
+      composerFocusRequest = nil
     }
     /// Open v7 server requests (`PendingServerRequest`), oldest first — the `open_requests`
     /// order. **While non-empty, its head IS the presented card** (raised through
@@ -855,6 +858,29 @@ public struct ChatFeature {
     /// starts recording only from `.idle`.
     /// Per-slot, unpersisted.
     var pendingLaunchAction: LaunchAction?
+    /// One-shot "focus the composer" request (#187), set only when the user deliberately
+    /// starts a new, empty chat (`AppFeature.reduceCreateSession(focusesComposer: true)`):
+    /// the "New session" button and a plain new-chat App Intent. Never set by opening a
+    /// session, a push tap, a widget `.openSession`, or any regular-width detail seat.
+    /// Cleared by ``present(_:)`` (a raised card wins), by `.teardown`, and by the view's
+    /// `composerFocusRequestHandled(token:)` report for the matching value. Values come from
+    /// ``composerFocusRequestSerial`` so a repeat request never reuses one the view has
+    /// already acted on. Per-slot, unpersisted. The view reads ``composerFocusToken`` only.
+    public internal(set) var composerFocusRequest: Int?
+    /// The counter behind ``composerFocusRequest``: bumped by every request, never reset.
+    var composerFocusRequestSerial: Int
+    /// Ask the composer to take focus once, with a value it has not seen before.
+    mutating func requestComposerFocus() {
+      composerFocusRequestSerial &+= 1
+      composerFocusRequest = composerFocusRequestSerial
+    }
+    /// What the composer acts on (#187): the pending request while the chat is still a
+    /// pristine new chat with no blocking card standing, else `nil`. A prefilled chat (push
+    /// "Ask agent") is not pristine, so it never focuses.
+    public var composerFocusToken: Int? {
+      guard isPristineNewChat, pendingInteraction == nil else { return nil }
+      return composerFocusRequest
+    }
     /// Set when the gated session died (`.authExpired`): reconnect backoff is paused and the
     /// trailing `.gatewayClosed` (the finished stream) is ignored until re-auth resumes us.
     var awaitingReauth: Bool
@@ -967,6 +993,8 @@ public struct ChatFeature {
       self.hasRequestedSession = false
       self.hasStarted = false
       self.pendingLaunchAction = nil
+      self.composerFocusRequest = nil
+      self.composerFocusRequestSerial = 0
       self.awaitingReauth = false
       self.hydrateRetriedAfterTimeout = false
       self.hasHydrated = false
@@ -1385,6 +1413,10 @@ public struct ChatFeature {
     /// link reuses the new-chat seat, #93 / #138). Dictation starts the mic only if idle.
     /// Never sent by the view.
     case startLaunchAction(LaunchAction)
+    /// The composer acted on focus request `token` (#187) — whatever `becomeFirstResponder()`
+    /// returned. Clears ``State/composerFocusRequest`` only when it still holds `token`; a
+    /// stale report (a newer request already replaced it) is ignored.
+    case composerFocusRequestHandled(token: Int)
     case recordingPermission(Bool)
     case recordingStarted
     case recordingLevel(Float)
@@ -1707,6 +1739,7 @@ public struct ChatFeature {
       case .teardown:
         resetPendingApprovalMode(&state)
         state.isReplayReadPending = false
+        state.composerFocusRequest = nil
         state.fold = FoldExpansion()
         // `filePreview` and `modelPicker` (the `@Presents` children) are deliberately NOT in
         // this list: their load and download effects are wrapped by `.ifLet`, which cancels
@@ -2579,6 +2612,12 @@ public struct ChatFeature {
 
       case let .startLaunchAction(action):
         return runLaunchAction(action, &state)
+
+      case let .composerFocusRequestHandled(token):
+        if state.composerFocusRequest == token {
+          state.composerFocusRequest = nil
+        }
+        return .none
 
       case let .recordingPermission(granted):
         guard granted else {

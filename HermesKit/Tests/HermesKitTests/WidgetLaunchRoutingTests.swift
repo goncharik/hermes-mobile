@@ -454,6 +454,9 @@ struct WidgetLaunchRoutingTests {
       $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
       $0.path = StackState([ChatScreen.State(sessionKey: nil)])
     }
+    // #187: focus is judged on the INTENT, not on the action actually passed — a dropped
+    // camera / photos action still never raises the keyboard.
+    #expect(store.state.liveChat?.composerFocusRequest == nil)
   }
 
   // MARK: Pre-home stash

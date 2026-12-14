@@ -71,6 +71,22 @@ keyboard (it did: the composer lost the keyboard after one keystroke). The trans
 the keyboard at the UIKit level, via `CollectionTranscriptView`'s
 `keyboardDismissMode = .interactive`.
 
+**New-chat focus (#187).** The one programmatic focus is a token, not a binding. Only a
+deliberate new, empty chat asks for it: `AppFeature.reduceCreateSession(focusesComposer: true)`
+from the list's **New session** and from a plain new-chat App Intent (no launch action, no
+re-auth modal) sets the per-slot, unpersisted `ChatFeature.State.composerFocusRequest` from a
+never-reset counter (a reused seat gets a fresh value). Opening a session, a push tap, a widget
+row, every regular-width detail seat, a profile reseat and a launch-action intent never set it.
+The view reads only `composerFocusToken`, which is the request while the chat
+`isPristineNewChat` and no card stands (`pendingInteraction == nil`) — so a prefilled "Ask agent"
+chat never focuses. `ComposerTextView.focusRequestToken` focuses once per value (the
+coordinator's `shouldFocus(for:)`, the mirror of `shouldDropFocus`), after the card check and only
+with `blockingCardToken == nil`. With no window yet — always so in `makeUIView` — the token parks
+and focus happens from `ComposerInputTextView.didMoveToWindow`. Once acted on, whatever
+`becomeFirstResponder()` returned, `onFocusRequestHandled` reports the value exactly once (on the
+next main-queue turn, never inside a SwiftUI update) as `composerFocusRequestHandled(token:)`,
+which clears the request only for a matching value.
+
 ## Offering and handling Paste
 
 **`canPerformAction(_:withSender:)` — NOT `pasteConfiguration`/`canPaste(_:)` — is what makes

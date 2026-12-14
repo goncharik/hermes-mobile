@@ -227,7 +227,7 @@ struct AppFeatureTests {
     }
 
     await store.send(.home(.delegate(.createSession(initialComposerText: nil)))) {
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
+      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "").requestingComposerFocus()
       // A brand-new chat has no session key yet — the marker resolves later.
       $0.path.append(ChatScreen.State(sessionKey: nil))
     }
@@ -243,7 +243,7 @@ struct AppFeatureTests {
     await store.send(.home(.delegate(.createSession(initialComposerText: PushSetup.installPrompt)))) {
       $0.liveChat = ChatFeature.State(
         connection: self.connection, profileName: nil, composerText: PushSetup.installPrompt
-      )
+      ).requestingComposerFocus()
       $0.path.append(ChatScreen.State(sessionKey: nil))
     }
   }
@@ -259,7 +259,7 @@ struct AppFeatureTests {
     }
 
     await store.send(.home(.delegate(.createSession(initialComposerText: nil)))) {
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
+      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "").requestingComposerFocus()
       $0.path.append(ChatScreen.State(sessionKey: nil))
     }
     await store.receive(\.home.selectTab, .sessions) {
@@ -321,7 +321,7 @@ struct AppFeatureTests {
     }
 
     await store.send(.home(.delegate(.createSession(initialComposerText: nil)))) {
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: "work", composerText: "")
+      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: "work", composerText: "").requestingComposerFocus()
       $0.path.append(ChatScreen.State(sessionKey: nil))
     }
   }
@@ -1930,7 +1930,7 @@ struct AppFeatureTests {
     }
 
     await store.send(.home(.delegate(.createSession(initialComposerText: nil)))) {
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
+      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "").requestingComposerFocus()
       $0.path.append(ChatScreen.State(sessionKey: nil))
     }
   }
@@ -3595,7 +3595,7 @@ struct AppFeatureTests {
     }
 
     await store.send(.launchIntentReceived(.newChat)) {
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
+      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "").requestingComposerFocus()
       $0.path = StackState([ChatScreen.State(sessionKey: nil)])
     }
   }
@@ -3615,7 +3615,7 @@ struct AppFeatureTests {
     await store.send(.launchIntentReceived(.newChat)) {
       $0.home?.renamingID = nil
       $0.home?.renameDraft = ""
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
+      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "").requestingComposerFocus()
       $0.path = StackState([ChatScreen.State(sessionKey: nil)])
     }
     await store.receive(\.home.selectTab, .sessions) {
@@ -3775,7 +3775,7 @@ struct AppFeatureTests {
     await store.send(.onboarding(.delegate(.connected(connection)))) {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingLaunchIntent = nil
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
+      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "").requestingComposerFocus()
       $0.slotGeneration = 1
     }
     #expect(store.state.path.isEmpty)
@@ -3899,7 +3899,7 @@ struct AppFeatureTests {
       $0.autoConnecting = false
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingLaunchIntent = nil
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
+      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "").requestingComposerFocus()
     }
     #expect(store.state.path.count == 1)
     #expect(store.state.path.last?.sessionKey == nil)
@@ -4126,7 +4126,7 @@ struct AppFeatureTests {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingLaunchIntent = nil
       $0.pendingPushTapServerURL = nil
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
+      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "").requestingComposerFocus()
       $0.path = StackState([ChatScreen.State(sessionKey: nil)])
     }
   }
@@ -4157,7 +4157,7 @@ struct AppFeatureTests {
       $0.pendingLaunchIntent = nil
       $0.pendingPushTapServerURL = nil
       $0.pendingApprovalSessionIDs = []
-      $0.liveChat = ChatFeature.State(connection: other, profileName: nil, composerText: "")
+      $0.liveChat = ChatFeature.State(connection: other, profileName: nil, composerText: "").requestingComposerFocus()
       $0.path = StackState([ChatScreen.State(sessionKey: nil)])
     }
     await store.finish()
@@ -5391,9 +5391,11 @@ struct AppFeatureTests {
     await store.send(.home(.delegate(.createSession(initialComposerText: nil))))
     await store.receive(\.liveChat.teardown)
     await store.receive(\.fillLiveChat) {
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: "default", composerText: "")
+      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: "default", composerText: "").requestingComposerFocus()
     }
-    await store.send(.liveChat(.teardown))
+    await store.send(.liveChat(.teardown)) {
+      $0.liveChat?.composerFocusRequest = nil
+    }
   }
 
   /// "New session" over an UNPROMPTED new chat (connected but never prompted): the composer
@@ -5418,6 +5420,7 @@ struct AppFeatureTests {
     }
 
     await store.send(.home(.delegate(.createSession(initialComposerText: nil)))) {
+      $0.liveChat?.requestComposerFocus()
       $0.liveChat?.composerText = ""
       $0.liveChat?.attachments = []
     }
@@ -5441,6 +5444,7 @@ struct AppFeatureTests {
     }
 
     await store.send(.home(.delegate(.createSession(initialComposerText: PushSetup.installPrompt)))) {
+      $0.liveChat?.requestComposerFocus()
       $0.liveChat?.composerText = PushSetup.installPrompt
     }
   }
@@ -5458,6 +5462,7 @@ struct AppFeatureTests {
     }
 
     await store.send(.home(.delegate(.createSession(initialComposerText: nil)))) {
+      $0.liveChat?.requestComposerFocus()
       $0.liveChat?.composerText = ""
       $0.path = StackState([ChatScreen.State(sessionKey: nil)])
     }
@@ -5481,6 +5486,7 @@ struct AppFeatureTests {
     }
 
     await store.send(.home(.delegate(.createSession(initialComposerText: nil)))) {
+      $0.liveChat?.requestComposerFocus()
       $0.liveChat?.composerText = ""
     }
     #expect(store.state.liveChat?.connection == freshCookieConnection(username: "alice"))
@@ -5513,7 +5519,7 @@ struct AppFeatureTests {
       $0.liveChat = nil
     }
     await store.receive(\.fillLiveChat) {
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: "work", composerText: "")
+      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: "work", composerText: "").requestingComposerFocus()
       $0.slotGeneration = 1
     }
     // Regular: the parent dials the replacement.
@@ -5522,7 +5528,9 @@ struct AppFeatureTests {
       $0.liveChat?.hasStarted = true
     }
     #expect(store.state.path.isEmpty)
-    await store.send(.liveChat(.teardown))
+    await store.send(.liveChat(.teardown)) {
+      $0.liveChat?.composerFocusRequest = nil
+    }
   }
 
   /// The seat's `session.create` handshake writes a `stored_session_id` seconds after it is
@@ -5543,6 +5551,7 @@ struct AppFeatureTests {
     }
 
     await store.send(.home(.delegate(.createSession(initialComposerText: nil)))) {
+      $0.liveChat?.requestComposerFocus()
       $0.liveChat?.composerText = ""
     }
     #expect(store.state.liveChat?.liveSessionID == "live-new", "the live session survives")
@@ -5575,7 +5584,7 @@ struct AppFeatureTests {
       $0.liveChat = nil
     }
     await store.receive(\.fillLiveChat) {
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
+      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "").requestingComposerFocus()
       $0.slotGeneration = 1
     }
     await store.receive(\.liveChat.task) {
@@ -5583,7 +5592,9 @@ struct AppFeatureTests {
       $0.liveChat?.hasStarted = true
     }
     #expect(store.state.liveChat?.pendingPasteCount == 0, "the pending paste can no longer land")
-    await store.send(.liveChat(.teardown))
+    await store.send(.liveChat(.teardown)) {
+      $0.liveChat?.composerFocusRequest = nil
+    }
   }
 
   /// Same for voice: a recording (or its transcription) in flight outlives a draft reset —
@@ -5616,7 +5627,7 @@ struct AppFeatureTests {
       $0.liveChat = nil
     }
     await store.receive(\.fillLiveChat) {
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
+      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "").requestingComposerFocus()
       $0.slotGeneration = 1
     }
     await store.receive(\.liveChat.task) {
@@ -5624,7 +5635,9 @@ struct AppFeatureTests {
       $0.liveChat?.hasStarted = true
     }
     #expect(store.state.liveChat?.recording == .idle)
-    await store.send(.liveChat(.teardown))
+    await store.send(.liveChat(.teardown)) {
+      $0.liveChat?.composerFocusRequest = nil
+    }
   }
 
   /// A seat whose `session.create` FAILED looks unprompted but is unusable: no live session,
@@ -5656,7 +5669,7 @@ struct AppFeatureTests {
       $0.liveChat = nil
     }
     await store.receive(\.fillLiveChat) {
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
+      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "").requestingComposerFocus()
       $0.slotGeneration = 1
     }
     await store.receive(\.liveChat.task) {
@@ -5665,7 +5678,9 @@ struct AppFeatureTests {
     }
     #expect(store.state.liveChat?.errorBanner == nil, "the failure is gone with the dead seat")
     #expect(store.state.liveChat?.hasRequestedSession == false, "the replacement dials again")
-    await store.send(.liveChat(.teardown))
+    await store.send(.liveChat(.teardown)) {
+      $0.liveChat?.composerFocusRequest = nil
+    }
   }
 
   /// "New session" over a NON-empty chat (a resumed session on screen) tears it down and
@@ -5692,7 +5707,7 @@ struct AppFeatureTests {
       $0.liveChat = nil
     }
     await store.receive(\.fillLiveChat) {
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
+      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "").requestingComposerFocus()
       $0.slotGeneration = 1
     }
     // Regular: the parent dials the replacement.
@@ -5701,7 +5716,9 @@ struct AppFeatureTests {
       $0.liveChat?.hasStarted = true
     }
     #expect(store.state.path.isEmpty)
-    await store.send(.liveChat(.teardown))
+    await store.send(.liveChat(.teardown)) {
+      $0.liveChat?.composerFocusRequest = nil
+    }
   }
 
   /// Opening a session in regular over the seated unprompted new chat replaces it through the

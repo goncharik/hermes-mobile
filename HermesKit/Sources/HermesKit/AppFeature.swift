@@ -784,11 +784,14 @@ public struct AppFeature {
           )
         }
         // Behind the re-auth modal the chat still seats (it resumes with the re-auth), but
-        // never with a hot mic or a picker the user can't see.
+        // never with a hot mic or a picker the user can't see — nor a keyboard (#187). Focus is
+        // judged on the INTENT: a launch-action intent never focuses, even when the action
+        // itself is withheld.
         return reduceCreateSession(
           &state,
           composerText: nil,
-          launchAction: state.reauth == nil ? intent.launchAction : nil
+          launchAction: state.reauth == nil ? intent.launchAction : nil,
+          focusesComposer: intent.launchAction == nil && state.reauth == nil
         )
 
       case let .onboarding(.delegate(.connected(connection))):
@@ -807,8 +810,9 @@ public struct AppFeature {
         return reduceOpenSession(&state, session: session, profileName: home.scopedProfileName)
 
       case let .home(.delegate(.createSession(initialComposerText))):
+        // A prefilled chat (push "Ask agent") is not pristine, so its focus token stays nil.
         return reduceCreateSession(
-          &state, composerText: initialComposerText, launchAction: nil
+          &state, composerText: initialComposerText, launchAction: nil, focusesComposer: true
         )
 
       case let .fillLiveChat(chat):
@@ -1554,8 +1558,11 @@ public struct AppFeature {
   /// `launchAction` is the intent's one-shot request (`LaunchIntent.launchAction`), `nil` for a
   /// plain new chat. It is a one-shot `pendingLaunchAction` on the chat, consumed at its first
   /// `.task` — or `.startLaunchAction` on the reused-seat path, whose slot has already started.
+  /// `focusesComposer` (#187) marks a deliberate new chat: the seat gets a one-shot
+  /// `composerFocusRequest` (a fresh value on a reused seat) so the keyboard rises.
   private func reduceCreateSession(
-    _ state: inout State, composerText: String?, launchAction: LaunchAction?
+    _ state: inout State, composerText: String?, launchAction: LaunchAction?,
+    focusesComposer: Bool
   ) -> Effect<Action> {
     guard let home = state.home else { return .none }
     // "New session" over a slot the list would rebuild identically (`isReusableNewChat`
@@ -1569,6 +1576,9 @@ public struct AppFeature {
     if let chat = state.liveChat, Self.isReusableNewChat(chat, for: home) {
       state.liveChat?.composerText = composerText ?? ""
       state.liveChat?.attachments = []
+      if focusesComposer {
+        state.liveChat?.requestComposerFocus()
+      }
       if state.isChatDetached {
         state.path.append(ChatScreen.State(sessionKey: chat.sessionKey))
       }
@@ -1578,6 +1588,9 @@ public struct AppFeature {
     // agent to install") seeds the composer draft but is NOT auto-sent.
     var chat = newChat(for: home, composerText: composerText ?? "")
     chat.pendingLaunchAction = launchAction
+    if focusesComposer {
+      chat.requestComposerFocus()
+    }
     guard state.liveChat != nil else {
       seatLiveChat(chat, into: &state)
       return .none
@@ -1983,7 +1996,8 @@ public struct AppFeature {
         reduceCreateSession(
           &state,
           composerText: nil,
-          launchAction: replaysLaunchAction ? intent.launchAction : nil
+          launchAction: replaysLaunchAction ? intent.launchAction : nil,
+          focusesComposer: intent.launchAction == nil && state.reauth == nil
         )
       )
     }

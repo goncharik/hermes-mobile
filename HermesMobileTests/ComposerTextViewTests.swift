@@ -576,6 +576,170 @@ final class ComposerTextViewTests: XCTestCase {
     XCTAssertTrue(field.isFirstResponder)
   }
 
+  // MARK: - New-chat focus (#187)
+
+  /// (a) The edge rule behind ``ComposerTextView/focusRequestToken``: focus once per value,
+  /// never on the re-renders that repeat it, and again for a new value after `nil`.
+  func testFocusFiresOncePerRequestToken() {
+    let coordinator = ComposerTextView(text: .constant("")).makeCoordinator()
+
+    XCTAssertFalse(coordinator.shouldFocus(for: nil), "no request, no focus")
+    XCTAssertTrue(coordinator.shouldFocus(for: 1), "a new chat's request focuses")
+    XCTAssertFalse(coordinator.shouldFocus(for: 1), "…and a re-render with it does not again")
+    XCTAssertFalse(coordinator.shouldFocus(for: 1))
+    XCTAssertFalse(coordinator.shouldFocus(for: nil), "the handled request clears to nil")
+    XCTAssertTrue(coordinator.shouldFocus(for: 2), "the next New session focuses again")
+  }
+
+  /// (a) through the representable: the hosted field focuses for token 1, a same-token
+  /// re-render after the user dismissed it leaves it alone, and a new token after `nil` focuses
+  /// again.
+  func testTheHostedFieldFocusesOncePerTokenAndAgainForANewOne() {
+    let handled = Recorder<Int>()
+    let (host, window) = hostComposer(focusRequestToken: 1, handled: handled)
+    defer { dismiss(window) }
+    guard let field = Self.firstTextView(in: host.view) else {
+      return XCTFail("the representable produced no ComposerInputTextView")
+    }
+    XCTAssertTrue(field.isFirstResponder, "the new chat's composer takes focus")
+
+    field.resignFirstResponder()
+    rerender(host, focusRequestToken: 1, handled: handled)
+    XCTAssertFalse(field.isFirstResponder, "a re-render with the same token does not refocus")
+
+    rerender(host, focusRequestToken: nil, handled: handled)
+    rerender(host, focusRequestToken: 2, handled: handled)
+    XCTAssertTrue(field.isFirstResponder, "a new token focuses again")
+  }
+
+  /// (b) A token given before the field has a window (`makeUIView` always runs windowless)
+  /// waits for `didMoveToWindow`, then focuses — and is reported handled exactly once.
+  func testATokenGivenBeforeTheWindowFocusesOnceHosted() {
+    let handled = Recorder<Int>()
+    let reported = expectation(description: "onFocusRequestHandled")
+    let composer = ComposerTextView(
+      text: .constant(""),
+      focusRequestToken: 4,
+      onFocusRequestHandled: {
+        handled.values.append($0)
+        reported.fulfill()
+      }
+    )
+    let coordinator = composer.makeCoordinator()
+    // The field as `makeUIView` leaves it: windowless, with the window hook installed.
+    let field = ComposerInputTextView()
+    field.onDidMoveToWindow = { [weak field] in
+      guard let field else { return }
+      coordinator.focusIfPending(field)
+    }
+
+    coordinator.takeFocusRequest(4, on: field)
+    XCTAssertEqual(coordinator.pendingFocusToken, 4, "no window: the request parks")
+    XCTAssertFalse(field.isFirstResponder)
+
+    let host = UIViewController()
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+    window.rootViewController = host
+    window.makeKeyAndVisible()
+    defer { dismiss(window) }
+    host.view.addSubview(field)
+
+    XCTAssertTrue(field.isFirstResponder, "hosted in a window, the parked request focuses")
+    XCTAssertNil(coordinator.pendingFocusToken)
+    wait(for: [reported], timeout: 2)
+
+    // Re-hosting and a repeated update pass with the same token must not act or report again.
+    field.removeFromSuperview()
+    host.view.addSubview(field)
+    coordinator.takeFocusRequest(4, on: field)
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    XCTAssertEqual(handled.values, [4], "reported exactly once")
+  }
+
+  /// (b) The same through SwiftUI, where `makeUIView` always runs before there is a window:
+  /// the hosted field ends up first responder and the request is reported exactly once.
+  func testTheHostedFieldReportsItsFocusRequestExactlyOnce() {
+    let handled = Recorder<Int>()
+    let (host, window) = hostComposer(focusRequestToken: 5, handled: handled)
+    defer { dismiss(window) }
+    guard let field = Self.firstTextView(in: host.view) else {
+      return XCTFail("the representable produced no ComposerInputTextView")
+    }
+    XCTAssertTrue(field.isFirstResponder)
+    host.view.setNeedsLayout()
+    host.view.layoutIfNeeded()
+    RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+    XCTAssertEqual(handled.values, [5], "reported exactly once")
+  }
+
+  /// (c) The card rule runs first and wins: with a blocking card standing, a focus request
+  /// never makes the field first responder.
+  func testAStandingCardWinsOverAFocusRequest() {
+    let (host, window) = hostComposer(focusRequestToken: 1, blockingCardToken: 3)
+    defer { dismiss(window) }
+    guard let field = Self.firstTextView(in: host.view) else {
+      return XCTFail("the representable produced no ComposerInputTextView")
+    }
+    XCTAssertFalse(field.isFirstResponder)
+  }
+
+  /// (d) The user dismissing the keyboard is final for that request: the streaming re-renders
+  /// that follow (same token, its handled report not yet reduced) must not pull it back up.
+  func testAfterTheUserResignsTheSameTokenDoesNotRefocus() {
+    let (host, window) = hostComposer(focusRequestToken: 9)
+    defer { dismiss(window) }
+    guard let field = Self.firstTextView(in: host.view) else {
+      return XCTFail("the representable produced no ComposerInputTextView")
+    }
+    XCTAssertTrue(field.isFirstResponder)
+
+    field.resignFirstResponder()
+    for _ in 0..<3 {
+      rerender(host, focusRequestToken: 9)
+    }
+    XCTAssertFalse(field.isFirstResponder)
+  }
+
+  private func hostComposer(
+    focusRequestToken: Int?,
+    blockingCardToken: Int? = nil,
+    handled: Recorder<Int> = Recorder<Int>()
+  ) -> (UIHostingController<ComposerTextView>, UIWindow) {
+    let host = UIHostingController(
+      rootView: ComposerTextView(
+        text: .constant(""),
+        blockingCardToken: blockingCardToken,
+        focusRequestToken: focusRequestToken,
+        onFocusRequestHandled: { handled.values.append($0) }
+      )
+    )
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 200))
+    window.rootViewController = host
+    window.makeKeyAndVisible()
+    window.layoutIfNeeded()
+    return (host, window)
+  }
+
+  private func rerender(
+    _ host: UIHostingController<ComposerTextView>,
+    focusRequestToken: Int?,
+    handled: Recorder<Int> = Recorder<Int>()
+  ) {
+    host.rootView = ComposerTextView(
+      text: .constant(""),
+      focusRequestToken: focusRequestToken,
+      onFocusRequestHandled: { handled.values.append($0) }
+    )
+    host.view.setNeedsLayout()
+    host.view.layoutIfNeeded()
+  }
+
+  private func dismiss(_ window: UIWindow) {
+    window.endEditing(true)
+    window.isHidden = true
+    window.rootViewController = nil
+  }
+
   private static func firstTextView(in view: UIView) -> ComposerInputTextView? {
     if let hit = view as? ComposerInputTextView { return hit }
     for subview in view.subviews {

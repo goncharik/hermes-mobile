@@ -59,6 +59,15 @@ class ComposerInputTextView: UITextView {
   /// Line ceiling for `clampedHeight(forWidth:)` — parity with `.lineLimit(1 ... 6)`.
   var maxLines = 6
 
+  /// Called once the field has joined a window — the coordinator's hook for a new-chat focus
+  /// request that arrived before there was a window to become first responder in (#187).
+  var onDidMoveToWindow: (() -> Void)?
+
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    onDidMoveToWindow?()
+  }
+
   /// Shown while the field is empty, mirroring the `TextField`'s `"Message"` prompt.
   let placeholderLabel = UILabel()
 
@@ -222,7 +231,9 @@ class ComposerInputTextView: UITextView {
 /// keystroke). The transcript dismisses the keyboard directly at the UIKit level, via
 /// `CollectionTranscriptView`'s `keyboardDismissMode = .interactive`; a blocking card dismisses
 /// it through ``blockingCardToken`` (below), for the same reason — UIKit is the only layer that
-/// can.
+/// can. The one programmatic *focus* is the same shape in reverse: ``focusRequestToken`` (#187)
+/// makes the field first responder once per value when the user starts a new, empty chat —
+/// still no `@FocusState`.
 struct ComposerTextView: UIViewRepresentable {
   @Binding var text: String
   var placeholder: String = "Message"
@@ -252,6 +263,20 @@ struct ComposerTextView: UIViewRepresentable {
   /// every streamed token, and an unkeyed "resign while blocked" would resign again on each one,
   /// making the field untappable in all but name.
   var blockingCardToken: Int?
+  /// New-chat focus (#187): `ChatFeature.State.composerFocusToken`, non-nil only for a
+  /// deliberate new, empty chat with no card standing. The field becomes first responder once
+  /// per *value* — keyed like ``blockingCardToken``, so the re-render on every streamed token
+  /// never re-focuses a field the user has since dismissed, while a repeat "New session" (a
+  /// fresh value) focuses again.
+  ///
+  /// The card rule runs first and wins: with ``blockingCardToken`` set, the request is spent
+  /// without focusing. With no window yet (always the case in `makeUIView`) the token waits and
+  /// focus happens from `ComposerInputTextView.didMoveToWindow`. Once acted on — whatever
+  /// `becomeFirstResponder()` returned — ``onFocusRequestHandled`` reports the value exactly
+  /// once, on the next main-queue turn (never from inside a SwiftUI update pass).
+  var focusRequestToken: Int?
+  /// The field acted on `focusRequestToken`'s value (→ `composerFocusRequestHandled(token:)`).
+  var onFocusRequestHandled: (Int) -> Void = { _ in }
   /// Fired **synchronously** the moment a paste is claimed, before its providers have loaded.
   ///
   /// The load is asynchronous and, unlike a picker's, has no modal sheet covering it — the user
@@ -285,8 +310,13 @@ struct ComposerTextView: UIViewRepresentable {
     view.onPasteImages = { [coordinator = context.coordinator] providers in
       coordinator.loadPastedImages(providers)
     }
+    view.onDidMoveToWindow = { [weak view, coordinator = context.coordinator] in
+      guard let view else { return }
+      coordinator.focusIfPending(view)
+    }
     apply(to: view)
     dropFocusIfACardWasJustRaised(on: view, context.coordinator)
+    context.coordinator.takeFocusRequest(focusRequestToken, on: view)
     return view
   }
 
@@ -294,6 +324,7 @@ struct ComposerTextView: UIViewRepresentable {
     context.coordinator.parent = self
     apply(to: view)
     dropFocusIfACardWasJustRaised(on: view, context.coordinator)
+    context.coordinator.takeFocusRequest(focusRequestToken, on: view)
   }
 
   /// See ``blockingCardToken``. The edge decision lives in the coordinator (it is the only
@@ -354,8 +385,56 @@ struct ComposerTextView: UIViewRepresentable {
     /// The blocking card this composer has already yielded the keyboard to — see
     /// ``ComposerTextView/blockingCardToken``.
     private var lastBlockingCardToken: Int?
+    /// The last ``ComposerTextView/focusRequestToken`` seen, `nil` included.
+    private var lastFocusRequestToken: Int?
+    /// A focus request that arrived before the field had a window; acted on from
+    /// `didMoveToWindow` (`focusIfPending`).
+    private(set) var pendingFocusToken: Int?
 
     init(_ parent: ComposerTextView) { self.parent = parent }
+
+    /// Should the field take focus for this request? The mirror of `shouldDropFocus(for:)`:
+    /// true for a non-nil token that differs from the last one seen, false for every
+    /// re-render in between. Consuming — it records every value, `nil` included — so it must
+    /// be called once per update pass.
+    func shouldFocus(for token: Int?) -> Bool {
+      defer { lastFocusRequestToken = token }
+      guard let token else { return false }
+      return token != lastFocusRequestToken
+    }
+
+    /// One update pass's focus decision (#187), run after the card check. A new token is acted
+    /// on now if the field is in a window, else parked for `didMoveToWindow`; a `nil` token
+    /// withdraws a parked one (the reducer dropped the request).
+    func takeFocusRequest(_ token: Int?, on view: ComposerInputTextView) {
+      guard shouldFocus(for: token), let token else {
+        if token == nil { pendingFocusToken = nil }
+        return
+      }
+      guard view.window != nil else {
+        pendingFocusToken = token
+        return
+      }
+      focus(view, token: token)
+    }
+
+    /// The field joined a window: act on a parked request, if any.
+    func focusIfPending(_ view: ComposerInputTextView) {
+      guard view.window != nil, let token = pendingFocusToken else { return }
+      pendingFocusToken = nil
+      focus(view, token: token)
+    }
+
+    /// Become first responder unless a card stands (the card wins — the request is spent
+    /// either way), then report the value once. The report is deferred a main-queue turn so it
+    /// never sends into the store from inside a SwiftUI update pass.
+    private func focus(_ view: ComposerInputTextView, token: Int) {
+      if parent.blockingCardToken == nil, !view.isFirstResponder {
+        _ = view.becomeFirstResponder()
+      }
+      let report = parent.onFocusRequestHandled
+      DispatchQueue.main.async { report(token) }
+    }
 
     /// Should the field give up the keyboard right now? True exactly once per raised card:
     /// on the card that is standing when the view is made, and on every *later* card whose
