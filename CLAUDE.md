@@ -394,9 +394,13 @@ bullets below are the compressed rules.
 
 - Device-local with per-call scoping: the selected profile *name* persists in
   `PreferencesClient`; never `POST /api/profiles/active` (mutates the server default
-  for all clients). Thread the literal name (incl. `"default"`) into `session.create`/
-  `resume` and session-scoped REST when the profiles API exists, else omit it — omitted =
-  the server's LAUNCH profile, not `"default"` (#114). Search is scoped too (as on desktop).
+  for all clients). Thread the literal name (incl. `"default"`) into `session.create`, every
+  session-scoped gateway RPC and session-scoped REST when the profiles API exists, else omit
+  it — omitted = the server's LAUNCH profile, not `"default"` (#114). Every session-scoped RPC
+  builds its params through `GatewayParams.session` (#212; no `"session_id"` literal in
+  `Features/`): `profile` goes only on methods whose Hermes contract declares it
+  (`profileScopedMethods` — Hermes rejects unknown keys, so never `session.mutate` or the legacy
+  `clarify`/`sudo`/`secret.respond`). Search is scoped too (as on desktop).
   Add-profile is create-then-PUT-soul; selector capability-gated; no per-profile color.
   Profile comparison and the persisted capability verdict: `docs/architecture.md`.
 

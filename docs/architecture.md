@@ -359,9 +359,18 @@ not assumed):
 - **Profiles are device-local with per-call scoping** — the selected profile *name* lives
   in `PreferencesClient`; we never call `POST /api/profiles/active`. Instead the scoped list
   comes from `GET /api/profiles/sessions?profile=`, and an optional `profile` param threads
-  into `session.create`/`session.resume` (gateway), the archived sheet, search, cron,
+  into `session.create` and every session-scoped gateway RPC, the archived sheet, search, cron,
   session-scoped archive/rename/delete/unread (REST), and the three `/api/fs/*` file preview
-  routes (`docs/features/file-preview.md`). Whenever the agent has the profiles API,
+  routes (`docs/features/file-preview.md`). On the gateway every frame with a `session_id` is
+  built by `GatewayParams.session` (#212), which adds `profile` only on the methods whose Hermes
+  contract declares it (`GatewayParams.profileScopedMethods`: `prompt.submit`, the uploads,
+  `session.resume`/`activate`/`events.since`, `config.set`, `model.options`, the slash pipeline,
+  …): Hermes `Params` are `extra="forbid"`, so `session.mutate` and the legacy
+  `clarify`/`sudo`/`secret.respond` answers keep their profile-less shape. A multi-profile
+  gateway routes a profile-less call to its launch profile, so an RPC on another profile's
+  session would fail (`model.options` → `not_found`, `prompt.submit` → `permission_denied`).
+  `request.answer` (keyed by request id, no `session_id`) is unchanged. Whenever the agent has
+  the profiles API,
   that param is the **literal** selected name — including `"default"`; it is omitted only when
   the API is absent, so those agents stay byte-identical. The server reads an omitted profile
   as the dashboard's **launch** profile, not `"default"` (#114): under `hermes -p work
@@ -651,8 +660,10 @@ gap until the turn ends. On the `.ready` that the advertisement gate releases, t
 stored-session path (not the `attachLive` branch attach, a branch-seed replay or
 `session.create`) therefore checks for a replay first: when the slot holds a cursor for its
 live session, `replaySupported` is still true, and the connection is not a session-authority
-one, it calls `session.events.since {session_id, last_seen}` (nothing else: no `profile`, no
-`replay_epoch`; the method rejects unknown keys) and hydrates only after the reply
+one, it calls `session.events.since {session_id, last_seen}` plus the slot's `profile` when the
+profiles API is present (#212: `SessionEventsSinceParams(SessionParams)` declares it, and a
+multi-profile gateway would read a profile-less call against its launch profile); still no
+`replay_epoch` (the method rejects unknown keys). It hydrates only after the reply
 (`applyEventReplayResult`):
 
 - **Fold.** The reply's events fold in order through `reduceGatewayEvent`, the same path as live

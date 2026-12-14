@@ -345,6 +345,56 @@ struct ChatBranchTests {
     await store.send(.teardown)
   }
 
+  /// #212: on a non-default profile the branch's seeded `session.create` and the attach that
+  /// opens it (`session.activate`) both carry the slot's profile.
+  @Test func branchOnAProfileCreatesAndAttachesWithIt() async {
+    let calls = LockIsolated<[(method: String, params: JSONValue)]>([])
+    var parent = ChatFeature.State(connection: conn, profileName: "work", status: .ready)
+    parent.liveSessionID = "live"
+    parent.storedSessionID = "stored123"
+    parent.transcript = [
+      ChatRow(id: uuid(0), kind: .message(role: .assistant, text: "answer", isComplete: true))
+    ]
+    let send: @Sendable (String, JSONValue) async throws -> JSONValue = { method, params in
+      // Only the branch RPCs are under test; the hydrate's catalog/usage side fetches race
+      // the teardown, so they're answered but not recorded.
+      guard method == "session.create" || method == "session.activate" else { return .object([:]) }
+      calls.withValue { $0.append((method, params)) }
+      return .object([
+        "session_id": .string("branch-live"), "stored_session_id": .string("branch-stored"),
+        "session_key": .string("branch-stored"), "messages": .array([]), "running": .bool(false),
+      ])
+    }
+    let parentStore = TestStore(initialState: parent) { ChatFeature() } withDependencies: {
+      $0.hermesGateway.send = send
+    }
+    parentStore.exhaustivity = .off(showSkippedAssertions: false)
+    await parentStore.send(.branchFromMessage(id: uuid(0)))
+    await parentStore.receive(\.branchResult.success)
+    await parentStore.finish()
+
+    // The child slot the app opens for the new branch: same profile, attach by live id.
+    var child = ChatFeature.State(connection: conn, resumeStoredID: "branch-stored", profileName: "work")
+    child.attachLiveSessionID = "branch-live"
+    let childStore = TestStore(initialState: child) { ChatFeature() } withDependencies: {
+      $0.uuid = .incrementing
+      $0.continuousClock = TestClock()
+      $0.date = .constant(.init(timeIntervalSince1970: 0))
+      $0.hermesGateway.send = send
+    }
+    childStore.exhaustivity = .off(showSkippedAssertions: false)
+    await childStore.send(.gatewayEvent(.ready))
+    await childStore.receive(\.activateResult.success)
+    await childStore.send(.teardown)
+
+    #expect(calls.value.map(\.method) == ["session.create", "session.activate"])
+    #expect(calls.value[0].params["profile"] == .string("work"))
+    #expect(calls.value[0].params["parent_session_id"] == .string("stored123"))
+    #expect(calls.value[1].params == .object([
+      "session_id": .string("branch-live"), "profile": .string("work"),
+    ]))
+  }
+
   /// A foreground re-hydrate of a still-unpersisted branch re-attaches by live id over
   /// the healthy socket (never `session.resume` by the row-less stored id).
   @Test func foregroundRehydratesUnpersistedBranchViaActivate() async {

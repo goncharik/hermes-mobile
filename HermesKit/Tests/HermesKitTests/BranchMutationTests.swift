@@ -97,6 +97,37 @@ struct BranchMutationTests {
     #expect(!calls.value.contains { $0.method == "session.create" })
   }
 
+  /// #212: on a profile, the fence read (`session.resume`) carries it, but `session.mutate`
+  /// does NOT — its contract doesn't declare `profile` and Hermes rejects unknown keys.
+  @Test func authorityBranchOnAProfileMutatesWithoutAProfileKey() async throws {
+    let calls = LockIsolated<[Call]>([])
+    var initial = authorityState()
+    initial.profileName = "work"
+    let store = makeStore(initial, calls: calls) { method, _, _ in
+      if method == "session.resume" { return Self.parentSnapshot }
+      return .object([
+        "session_id": .string("parent"), "operation": .string("branch"),
+        "branched_session_id": .string("child"), "copied_messages": .number(3), "revision": .number(5),
+      ])
+    }
+
+    await store.send(.branchFromMessage(id: uuid(1)))
+    await store.receive(\.branchMutated.success)
+    await store.finish()
+
+    #expect(calls.value.map(\.method) == ["session.resume", "session.mutate"])
+    #expect(calls.value[0].params == .object([
+      "session_id": .string("parent"), "profile": .string("work"),
+    ]))
+    guard case let .object(mutate) = calls.value[1].params else {
+      Issue.record("session.mutate params are not an object")
+      return
+    }
+    #expect(Set(mutate.keys) == [
+      "session_id", "request_id", "expected_revision", "expected_generation", "operation", "payload",
+    ])
+  }
+
   @Test func staleFenceRereadsTheParentOnce() async throws {
     let calls = LockIsolated<[Call]>([])
     let store = makeStore(authorityState(), calls: calls) { method, _, n in

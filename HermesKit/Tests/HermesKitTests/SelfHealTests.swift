@@ -1357,6 +1357,95 @@ struct SelfHealTests {
     #expect(!store.state.isSending)
   }
 
+  // MARK: profile-scoped replay (#212)
+
+  /// #212's failure: on a non-default profile the first submit is refused as unattached
+  /// (`permission_denied`, "subscription: resume required"). The heal's resume AND the replayed
+  /// submit both carry the slot's profile, and the replay keeps the submission id (#158).
+  @Test func unattachedSubmitHealReplaysWithProfileAndSameSubmissionID() async {
+    let calls = LockIsolated<[(method: String, params: JSONValue)]>([])
+    var initial = healableState()
+    initial.profileName = "work"
+    initial.isSessionAuthority = true
+    initial.composerText = "hello"
+    let store = TestStore(initialState: initial) { ChatFeature() } withDependencies: {
+      $0.uuid = .incrementing
+      $0.date = .constant(.init(timeIntervalSince1970: 0))
+      $0.chatSnapshot = .inMemory()
+      $0.hermesGateway.send = { @Sendable method, params in
+        calls.withValue { $0.append((method, params)) }
+        switch method {
+        case "prompt.submit":
+          if params["session_id"]?.stringValue == "stale-live" {
+            throw GatewayError.server("permission_denied")
+          }
+          return .object(["status": .string("streaming")])
+        case "session.resume":
+          return self.resumePayload(liveID: "fresh-live")
+        default:
+          return .object([:])
+        }
+      }
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    await store.send(.composerSubmitted)
+    await store.receive(\.liveSessionIDRefreshed)
+    await store.finish()
+
+    let relevant = calls.value.filter { ["prompt.submit", "session.resume"].contains($0.method) }
+    #expect(relevant.map(\.method) == ["prompt.submit", "session.resume", "prompt.submit"])
+    #expect(relevant[1].params == .object([
+      "session_id": .string("stored123"), "profile": .string("work"),
+    ]))
+    let first = relevant[0].params
+    let replay = relevant[2].params
+    #expect(first["profile"] == .string("work"))
+    #expect(replay["profile"] == .string("work"))
+    #expect(replay["session_id"] == .string("fresh-live"))
+    #expect(replay["submission_id"] != nil)
+    #expect(replay["submission_id"] == first["submission_id"])
+    #expect(store.state.errorBanner == nil)
+  }
+
+  /// A not-found `config.set` (the model chip) heals and replays with the profile, as does the
+  /// heal's resume.
+  @Test func notFoundConfigSetReplayCarriesProfile() async {
+    let calls = LockIsolated<[(method: String, params: JSONValue)]>([])
+    var initial = healablePickerState()
+    initial.profileName = "work"
+    let store = TestStore(initialState: initial) { ChatFeature() } withDependencies: {
+      $0.hermesGateway.send = { @Sendable method, params in
+        calls.withValue { $0.append((method, params)) }
+        switch method {
+        case "config.set":
+          if params["session_id"]?.stringValue == "stale-live" {
+            throw GatewayError.server("session not found")
+          }
+          return .object(["key": .string("reasoning"), "value": .string("xhigh")])
+        case "session.resume":
+          return self.resumePayload(liveID: "fresh-live")
+        default:
+          return .object([:])
+        }
+      }
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    await store.send(.pickReasoning("xhigh"))
+    await store.receive(\.liveSessionIDRefreshed)
+    await store.finish()
+
+    #expect(calls.value.map(\.method) == ["config.set", "session.resume", "config.set"])
+    #expect(calls.value[1].params == .object([
+      "session_id": .string("stored123"), "profile": .string("work"),
+    ]))
+    #expect(calls.value[2].params == .object([
+      "session_id": .string("fresh-live"), "key": .string("reasoning"), "value": .string("xhigh"),
+      "profile": .string("work"),
+    ]))
+  }
+
   /// `permission_denied` heals ONLY a submit: on any other RPC it is a real refusal.
   @Test func permissionDeniedOnRenameIsNotHealed() async {
     let calls = LockIsolated<[String]>([])

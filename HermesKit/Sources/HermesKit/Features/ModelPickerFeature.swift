@@ -21,6 +21,10 @@ public struct ModelPickerFeature {
   public struct State: Equatable {
     /// The chat's live session id at open — the `model.options` scope.
     public var sessionID: String
+    /// The chat slot's profile (`ChatFeature.State.profileName`) at open — sent with
+    /// `model.options` so a multi-profile gateway looks in the right profile (#212). Nil
+    /// without the profiles API.
+    public var profile: String?
     public var options: ModelOptions?
     /// The `model.options` LOAD failure — the sheet has no list to show at all.
     public var error: String?
@@ -42,6 +46,7 @@ public struct ModelPickerFeature {
 
     public init(
       sessionID: String,
+      profile: String? = nil,
       options: ModelOptions? = nil,
       error: String? = nil,
       applyError: String? = nil,
@@ -49,6 +54,7 @@ public struct ModelPickerFeature {
       favorites: [FavoriteModel] = []
     ) {
       self.sessionID = sessionID
+      self.profile = profile
       self.options = options
       self.error = error
       self.applyError = applyError
@@ -172,12 +178,13 @@ public struct ModelPickerFeature {
         state.collapsedProviders = preferences.loadCollapsedModelProviders()
         state.favorites = preferences.loadFavoriteModels()
         let sessionID = state.sessionID
+        let profile = state.profile
         return .run { [gateway] send in
           do {
-            let result = try await gateway.send("model.options", .object([
-              "session_id": .string(sessionID),
-              "explicit_only": .bool(true),
-            ]))
+            let result = try await gateway.send("model.options", GatewayParams.session(
+              "model.options", sessionID: sessionID, profile: profile,
+              ["explicit_only": .bool(true)]
+            ))
             if let options = result.decoded(ModelOptions.self) {
               await send(.modelOptionsResponse(.success(options)))
             } else {
