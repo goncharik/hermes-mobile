@@ -7158,9 +7158,10 @@ private func uploadAttachment(
     ]))
     return nil
   case .pdf:
+    // Hermes `PdfAttachParams` declares `filename`, never `name` — an unknown key is a 4000.
     _ = try await gateway.send("pdf.attach", params("pdf.attach", [
       "content_base64": .string(attachment.base64),
-      "name": .string(attachment.filename),
+      "filename": .string(attachment.filename),
     ]))
     return nil
   case .file:
