@@ -16,6 +16,11 @@ final class BottomActionSheetInteractionTests: XCTestCase {
 
   private var window: UIWindow?
 
+  override func setUp() {
+    super.setUp()
+    AccessibilityRuntime.enable()
+  }
+
   override func tearDown() {
     window?.isHidden = true
     window?.rootViewController = nil

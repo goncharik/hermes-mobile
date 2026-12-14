@@ -74,6 +74,11 @@ final class ApprovalCardLayoutTests: XCTestCase {
   /// window exists, and SwiftUI won't materialise the `UIScrollView` otherwise.
   private var windows: [UIWindow] = []
 
+  override func setUp() {
+    super.setUp()
+    AccessibilityRuntime.enable()
+  }
+
   override func tearDown() {
     for window in windows {
       window.isHidden = true

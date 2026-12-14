@@ -104,6 +104,11 @@ final class ConnectionFailedControlsTests: XCTestCase {
   /// rather than only at rest.
   private static let secondaryControls = ["Need help setting up your agent?", "Log Out"]
 
+  override func setUp() {
+    super.setUp()
+    AccessibilityRuntime.enable()
+  }
+
   /// While a probe is in flight the primary control must be the disabled "Retrying" one, and
   /// everything else must stay tappable: a probe can run to `URLSession`'s 60s default and the
   /// foreground auto-retry arms it without the user asking, so greying them out would strand

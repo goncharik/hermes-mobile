@@ -117,3 +117,42 @@ extension Reducer where Action: CasePathable {
     }
   }
 }
+
+/// Turns the simulator's accessibility runtime on for the suites that READ the accessibility
+/// tree of a hosted SwiftUI view (`ApprovalCardLayoutTests`, `ClarifyCardLayoutTests`,
+/// `BottomActionSheetInteractionTests`, `ConnectionFailedControlsTests`). Call it from
+/// `setUp()`, before the view is hosted.
+///
+/// SwiftUI vends its controls as accessibility elements only while that runtime is on, and
+/// nothing in a plain (non-UI) test run is guaranteed to switch it on: under Xcode 27.2 the
+/// tree of a hosted view came back EMPTY, so every lookup by label returned nil.
+///
+/// It sets the accessibility-automation switch (`_AXSSetAutomationEnabled`, the private call
+/// KIF makes for the same reason) once per test process, gives the main run loop a turn to
+/// deliver the change, and puts the old value back at exit: the setting belongs to the
+/// simulator, not to this process.
+enum AccessibilityRuntime {
+  static func enable() { _ = switchedOn }
+
+  private static let switchedOn: Void = {
+    let path = "/usr/lib/libAccessibility.dylib"
+    let simulatorRoot = ProcessInfo.processInfo.environment["IPHONE_SIMULATOR_ROOT"]
+    guard
+      let library = dlopen(path, RTLD_NOW) ?? simulatorRoot.flatMap({ dlopen($0 + path, RTLD_NOW) }),
+      let getter = dlsym(library, "_AXSAutomationEnabled"),
+      let setter = dlsym(library, "_AXSSetAutomationEnabled")
+    else { return }
+    let isEnabled = unsafeBitCast(getter, to: (@convention(c) () -> Int32).self)
+    let setEnabled = unsafeBitCast(setter, to: (@convention(c) (Int32) -> Void).self)
+    automationValueBeforeTests = isEnabled()
+    restoreAutomation = setEnabled
+    atexit { restoreAutomation?(automationValueBeforeTests) }
+    setEnabled(1)
+    if Thread.isMainThread { RunLoop.current.run(until: Date().addingTimeInterval(0.1)) }
+  }()
+}
+
+/// What `AccessibilityRuntime` puts back at exit. Globals, because an `atexit` handler is a C
+/// function and cannot capture.
+nonisolated(unsafe) private var automationValueBeforeTests: Int32 = 0
+nonisolated(unsafe) private var restoreAutomation: (@convention(c) (Int32) -> Void)?
