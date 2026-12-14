@@ -454,6 +454,55 @@ struct HermesRESTClientTests {
     #expect(sessions.allSatisfy { $0.parentSessionID == nil })
   }
 
+  @Test func sessionsDecodesResetFromAndForkParent() async throws {
+    MockURLProtocol.set(json: #"""
+    {"sessions":[{"id":"b","last_active":1.0,"parent_session_id":"a","_reset_from":"a"}],"total":1}
+    """#)
+    let s = try #require(try await makeClient().sessions(connection, 20, 0, .recent, .all).first)
+    #expect(s.resetFromSessionID == "a")
+    #expect(s.parentSessionID == "a")
+    #expect(s.forkParentID == nil)
+  }
+
+  @Test func sessionsDecodesBranchedFrom() async throws {
+    MockURLProtocol.set(json: #"""
+    {"sessions":[{"id":"b","last_active":1.0,"parent_session_id":"a","_branched_from":"z"}],"total":1}
+    """#)
+    let s = try #require(try await makeClient().sessions(connection, 20, 0, .recent, .all).first)
+    #expect(s.branchedFromSessionID == "z")
+    #expect(s.forkParentID == "z")
+  }
+
+  @Test func sessionsDecodesAbsentResetAndBranchedAsNil() async throws {
+    MockURLProtocol.set(json: #"""
+    {"sessions":[{"id":"b","last_active":1.0}],"total":1}
+    """#)
+    let s = try #require(try await makeClient().sessions(connection, 20, 0, .recent, .all).first)
+    #expect(s.resetFromSessionID == nil)
+    #expect(s.branchedFromSessionID == nil)
+  }
+
+  @Test func sessionsDecodesBlankResetAndBranchedAsNil() async throws {
+    MockURLProtocol.set(json: #"""
+    {"sessions":[{"id":"b","last_active":1.0,"_reset_from":"  ","_branched_from":""}],"total":1}
+    """#)
+    let s = try #require(try await makeClient().sessions(connection, 20, 0, .recent, .all).first)
+    #expect(s.resetFromSessionID == nil)
+    #expect(s.branchedFromSessionID == nil)
+  }
+
+  @Test func sessionsWrongTypedResetAndBranchedKeepRowWithNil() async throws {
+    MockURLProtocol.set(json: #"""
+    {"sessions":[{"id":"b","last_active":1.0,"parent_session_id":"a","_reset_from":7,"_branched_from":{"x":1}}],"total":1}
+    """#)
+    let sessions = try await makeClient().sessions(connection, 20, 0, .recent, .all)
+    let s = try #require(sessions.first)
+    #expect(sessions.count == 1)
+    #expect(s.resetFromSessionID == nil)
+    #expect(s.branchedFromSessionID == nil)
+    #expect(s.forkParentID == "a")
+  }
+
   @Test func sessionsDecodesLineageRootID() async throws {
     // A compression-projected row: the id rotated to the continuation tip while
     // `_lineage_root_id` kept the original id (branch nesting aliases on it). It is NOT

@@ -33,9 +33,9 @@ public struct Session: Equatable, Sendable, Identifiable {
   /// Kept as a raw string (not enum-ified) so we stay lenient about unknown sources and
   /// only special-case `"cron"` (see `isCron`).
   public var source: String?
-  /// The stored id of the session this one was branched from (`parent_session_id` on
-  /// REST `GET /api/sessions`). Drives the desktop-style nested rendering in the list;
-  /// `nil` for regular sessions and on older agents that omit the field.
+  /// The raw lineage parent (`parent_session_id` on REST `GET /api/sessions`); `nil` for
+  /// regular sessions and on older agents that omit the field. Resets (/new, rotation)
+  /// carry it too but are NOT branches — list nesting follows `forkParentID`, not this.
   public var parentSessionID: String?
   /// When a session auto-compresses, the server projects its list row forward to the
   /// continuation tip: the row's `id` becomes the TIP id while `_lineage_root_id` keeps
@@ -47,6 +47,17 @@ public struct Session: Equatable, Sendable, Identifiable {
   /// session card footer exactly as the chat's model chip shows it. `nil` on older agents
   /// that omit the field (or send it blank).
   public var model: String?
+  /// `_reset_from` on REST: set when this session came from a /new or rotation reset (#186).
+  public var resetFromSessionID: String?
+  /// `_branched_from` on REST: the explicit branch parent, preferred over `parentSessionID`.
+  public var branchedFromSessionID: String?
+
+  /// The parent the list nests this row under (desktop `forkParentId`): `nil` for a reset,
+  /// else `_branched_from`, else `parent_session_id`.
+  public var forkParentID: String? {
+    if resetFromSessionID?.trimmedNonEmpty != nil { return nil }
+    return branchedFromSessionID?.trimmedNonEmpty ?? parentSessionID?.trimmedNonEmpty
+  }
 
   public init(
     id: String,
@@ -62,7 +73,9 @@ public struct Session: Equatable, Sendable, Identifiable {
     source: String? = nil,
     parentSessionID: String? = nil,
     lineageRootID: String? = nil,
-    model: String? = nil
+    model: String? = nil,
+    resetFromSessionID: String? = nil,
+    branchedFromSessionID: String? = nil
   ) {
     self.id = id
     self.title = title
@@ -78,6 +91,8 @@ public struct Session: Equatable, Sendable, Identifiable {
     self.parentSessionID = parentSessionID
     self.lineageRootID = lineageRootID
     self.model = model
+    self.resetFromSessionID = resetFromSessionID
+    self.branchedFromSessionID = branchedFromSessionID
   }
 
   /// Whether this is a cron-scheduled session — the single source of truth for the

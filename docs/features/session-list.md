@@ -330,7 +330,10 @@ Archive, restore, list rename, pin, unread and delete therefore all go through O
 ## Branch nesting is display-only (#34)
 
 `parent_session_id` decodes leniently from REST onto `Session.parentSessionID`
-(`trimmedNonEmpty`); pure `flattenSessionsWithBranches` (desktop algorithm — sibling recency
+(`trimmedNonEmpty`). Nesting follows the fork parent `Session.forkParentID` (desktop
+`forkParentId`): `_reset_from` gives none, else `_branched_from`, else `parent_session_id` — so
+/new and rotation resets render as top-level siblings, not a branch chain (#186; both keys decode
+tolerantly, a wrong type reads as nil). Pure `flattenSessionsWithBranches` (desktop algorithm — sibling recency
 sort, group-recency lift, recursion, cycle-safe, trailing sweep, **`byVisibleID` lineage
 aliasing**: `_lineage_root_id` → `Session.lineageRootID` keeps a branch nested after its parent
 auto-compresses and the row id rotates to the continuation tip) runs per rendered lane (pinned /
