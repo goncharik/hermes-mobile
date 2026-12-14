@@ -34,10 +34,12 @@ public struct ChatFeature {
     public var connection: ServerConnection
     /// The profile this chat is scoped to, seeded from `SessionListFeature.State
     /// .scopedProfileName`: the literal selected name (including `"default"`, #114) whenever
-    /// the agent has the profiles API, threaded verbatim into `session.create`/
-    /// `session.resume` (incl. the #17 heal and branch create). `nil` means the profiles API is
-    /// unsupported (or not yet probed) — the `profile` param is omitted, so the server uses
-    /// its launch profile and requests stay byte-identical for single-profile agents.
+    /// the agent has the profiles API, threaded verbatim into `session.create` and every
+    /// session-scoped RPC (#212) — each built by `GatewayParams.session`, which adds `profile`
+    /// only on methods whose Hermes contract declares it (incl. the #17 heal's resume and replay,
+    /// and branch create). `nil` means the profiles API is unsupported (or not yet probed) —
+    /// the `profile` param is omitted, so the server uses its launch profile and requests stay
+    /// byte-identical for single-profile agents.
     public var profileName: String?
     public var title: String?
     public var transcript: IdentifiedArrayOf<ChatRow>
@@ -2124,12 +2126,16 @@ public struct ChatFeature {
         // Not consumed for read-aloud (#74): the interrupted turn's `message.complete` still
         // follows, and its final reply is read like any other.
         freezeTurn(into: &state)
+        let profile = state.profileName
         return .merge(
           .cancel(id: CancelID.turnTimer),
           // Interrupt ends the turn — drop the anchor so it can't resurrect on hydrate.
           clearTurnAnchor(state),
           .run { [gateway] _ in
-            _ = try? await gateway.send("session.interrupt", .object(["session_id": .string(sessionID)]))
+            _ = try? await gateway.send(
+              "session.interrupt",
+              GatewayParams.session("session.interrupt", sessionID: sessionID, profile: profile)
+            )
           }
         )
 
@@ -2178,11 +2184,15 @@ public struct ChatFeature {
         // a turn that was already over or whose terminal was lost on a dropping socket.
         state.isSending = false
         freezeTurn(into: &state)
+        let profile = state.profileName
         return .merge(
           .cancel(id: CancelID.turnTimer),
           clearTurnAnchor(state),
           .run { [gateway] send in
-            _ = try? await gateway.send("session.interrupt", .object(["session_id": .string(sessionID)]))
+            _ = try? await gateway.send(
+              "session.interrupt",
+              GatewayParams.session("session.interrupt", sessionID: sessionID, profile: profile)
+            )
             await send(.maybeDrainQueue)
           }
         )
@@ -2307,7 +2317,7 @@ public struct ChatFeature {
           func respond(_ targetID: String) async throws -> JSONValue {
             try await gateway.send(
               "approval.respond",
-              .object(fields.merging(["session_id": .string(targetID)]) { _, new in new })
+              GatewayParams.session("approval.respond", sessionID: targetID, profile: heal.profile, fields)
             )
           }
           do {
@@ -2529,7 +2539,7 @@ public struct ChatFeature {
         state.liveSessionID = handle.sessionID
         state.storedSessionID = handle.storedSessionID ?? state.storedSessionID
         state.attachLiveSessionID = handle.sessionID
-        return attachLive(sessionID: handle.sessionID)
+        return attachLive(sessionID: handle.sessionID, profile: state.profileName)
 
       case let .branchReplayResult(.failure(error)):
         // A transport-shaped interruption (socket drop / deliberate teardown while the
@@ -3043,7 +3053,7 @@ public struct ChatFeature {
         // The child loads `model.options` itself on its `.task` (#130). A second tap (a
         // double-tap, or one landing while the sheet animates in) must not reset the open picker.
         guard state.modelPicker == nil, let sessionID = state.liveSessionID else { return .none }
-        state.modelPicker = ModelPickerFeature.State(sessionID: sessionID)
+        state.modelPicker = ModelPickerFeature.State(sessionID: sessionID, profile: state.profileName)
         return .none
 
       case let .modelPicker(.presented(.delegate(.modelSelected(model, providerSlug)))):
@@ -3184,10 +3194,10 @@ public struct ChatFeature {
         let heal = state.healTarget
         return .run { [gateway] send in
           func rename(_ targetID: String) async throws {
-            _ = try await gateway.send("session.title", .object([
-              "session_id": .string(targetID),
-              "title": .string(trimmed),
-            ]))
+            _ = try await gateway.send("session.title", GatewayParams.session(
+              "session.title", sessionID: targetID, profile: heal.profile,
+              ["title": .string(trimmed)]
+            ))
           }
           do {
             // Stale live id after foreground: self-heal once, then replay the rename (#17).
@@ -3316,7 +3326,7 @@ public struct ChatFeature {
       // it has no DB row until its first prompt, so `session.resume` would 4007.
       if let live = state.attachLiveSessionID {
         state.hydrateRetriedAfterTimeout = false
-        return attachLive(sessionID: live)
+        return attachLive(sessionID: live, profile: state.profileName)
       }
       // No stored id → a fresh session: `session.create` (handle only). A stored id →
       // re-hydrate server-authoritatively via the unified `hydrate` path.
@@ -3331,7 +3341,7 @@ public struct ChatFeature {
         if state.replaySupported, !state.isSessionAuthority,
            let cursor = state.replayCursor, cursor.sessionID == state.liveSessionID {
           state.isReplayReadPending = true
-          return replayEventGap(cursor: cursor)
+          return replayEventGap(cursor: cursor, profile: state.profileName)
         }
         return hydrate(sessionID: stored, profile: state.profileName)
       }
@@ -4091,8 +4101,8 @@ public struct ChatFeature {
     // Method + value key differ per kind (verified against tui_gateway/server.py):
     // sudo.respond → "password", secret.respond → "value".
     let method = kind == .sudo ? "sudo.respond" : "secret.respond"
-    let params: JSONValue = .object([
-      "session_id": .string(sessionID),
+    // Neither method declares `profile`; the helper leaves it off (#212).
+    let params = GatewayParams.session(method, sessionID: sessionID, profile: state.profileName, [
       "request_id": .string(requestID),
       (kind == .sudo ? "password" : "value"): .string(value ?? ""),
     ])
@@ -4132,7 +4142,9 @@ public struct ChatFeature {
     state.pendingInteraction = nil
     let rowID = uuid()
     state.transcript.append(ChatRow(id: rowID, kind: .status(kind: interaction.statusKind, text: echoText)))
-    let calls = Self.legacyClarifyRespondParams(request, answers, sessionID: sessionID)
+    let calls = Self.legacyClarifyRespondParams(
+      request, answers, sessionID: sessionID, profile: state.profileName
+    )
     return .run { [gateway] send in
       do {
         // Sequential, as desktop sends a legacy batch: the LAST lock resolves the tool, so
@@ -4157,12 +4169,15 @@ public struct ChatFeature {
   ///   per-question locks: the bare label, a multi-select's JSON-array string, `""` for a
   ///   skipped question); skipping the card is the question-less `answer: ""` (cancel-all).
   static func legacyClarifyRespondParams(
-    _ request: ClarifyRequest, _ answers: [String: ClarifyAnswer]?, sessionID: String
+    _ request: ClarifyRequest, _ answers: [String: ClarifyAnswer]?, sessionID: String,
+    profile: String? = nil
   ) -> [JSONValue] {
+    // `clarify.respond` doesn't declare `profile`; the helper leaves it off (#212).
     func params(_ extra: [String: JSONValue]) -> JSONValue {
-      .object(extra.merging([
-        "session_id": .string(sessionID), "request_id": .string(request.requestID ?? ""),
-      ]) { current, _ in current })
+      GatewayParams.session(
+        "clarify.respond", sessionID: sessionID, profile: profile,
+        extra.merging(["request_id": .string(request.requestID ?? "")]) { current, _ in current }
+      )
     }
     guard let answers, request.isBatch else {
       return [params(["answer": .string(singleWireText(request, answers, stripsRecommended: false))])]
@@ -4247,7 +4262,7 @@ public struct ChatFeature {
     if let live = state.attachLiveSessionID {
       state.hasRequestedSession = true
       state.hydrateRetriedAfterTimeout = false
-      return attachLive(sessionID: live)
+      return attachLive(sessionID: live, profile: state.profileName)
     }
     guard let sessionID = state.sessionKey else {
       // Connected but the session id hasn't resolved yet (`session.create` still in
@@ -4824,14 +4839,15 @@ public struct ChatFeature {
   /// server memory, re-binds its transport to THIS socket (also cancelling the server's
   /// orphan reap of parked WS sessions), and returns the same authoritative payload shape
   /// (`messages`/`info`/`running`/`inflight`) — applied through the standard
-  /// `.activateResult` path. No `profile` param: the live session already carries its
-  /// profile binding. Shares `CancelID.hydrate` with `hydrate` (one outstanding hydrate;
-  /// a deliberate socket teardown cancels it).
-  private func attachLive(sessionID: String) -> Effect<Action> {
+  /// `.activateResult` path. Carries the slot's `profile` (#212: its contract declares it, and
+  /// a multi-profile gateway otherwise looks in the launch profile). Shares `CancelID.hydrate`
+  /// with `hydrate` (one outstanding hydrate; a deliberate socket teardown cancels it).
+  private func attachLive(sessionID: String, profile: String?) -> Effect<Action> {
     .run { [gateway] send in
       do {
         let result = try await gateway.send(
-          "session.activate", .object(["session_id": .string(sessionID)])
+          "session.activate",
+          GatewayParams.session("session.activate", sessionID: sessionID, profile: profile)
         )
         if let response = result.decoded(ActivateResponse.self), !response.sessionID.isEmpty {
           await send(.activateResult(.success(response)))
@@ -4857,10 +4873,8 @@ public struct ChatFeature {
   /// wins.
   private func hydrate(sessionID: String, profile: String?) -> Effect<Action> {
     .run { [gateway] send in
-      var fields: [String: JSONValue] = ["session_id": .string(sessionID)]
-      // Scope to the active profile (binds that profile's HERMES_HOME + state.db).
-      if let profile { fields["profile"] = .string(profile) }
-      let params: JSONValue = .object(fields)
+      // Scoped to the active profile (binds that profile's HERMES_HOME + state.db).
+      let params = GatewayParams.session("session.resume", sessionID: sessionID, profile: profile)
       do {
         let result = try await gateway.send("session.resume", params)
         if let response = result.decoded(ActivateResponse.self), !response.sessionID.isEmpty {
@@ -4882,20 +4896,22 @@ public struct ChatFeature {
   }
 
   /// The reconnect replay read (#98): `session.events.since {session_id, last_seen}` for the
-  /// cursor's live session, with nothing else — no `profile` (the legacy ring is
-  /// process-global by live id) and no `replay_epoch` (a canonical-authority field; the
-  /// method forbids unknown keys). Default 30 s budget: a slow read only delays the hydrate,
-  /// and its timeout spends the hydrate's same-socket retry (`applyEventReplayResult`).
+  /// cursor's live session, plus the slot's `profile` when the agent has the profiles API
+  /// (#212: Hermes `SessionEventsSinceParams(SessionParams)` declares it, and a multi-profile
+  /// gateway routes a profile-less call to its launch profile). Never `replay_epoch` (a
+  /// canonical-authority field; the method forbids unknown keys). Without a profile the frame
+  /// is exactly `{session_id, last_seen}`. Default 30 s budget: a slow read only delays the
+  /// hydrate, and its timeout spends the hydrate's same-socket retry (`applyEventReplayResult`).
   ///
   /// A failure is noted in the debug log and NOT surfaced as a banner — the deliberate
   /// carve-out documented on `applyEventReplayResult`. A cancelled read (drop/teardown) is not a
   /// failure and writes no note.
-  private func replayEventGap(cursor: State.ReplayCursor) -> Effect<Action> {
+  private func replayEventGap(cursor: State.ReplayCursor, profile: String?) -> Effect<Action> {
     .run { [gateway, debugLog] send in
-      let params: JSONValue = .object([
-        "session_id": .string(cursor.sessionID),
-        "last_seen": .number(Double(cursor.seq)),
-      ])
+      let params = GatewayParams.session(
+        "session.events.since", sessionID: cursor.sessionID, profile: profile,
+        ["last_seen": .number(Double(cursor.seq))]
+      )
       let result: Result<ReplayBatch, GatewayError>
       do {
         let value = try await gateway.send("session.events.since", params)
@@ -4927,9 +4943,7 @@ public struct ChatFeature {
   /// hydrate at a time; a deliberate socket teardown cancels it).
   private func probeBranchResume(sessionID: String, profile: String?) -> Effect<Action> {
     .run { [gateway] send in
-      var fields: [String: JSONValue] = ["session_id": .string(sessionID)]
-      if let profile { fields["profile"] = .string(profile) }
-      let params: JSONValue = .object(fields)
+      let params = GatewayParams.session("session.resume", sessionID: sessionID, profile: profile)
       do {
         let result = try await gateway.send("session.resume", params)
         if let response = result.decoded(ActivateResponse.self), !response.sessionID.isEmpty {
@@ -5251,7 +5265,7 @@ public struct ChatFeature {
     // the prior resume behavior so the gauge isn't blank until the next turn.
     if state.usage == nil {
       return .merge(
-        fetchUsage(sessionID: response.sessionID), persist, timerEffect, runningEffect,
+        fetchUsage(sessionID: response.sessionID, profile: state.profileName), persist, timerEffect, runningEffect,
         catalogEffect, drainEffect, readApprovalMode(state)
       )
     }
@@ -5456,7 +5470,7 @@ public struct ChatFeature {
       if !state.hydrateRetriedAfterTimeout, let live = state.attachLiveSessionID {
         // Unpersisted branch (#34): the same-socket retry re-attaches by live id.
         state.hydrateRetriedAfterTimeout = true
-        return attachLive(sessionID: live)
+        return attachLive(sessionID: live, profile: state.profileName)
       }
       if !state.hydrateRetriedAfterTimeout, let sessionID = state.sessionKey {
         state.hydrateRetriedAfterTimeout = true
@@ -5528,10 +5542,12 @@ public struct ChatFeature {
   /// `session.usage` RPC returns the same `Usage` shape (mirrors the TUI's `/usage`). Old
   /// agents lacking the method answer `-32601` → ignored (gauge stays hidden); other errors
   /// are transient and the value still arrives on the next `message.complete`.
-  private func fetchUsage(sessionID: String) -> Effect<Action> {
+  private func fetchUsage(sessionID: String, profile: String?) -> Effect<Action> {
     .run { [gateway] send in
       do {
-        let result = try await gateway.send("session.usage", .object(["session_id": .string(sessionID)]))
+        let result = try await gateway.send(
+          "session.usage", GatewayParams.session("session.usage", sessionID: sessionID, profile: profile)
+        )
         if let usage = result.decoded(Usage.self) {
           await send(.usageResponse(usage))
         }
@@ -5553,10 +5569,12 @@ public struct ChatFeature {
   /// the catalog stays `nil` and the next hydrate naturally retries.
   private func commandCatalogEffect(_ state: State, sessionID: String) -> Effect<Action> {
     guard state.commandCatalog == nil, !state.commandsUnsupported else { return .none }
+    let profile = state.profileName
     return .run { [gateway] send in
       do {
         let result = try await gateway.send(
-          "commands.catalog", .object(["session_id": .string(sessionID)])
+          "commands.catalog",
+          GatewayParams.session("commands.catalog", sessionID: sessionID, profile: profile)
         )
         // The lenient decode never throws, so an arbitrary/garbage payload surfaces as an
         // EMPTY catalog — as useless as none. Don't latch it: leave the state `nil`
@@ -5584,10 +5602,9 @@ public struct ChatFeature {
   /// Failure is silent by design: the next real hydrate reconciles.
   private func refreshAfterSlashCommand(sessionID: String, profile: String?) -> Effect<Action> {
     .run { [gateway] send in
-      var fields: [String: JSONValue] = ["session_id": .string(sessionID)]
-      if let profile { fields["profile"] = .string(profile) }
+      let params = GatewayParams.session("session.resume", sessionID: sessionID, profile: profile)
       guard
-        let result = try? await gateway.send("session.resume", .object(fields)),
+        let result = try? await gateway.send("session.resume", params),
         let response = result.decoded(ActivateResponse.self), !response.sessionID.isEmpty
       else { return }
       await send(.slashHistoryRefreshed(response))
@@ -5676,7 +5693,9 @@ public struct ChatFeature {
         func runUploadAndSubmit(_ targetID: String) async throws {
           var refs: [String] = []
           for attachment in attachments {
-            if let ref = try await uploadAttachment(attachment, sessionID: targetID, gateway: gateway) {
+            if let ref = try await uploadAttachment(
+              attachment, sessionID: targetID, profile: heal.profile, gateway: gateway
+            ) {
               refs.append(ref)
             }
           }
@@ -5686,7 +5705,8 @@ public struct ChatFeature {
           _ = try await gateway.send(
             "prompt.submit",
             Self.promptSubmitParams(
-              sessionID: targetID, text: body, interrupted: interrupted, queued: fromQueue,
+              sessionID: targetID, profile: heal.profile, text: body, interrupted: interrupted,
+              queued: fromQueue,
               submissionID: submissionID
             )
           )
@@ -5846,7 +5866,8 @@ public struct ChatFeature {
         let receipt = try await gateway.send(
           "prompt.submit",
           Self.promptSubmitParams(
-            sessionID: healedID, text: text, interrupted: interrupted, queued: fromQueue,
+            sessionID: healedID, profile: heal.profile, text: text, interrupted: interrupted,
+            queued: fromQueue,
             submissionID: submissionID
           )
         )
@@ -5876,17 +5897,17 @@ public struct ChatFeature {
   /// one. The drain can find the server already running a turn the client never started (an
   /// accepted steer the turn ended before delivering becomes the server's own next turn).
   /// Both contracts (legacy `PromptSubmitParams`, canonical `CanonicalSubmitParams`) accept it.
+  ///
+  /// `profile` (#212) is the slot's profile, threaded by the helper (`GatewayParams.session`).
   fileprivate static func promptSubmitParams(
-    sessionID: String, text: String, interrupted: Bool, queued: Bool = false,
+    sessionID: String, profile: String?, text: String, interrupted: Bool, queued: Bool = false,
     submissionID: UUID? = nil
   ) -> JSONValue {
-    var params: [String: JSONValue] = [
-      "session_id": .string(sessionID), "text": .string(text),
-    ]
-    if interrupted { params["interrupted"] = .bool(true) }
-    if queued { params["queued"] = .bool(true) }
-    if let submissionID { params["submission_id"] = .string(submissionID.uuidString.lowercased()) }
-    return .object(params)
+    var fields: [String: JSONValue] = ["text": .string(text)]
+    if interrupted { fields["interrupted"] = .bool(true) }
+    if queued { fields["queued"] = .bool(true) }
+    if let submissionID { fields["submission_id"] = .string(submissionID.uuidString.lowercased()) }
+    return GatewayParams.session("prompt.submit", sessionID: sessionID, profile: profile, fields)
   }
 
   /// A fresh `prompt.submit` identity for one user send, or nil on a legacy host (#158).
@@ -6405,11 +6426,10 @@ public struct ChatFeature {
   ) -> Effect<Action> {
     .run { [gateway] send in
       func setConfig(_ targetID: String) async throws {
-        _ = try await gateway.send("config.set", .object([
-          "session_id": .string(targetID),
-          "key": .string(key),
-          "value": .string(value),
-        ]))
+        _ = try await gateway.send("config.set", GatewayParams.session(
+          "config.set", sessionID: targetID, profile: heal.profile,
+          ["key": .string(key), "value": .string(value)]
+        ))
       }
       do {
         _ = try await withSessionHeal(
@@ -6446,9 +6466,9 @@ private func steerQueuedEntry(
   gateway: HermesGatewayClient, send: Send<ChatFeature.Action>
 ) async -> SteerOutcome {
   func steer(_ targetID: String) async throws -> JSONValue {
-    try await gateway.send(
-      "session.steer", .object(["session_id": .string(targetID), "text": .string(text)])
-    )
+    try await gateway.send("session.steer", GatewayParams.session(
+      "session.steer", sessionID: targetID, profile: profile, ["text": .string(text)]
+    ))
   }
   do {
     do {
@@ -6517,9 +6537,9 @@ private func resumeLiveSession(
   storedSessionID: String, profile: String?,
   gateway: HermesGatewayClient, send: Send<ChatFeature.Action>
 ) async throws -> String {
-  var fields: [String: JSONValue] = ["session_id": .string(storedSessionID)]
-  if let profile { fields["profile"] = .string(profile) }
-  let result = try await gateway.send("session.resume", .object(fields))
+  let result = try await gateway.send(
+    "session.resume", GatewayParams.session("session.resume", sessionID: storedSessionID, profile: profile)
+  )
   guard let response = result.decoded(ActivateResponse.self), !response.sessionID.isEmpty else {
     throw GatewayError.server("Malformed session.resume result")
   }
@@ -6591,24 +6611,27 @@ private func fencedSessionMutate(
   payload: ([SessionMessage]) throws -> [String: JSONValue]
 ) async throws -> (result: JSONValue, fences: SessionFences) {
   func read() async throws -> (SessionFences, [SessionMessage]) {
-    var fields: [String: JSONValue] = ["session_id": .string(sessionID)]
+    var fields: [String: JSONValue] = [:]
     if !withMessages { fields["omit_messages"] = .bool(true) }
-    if let profile { fields["profile"] = .string(profile) }
-    let result = try await gateway.send("session.resume", .object(fields))
+    let result = try await gateway.send(
+      "session.resume", GatewayParams.session("session.resume", sessionID: sessionID, profile: profile, fields)
+    )
     guard let response = result.decoded(ActivateResponse.self), let fences = response.fences else {
       throw GatewayError.server("Session revision unavailable")
     }
     return (fences, response.messages)
   }
   func attempt(_ fences: SessionFences, _ messages: [SessionMessage]) async throws -> JSONValue {
-    try await gateway.send("session.mutate", .object([
-      "session_id": .string(sessionID),
-      "request_id": .string(uuid().uuidString.lowercased()),
-      "expected_revision": .number(Double(fences.revision)),
-      "expected_generation": .number(Double(fences.generation)),
-      "operation": .string(operation),
-      "payload": .object(try payload(messages)),
-    ]))
+    // `session.mutate` doesn't declare `profile`; the helper leaves it off (#212).
+    try await gateway.send("session.mutate", GatewayParams.session(
+      "session.mutate", sessionID: sessionID, profile: profile, [
+        "request_id": .string(uuid().uuidString.lowercased()),
+        "expected_revision": .number(Double(fences.revision)),
+        "expected_generation": .number(Double(fences.generation)),
+        "operation": .string(operation),
+        "payload": .object(try payload(messages)),
+      ]
+    ))
   }
   var fences: SessionFences
   var messages: [SessionMessage] = []
@@ -6716,6 +6739,14 @@ private func withSessionHeal<T>(
 private struct HealCursor {
   var sessionID: String
   var heal: ChatFeature.State.HealTarget?
+  /// The slot's profile (#212), kept apart from `heal` so it outlives the spent heal.
+  let profile: String?
+
+  init(sessionID: String, heal: ChatFeature.State.HealTarget) {
+    self.sessionID = sessionID
+    self.heal = heal
+    self.profile = heal.profile
+  }
 }
 
 /// `withSessionHeal` over a shared `HealCursor`: a not-found with the heal already spent
@@ -6878,13 +6909,15 @@ private func runDispatchDirective(
     // streams via events, so `isSending` (already true) follows the standard turn
     // lifecycle and `message.start` writes the turn anchor. `.slashCommandHandedOff`
     // releases the mid-exec hydrate guard without touching the lock.
+    let profile = cursor.profile
     do {
       try await withSessionHeal(
         { targetID in
           _ = try await gateway.send(
             "prompt.submit",
             ChatFeature.promptSubmitParams(
-              sessionID: targetID, text: message, interrupted: false, submissionID: submissionID
+              sessionID: targetID, profile: profile, text: message, interrupted: false,
+              submissionID: submissionID
             )
           )
         },
@@ -6953,15 +6986,16 @@ private func executeSlashCommand(
   // The genuine `slash.exec` rejection, kept so the `command.dispatch` fallback can prefer
   // it over the fallback's own routing-noise error (see below).
   var slashExecError: GatewayError?
+  let profile = cursor.profile
 
   // 1. Primary dispatcher: slash.exec.
   do {
     let result = try await withSessionHeal(
       { targetID in
-        try await gateway.send("slash.exec", .object([
-          "command": .string(String(command.drop(while: { $0 == "/" }))),
-          "session_id": .string(targetID),
-        ]))
+        try await gateway.send("slash.exec", GatewayParams.session(
+          "slash.exec", sessionID: targetID, profile: profile,
+          ["command": .string(String(command.drop(while: { $0 == "/" })))]
+        ))
       },
       cursor: &cursor, gateway: gateway, send: send
     )
@@ -7014,11 +7048,10 @@ private func executeSlashCommand(
   do {
     let directive = try await withSessionHeal(
       { targetID in
-        try await gateway.send("command.dispatch", .object([
-          "name": .string(name),
-          "arg": .string(arg),
-          "session_id": .string(targetID),
-        ]))
+        try await gateway.send("command.dispatch", GatewayParams.session(
+          "command.dispatch", sessionID: targetID, profile: profile,
+          ["name": .string(name), "arg": .string(arg)]
+        ))
       },
       cursor: &cursor, gateway: gateway, send: send
     )
@@ -7067,10 +7100,12 @@ private func executeCompress(
   do {
     let result = try await withSessionHeal(
       { targetID in
-        var fields: [String: JSONValue] = ["session_id": .string(targetID)]
+        var fields: [String: JSONValue] = [:]
         let topic = focusTopic.trimmingCharacters(in: .whitespacesAndNewlines)
         if !topic.isEmpty { fields["focus_topic"] = .string(topic) }
-        return try await gateway.send("session.compress", .object(fields))
+        return try await gateway.send("session.compress", GatewayParams.session(
+          "session.compress", sessionID: targetID, profile: heal.profile, fields
+        ))
       },
       sessionID: sessionID, heal: heal, gateway: gateway, send: send
     )
@@ -7149,26 +7184,26 @@ private func stagePicked(
 /// up from `attached_images` on the next `prompt.submit`). Mirrors the desktop's remote
 /// branch (`image.attach_bytes` / `pdf.attach` / `file.attach`).
 private func uploadAttachment(
-  _ attachment: ComposerAttachment, sessionID: String, gateway: HermesGatewayClient
+  _ attachment: ComposerAttachment, sessionID: String, profile: String?, gateway: HermesGatewayClient
 ) async throws -> String? {
+  func params(_ method: String, _ fields: [String: JSONValue]) -> JSONValue {
+    GatewayParams.session(method, sessionID: sessionID, profile: profile, fields)
+  }
   switch attachment.kind {
   case .image:
-    _ = try await gateway.send("image.attach_bytes", .object([
-      "session_id": .string(sessionID),
+    _ = try await gateway.send("image.attach_bytes", params("image.attach_bytes", [
       "content_base64": .string(attachment.base64),
       "filename": .string(attachment.filename),
     ]))
     return nil
   case .pdf:
-    _ = try await gateway.send("pdf.attach", .object([
-      "session_id": .string(sessionID),
+    _ = try await gateway.send("pdf.attach", params("pdf.attach", [
       "content_base64": .string(attachment.base64),
       "name": .string(attachment.filename),
     ]))
     return nil
   case .file:
-    let result = try await gateway.send("file.attach", .object([
-      "session_id": .string(sessionID),
+    let result = try await gateway.send("file.attach", params("file.attach", [
       "data_url": .string(attachment.dataURL),
       "name": .string(attachment.filename),
     ]))

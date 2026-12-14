@@ -202,17 +202,38 @@ struct ReplayTests {
     await store.receive(\.eventReplayResult.success)
     await store.receive(\.activateResult.success)
 
-    // `events.since` carries the cursor and nothing else (no profile, no replay_epoch); the
-    // resume that follows is the ordinary profile-scoped hydrate.
+    // `events.since` carries the cursor and the slot's profile (#212: its contract declares
+    // it; never `replay_epoch`); the resume that follows is the ordinary profile-scoped hydrate.
     #expect(gateway.rpcs == [
       RPC(method: "session.events.since", params: .object([
-        "session_id": .string("live1"), "last_seen": .number(41),
+        "session_id": .string("live1"), "last_seen": .number(41), "profile": .string("work"),
       ])),
       RPC(method: "session.resume", params: .object([
         "session_id": .string("stored1"), "profile": .string("work"),
       ])),
     ])
     #expect(gateway.notes.value.isEmpty)
+    await store.send(.teardown)
+  }
+
+  @Test func replayReadWithoutAProfileIsExactlyTheCursor() async {
+    let gateway = ReplayHarness()
+    let store = gateway.makeStore(droppedState())
+
+    await store.send(.gatewayFrame(ready)) {
+      $0.status = .ready
+      $0.hasRequestedSession = true
+    }
+    await store.receive(\.eventReplayResult.success)
+    await store.receive(\.activateResult.success)
+
+    // No profiles API: the pre-#212 frames, byte for byte.
+    #expect(gateway.rpcs == [
+      RPC(method: "session.events.since", params: .object([
+        "session_id": .string("live1"), "last_seen": .number(41),
+      ])),
+      RPC(method: "session.resume", params: .object(["session_id": .string("stored1")])),
+    ])
     await store.send(.teardown)
   }
 
