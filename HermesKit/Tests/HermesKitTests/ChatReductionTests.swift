@@ -2971,7 +2971,8 @@ struct ChatReductionTests {
     methods: LockIsolated<[String]>,
     promptText: LockIsolated<String> = .init(""),
     fileRef: String = "@file:uploads/doc.txt",
-    fail: GatewayError? = nil
+    fail: GatewayError? = nil,
+    sentParams: LockIsolated<[String: JSONValue]> = .init([:])
   ) -> TestStore<ChatFeature.State, ChatFeature.Action> {
     var initial = ChatFeature.State(connection: conn, status: .ready)
     initial.liveSessionID = "live"
@@ -2982,6 +2983,7 @@ struct ChatReductionTests {
       $0.date = .constant(.init(timeIntervalSince1970: 0))
       $0.hermesGateway.send = { @Sendable method, params in
         methods.withValue { $0.append(method) }
+        sentParams.withValue { $0[method] = params }
         if method == "prompt.submit" { promptText.setValue(params["text"]?.stringValue ?? "") }
         if let fail { throw fail }
         if method == "file.attach" { return .object(["attached": .bool(true), "ref_text": .string(fileRef)]) }
@@ -3013,7 +3015,10 @@ struct ChatReductionTests {
 
   @Test func pdfAttachmentUploadsThenSubmits() async {
     let methods = LockIsolated<[String]>([])
-    let store = submitStore(text: "read", attachments: [pdfAttachment(6)], methods: methods)
+    let sentParams = LockIsolated<[String: JSONValue]>([:])
+    let store = submitStore(
+      text: "read", attachments: [pdfAttachment(6)], methods: methods, sentParams: sentParams
+    )
 
     await store.send(.composerSubmitted) {
       $0.isSending = true
@@ -3025,6 +3030,14 @@ struct ChatReductionTests {
       $0.attachments = []
     }
     #expect(methods.value == ["pdf.attach", "prompt.submit"])
+    // Hermes `PdfAttachParams` declares `filename`, not `name` (unknown keys are a 4000).
+    let pdf = sentParams.value["pdf.attach"]
+    #expect(pdf?["filename"]?.stringValue == "doc6.pdf")
+    #expect(pdf?["name"] == nil)
+    #expect(pdf?["session_id"]?.stringValue == "live")
+    #expect(pdf?["content_base64"]?.stringValue == Data([0x25, 0x50, 6]).base64EncodedString())
+    guard case .object(let fields)? = pdf else { Issue.record("pdf.attach params not an object"); return }
+    #expect(Set(fields.keys) == ["session_id", "content_base64", "filename"])
   }
 
   @Test func fileAttachmentWeavesRefIntoPromptText() async {

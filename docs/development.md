@@ -189,7 +189,9 @@ NO_UPLOAD=1 make testflight   # the same, stopping before the upload
 ```
 
 First-time setup: copy `scripts/testflight.env.example` to `scripts/testflight.local.env`
-(gitignored) and fill in the ids, key path and profile names. The script takes the next
+(gitignored) and fill in the ids, key path and profile names. Without that file the script
+reads `~/.config/hermes-mobile/testflight.env` (`$XDG_CONFIG_HOME` honoured), so a fresh clone
+or worktree (the CM deploy) finds the config too; `TESTFLIGHT_ENV` overrides both. The script takes the next
 build number from App Store Connect, writes it to `Project.swift` (commit that yourself),
 uses the blue TestFlight icon, and keeps each build's archive, IPA and logs in
 `build/testflight/<build>/`. It refuses uncommitted changes unless `ALLOW_DIRTY=1`, and
