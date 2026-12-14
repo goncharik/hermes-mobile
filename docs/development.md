@@ -64,9 +64,8 @@ make snapshot-record  # re-record SwiftUI snapshot baselines
   calendar via `SessionListFeature.State(calendar:)` (UTC, `en_US`, Monday-first), or the
   date-section headers would follow the simulator's time zone and week start;
   `deviceImage(height:)` renders a list taller than one screen. On iPhone 18 Pro / iOS 27.2
-  every snapshot image matches and 416 of 428 tests pass; the 12 failures are known
-  measured layout/accessibility tests (11 fail the same way on iOS 26.2 with Xcode 27.2),
-  so any other failure is a real signal; a PR that
+  the suite passes 416 of 428 (every image matches; 12 measured layout tests fail and are
+  unfixed), and any failure is a real signal; a PR that
   changes a view re-records that view's baselines itself. If a future runtime drifts
   again, judge by render size first (a size mismatch is a real regression; equal size with
   a small pixel residual is drift), and land the re-record as its own commit.
