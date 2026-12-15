@@ -196,8 +196,8 @@ struct MarkdownTableView: View {
   /// already at `contentOffset.x == 126.7` — parked against the right, with every hidden column
   /// to the **left**. A "trailing means larger x" rule therefore answers backwards there: no
   /// fade while the whole rest of the table is waiting off-screen, then a fade once the user has
-  /// panned to the end. The `.mask` mirrors only halfway by itself and needs the direction too
-  /// — see ``trailingFadeMask(isFaded:layoutDirection:)``.
+  /// panned to the end. The `.mask` needs the direction too: it is pinned to `.leftToRight` and
+  /// placed from the caller's direction — see ``trailingFadeMask(isFaded:layoutDirection:)``.
   ///
   /// Takes the whole `visibleRect` — the framework's own answer to "which part of the content is
   /// on screen" — rather than `contentOffset.x + containerSize.width`, so the rule keeps asking
