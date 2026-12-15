@@ -33,9 +33,11 @@ panned table would otherwise look exactly like the clipped one the issue reporte
 fits renders inline, neither pans nor bounces nor fades.
 
 **The fade is layout-direction-aware on BOTH halves**: SwiftUI mirrors the scroll view under
-`.rightToLeft` (the table opens parked at the right, hidden columns to the left) and mirrors the
-mask's `HStack`, but **not** the `LinearGradient`'s `.leading`/`.trailing` stops — so the direction
+`.rightToLeft` (the table opens parked at the right, hidden columns to the left), so the direction
 is passed explicitly to `hasTrailingOverflow` *and* `trailingFadeMask`, where the measurements live.
+The mask itself is pinned to `.leftToRight` and placed physically from that direction: how much
+of it SwiftUI mirrors differs by OS (iOS 26 mirrors the `HStack` but not the `LinearGradient`;
+iOS 27.2 mirrors both), so relying on either behaviour breaks the other.
 
 The horizontal pan offset needs **no** row-scoped `.id()`: a recycled `UIHostingConfiguration` cell
 re-opens its table at the leading edge (measured; an in-place `reconfigureItems` on the *same* row

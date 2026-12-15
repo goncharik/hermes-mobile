@@ -147,19 +147,9 @@ final class ConnectionFailedControlsTests: XCTestCase {
     host.view.setNeedsLayout()
     host.view.layoutIfNeeded()
     var found: [String: UIAccessibilityTraits] = [:]
-    collect(host.view, into: &found)
+    for node in AccessibilityTree.objects(in: host.view) {
+      found[node.accessibilityLabel ?? ""] = node.accessibilityTraits
+    }
     return found
-  }
-
-  private func collect(_ node: NSObject, into found: inout [String: UIAccessibilityTraits]) {
-    if let label = node.accessibilityLabel, !label.isEmpty {
-      found[label] = node.accessibilityTraits
-    }
-    for child in (node.accessibilityElements as? [NSObject]) ?? [] {
-      collect(child, into: &found)
-    }
-    if let view = node as? UIView {
-      for subview in view.subviews { collect(subview, into: &found) }
-    }
   }
 }

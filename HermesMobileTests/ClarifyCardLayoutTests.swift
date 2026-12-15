@@ -204,21 +204,11 @@ final class ClarifyCardLayoutTests: XCTestCase {
     return controller
   }
 
-  /// Every labelled accessibility element, flattened, with where it actually ended up (screen
-  /// coordinates — every window here is at the origin, so window coordinates too).
+  /// Every labelled accessibility element, flattened (`AccessibilityTree`), with where it
+  /// actually ended up (screen coordinates — every window here is at the origin, so window
+  /// coordinates too).
   private static func accessibilityElements(in object: NSObject) -> [(label: String, frame: CGRect)] {
-    var found: [(String, CGRect)] = []
-    let count = object.accessibilityElementCount()
-    if count != NSNotFound, count > 0 {
-      for index in 0..<count {
-        guard let child = object.accessibilityElement(at: index) as? NSObject else { continue }
-        if let label = child.accessibilityLabel { found.append((label, child.accessibilityFrame)) }
-        found += accessibilityElements(in: child)
-      }
-    } else if let view = object as? UIView {
-      for sub in view.subviews { found += accessibilityElements(in: sub) }
-    }
-    return found
+    AccessibilityTree.objects(in: object).map { ($0.accessibilityLabel ?? "", $0.accessibilityFrame) }
   }
 
   /// The scroll views `ChatView` renders itself: the transcript is a `UICollectionView`, and

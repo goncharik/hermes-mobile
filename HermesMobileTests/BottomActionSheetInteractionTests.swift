@@ -64,16 +64,9 @@ final class BottomActionSheetInteractionTests: XCTestCase {
   }
 
   /// Depth-first search across the UIKit view tree AND each node's accessibility
-  /// elements — SwiftUI vends its controls as `UIAccessibilityElement`s, not subviews.
+  /// elements (`AccessibilityTree`) — SwiftUI vends its controls as `UIAccessibilityElement`s,
+  /// not subviews.
   private func accessibilityElement(labeled label: String, under root: NSObject) -> NSObject? {
-    if root.accessibilityLabel == label { return root }
-    var children: [NSObject] = (root.accessibilityElements as? [NSObject]) ?? []
-    if let view = root as? UIView {
-      children.append(contentsOf: view.subviews)
-    }
-    for child in children {
-      if let match = accessibilityElement(labeled: label, under: child) { return match }
-    }
-    return nil
+    AccessibilityTree.element(labeled: label, in: root)
   }
 }
