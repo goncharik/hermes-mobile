@@ -868,19 +868,38 @@ public struct ChatFeature {
     /// `composerFocusRequestHandled(token:)` report for the matching value. Values come from
     /// ``composerFocusRequestSerial`` so a repeat request never reuses one the view has
     /// already acted on. Per-slot, unpersisted. The view reads ``composerFocusToken`` only.
+    ///
+    /// Quoting an agent reply into the composer (`.quoteText` / `.quoteRow`) raises the same
+    /// request with ``ComposerFocusReason/quote`` — see ``composerFocusReason``.
     public internal(set) var composerFocusRequest: Int?
     /// The counter behind ``composerFocusRequest``: bumped by every request, never reset.
     var composerFocusRequestSerial: Int
+    /// Where the pending ``composerFocusRequest`` came from; decides which check
+    /// ``composerFocusToken`` applies. Meaningless while the request is `nil`.
+    var composerFocusReason: ComposerFocusReason
+    /// Why the composer was asked to take focus.
+    enum ComposerFocusReason: Equatable, Sendable {
+      /// A deliberate new, empty chat (#187) — focuses only while still pristine.
+      case newChat
+      /// A quote just landed in the draft — focuses whatever the draft holds.
+      case quote
+    }
     /// Ask the composer to take focus once, with a value it has not seen before.
-    mutating func requestComposerFocus() {
+    mutating func requestComposerFocus(for reason: ComposerFocusReason = .newChat) {
       composerFocusRequestSerial &+= 1
       composerFocusRequest = composerFocusRequestSerial
+      composerFocusReason = reason
     }
-    /// What the composer acts on (#187): the pending request while the chat is still a
-    /// pristine new chat with no blocking card standing, else `nil`. A prefilled chat (push
-    /// "Ask agent") is not pristine, so it never focuses.
+    /// What the composer acts on, else `nil`. Never while a blocking card stands. A new-chat
+    /// request (#187) counts only while the chat is still a pristine new chat — a prefilled
+    /// chat (push "Ask agent") is not pristine, so it never focuses. A quote request counts
+    /// on any chat: the draft it just filled is the reason to focus.
     public var composerFocusToken: Int? {
-      guard isPristineNewChat, pendingInteraction == nil else { return nil }
+      guard pendingInteraction == nil else { return nil }
+      switch composerFocusReason {
+      case .newChat: guard isPristineNewChat else { return nil }
+      case .quote: break
+      }
       return composerFocusRequest
     }
     /// Set when the gated session died (`.authExpired`): reconnect backoff is paused and the
@@ -997,6 +1016,7 @@ public struct ChatFeature {
       self.pendingLaunchAction = nil
       self.composerFocusRequest = nil
       self.composerFocusRequestSerial = 0
+      self.composerFocusReason = .newChat
       self.awaitingReauth = false
       self.hydrateRetriedAfterTimeout = false
       self.hasHydrated = false
@@ -1381,6 +1401,12 @@ public struct ChatFeature {
     /// an empty value.
     case skipSecret(token: Int)
     case copyRow(id: ChatRow.ID)
+    /// Quote a passage the user selected in agent prose into the composer as a Markdown
+    /// blockquote (`QuoteComposer`), then ask the composer to take focus. Blank text is a no-op.
+    case quoteText(String)
+    /// Quote a whole reply (the row's `copyText`, the same guard as `.copyRow`) into the
+    /// composer, then ask the composer to take focus.
+    case quoteRow(id: ChatRow.ID)
     case copyCode(text: String, token: String)
     case copyFeedbackExpired(token: String)
     /// Branch this assistant message into a new chat (#34): a one-shot `session.create`
@@ -2424,6 +2450,13 @@ public struct ChatFeature {
       case let .copyRow(id):
         guard let text = state.transcript[id: id]?.copyText, !text.isEmpty else { return .none }
         return copyWithFeedback(text, token: Self.rowCopyToken(id), state: &state)
+
+      case let .quoteText(text):
+        return quote(text, into: &state)
+
+      case let .quoteRow(id):
+        guard let text = state.transcript[id: id]?.copyText, !text.isEmpty else { return .none }
+        return quote(text, into: &state)
 
       case let .copyCode(text, token):
         guard !text.isEmpty else { return .none }
@@ -3702,6 +3735,17 @@ public struct ChatFeature {
   /// The feedback token for a whole-row copy (#34). Public so the view's action bar can
   /// derive the same token to drive its checkmark-swap without duplicating the format.
   public static func rowCopyToken(_ id: ChatRow.ID) -> String { "row:\(id.uuidString)" }
+
+  /// Shared quote path (`.quoteText` / `.quoteRow`): append `text` to the draft as a
+  /// blockquote and raise a quote focus request. Composer-only — never touches `canSend`,
+  /// attachments, the prompt queue, the slash pipeline or the wire, so it is safe mid-turn,
+  /// mid-recording and under a card (the text lands; the card suppresses the focus).
+  private func quote(_ text: String, into state: inout State) -> Effect<Action> {
+    guard let block = QuoteComposer.blockquote(text) else { return .none }
+    state.composerText = QuoteComposer.inserting(block, into: state.composerText)
+    state.requestComposerFocus(for: .quote)
+    return .none
+  }
 
   /// Shared copy-with-checkmark path for code blocks (#9) and whole rows (#34): put the
   /// text on the pasteboard, mark `token` as recently copied, and clear it after a beat.

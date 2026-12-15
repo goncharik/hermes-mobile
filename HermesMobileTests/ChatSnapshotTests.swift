@@ -471,6 +471,7 @@ final class ChatSnapshotTests: SnapshotTestCase {
       isCopied: true,
       isBranchDisabled: false,
       onCopy: {},
+      onQuote: {},
       onBranch: {}
     )
     .padding()
@@ -485,6 +486,7 @@ final class ChatSnapshotTests: SnapshotTestCase {
       isCopied: false,
       isBranchDisabled: true,
       onCopy: {},
+      onQuote: {},
       onBranch: {}
     )
     .padding()
