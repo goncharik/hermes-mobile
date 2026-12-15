@@ -47,7 +47,10 @@ edits are held aside (`firstSendLateEdits`) and come back once the submit is don
 composer (at once for text/slash, after the upload for attachments): minus the sent text when they
 start with it, or merged with the kept draft when an attachment submit fails — never lost. A stop
 before the submit refills an emptied composer from the saved draft.
-Any stop of the first send (a failed create too) emits the id-less `Delegate.firstSendStopped`:
+The final step also stops (draft and session kept) when the socket left `.ready` while a pick
+was in flight (banner as for a dropped create; `canSend` itself ignores `status`) or `canSend`
+is false (a paste still loading).
+Any stop of the first send (a failed create, a lost live id, either final-step stop too) emits the id-less `Delegate.firstSendStopped`:
 a compact chat popped while the send was in flight was kept alive by `isSending`, so `AppFeature`
 then tears the detached slot down (`teardownSlot`, same `hasQueuedWork` guard as
 `runningChanged(false)`); a chat still on screen is untouched.
