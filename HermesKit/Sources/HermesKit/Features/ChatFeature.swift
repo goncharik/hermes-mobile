@@ -1665,6 +1665,11 @@ public struct ChatFeature {
       /// rather than waiting for the next poll. Always server-confirmed — never a cached
       /// guess (the SQLite `running-guess` must never start a glow on its own).
       case runningChanged(sessionID: String, running: Bool)
+      /// A new chat's first send (r11) stopped before any turn started — its `session.create`
+      /// failed, or a pending model/effort write failed or needs confirmation. `isSending`
+      /// just cleared, but there may be no session id for `runningChanged`, so the parent gets
+      /// this id-less signal instead and applies the same detached-slot teardown policy.
+      case firstSendStopped
       /// A branch `session.create` resolved (#34) — the parent replaces the slot with a
       /// chat PRIMED from the create response (the full `SessionHandle`: stored id for
       /// list/marker identity + live id for `session.activate` attach). The new session
@@ -1991,7 +1996,7 @@ public struct ChatFeature {
         state.errorBanner = error.isDisconnected || error == .notConnected || error.isTimedOut
           ? "Couldn’t start the chat — the connection dropped. Try again."
           : error.message
-        return .none
+        return .send(.delegate(.firstSendStopped))
 
       case .firstSendAdvance:
         guard state.firstSendPhase != nil else { return .none }
@@ -3298,8 +3303,7 @@ public struct ChatFeature {
         // sheet stays open, the row deselects under the inline error (desktop parity).
         // EXCEPT a first send's pending-pick write (r11): the send stops here — composer and
         // the created session kept for the retry, nothing submitted.
-        stopFirstSendAfterPickFailure(&state)
-        return .none
+        return stopFirstSendAfterPickFailure(&state)
 
       case let .sessionFencesLearned(fences):
         adoptFences(fences, into: &state)
@@ -3314,8 +3318,7 @@ public struct ChatFeature {
         state.errorBanner = text
         state.modelPicker?.applyError = text
         // A first send's pending model needs the explicit re-pick too (r11): stop, keep the draft.
-        stopFirstSendAfterPickFailure(&state)
-        return .none
+        return stopFirstSendAfterPickFailure(&state)
 
       case let .fileReferenceTapped(path):
         // One sheet at a time: a second tap (a double-tap, or a tap landing while the sheet
@@ -6721,9 +6724,9 @@ public struct ChatFeature {
   /// A first send's model or effort write failed, or the model needs confirmation (r11): the
   /// send stops. Composer, attachments and the created session stay for the retry; an effort
   /// pick that never went out rolls back with the model. No-op outside a pick step.
-  private func stopFirstSendAfterPickFailure(_ state: inout State) {
+  private func stopFirstSendAfterPickFailure(_ state: inout State) -> Effect<Action> {
     guard state.firstSendPhase == .applyingModel || state.firstSendPhase == .applyingReasoning
-    else { return }
+    else { return .none }
     state.firstSendPhase = nil
     state.isSending = false
     if state.pendingReasoningPick != nil {
@@ -6732,6 +6735,7 @@ public struct ChatFeature {
         state.reasoningEffort = previous
       }
     }
+    return .send(.delegate(.firstSendStopped))
   }
 
   private func resetPendingApprovalMode(_ state: inout State) {
