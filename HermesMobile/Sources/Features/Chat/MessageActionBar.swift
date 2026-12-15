@@ -3,7 +3,8 @@ import SwiftUI
 
 /// The visible per-message action row under a completed assistant message (#34):
 /// **Copy** (raw Markdown, with the same transient green-checkmark feedback as the
-/// code-block copy button), **Branch in new chat** (desktop-parity seed of the message
+/// code-block copy button), **Quote** (the whole reply into the composer as a Markdown
+/// blockquote), **Branch in new chat** (desktop-parity seed of the message
 /// into a fresh session), and **Read aloud** (#74, hidden when the agent has no TTS
 /// route). Small secondary-tinted icons, leading-aligned to the bubble-less assistant
 /// layout — always visible, since iOS has no hover.
@@ -15,6 +16,7 @@ struct MessageActionBar: View {
   /// gives instant feedback (the reducer stays the authority).
   let isBranchDisabled: Bool
   let onCopy: () -> Void
+  let onQuote: () -> Void
   let onBranch: () -> Void
   /// The per-reply Read aloud button (#74), from `ChatFeature.State.readAloudState(for:)`.
   /// Defaulted to `.hidden` so a bar built without it renders exactly as before.
@@ -40,6 +42,14 @@ struct MessageActionBar: View {
       }
       .accessibilityLabel(isCopied ? "Copied" : "Copy message")
       .animation(reduceMotion ? nil : .easeInOut(duration: 0.15), value: isCopied)
+
+      Button(action: onQuote) {
+        Image(systemName: "text.quote")
+          .foregroundStyle(.secondary)
+          .padding(8)
+          .contentShape(Rectangle())
+      }
+      .accessibilityLabel("Quote message")
 
       Button(action: onBranch) {
         Image(systemName: "arrow.triangle.branch")

@@ -13,6 +13,9 @@ import UIKit
 /// lays out correctly inside a self-sizing `UIHostingConfiguration` cell.
 struct SelectableText: UIViewRepresentable {
   let attributed: NSAttributedString
+  /// Quote the selected passage into the composer (→ `ChatFeature.quoteText`). When set, the
+  /// selection's edit menu gains a "Quote" item; `nil` (every non-agent-prose use) adds none.
+  var onQuote: ((String) -> Void)?
 
   func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -28,6 +31,7 @@ struct SelectableText: UIViewRepresentable {
     view.dataDetectorTypes = []
     view.delegate = context.coordinator
     context.coordinator.openURL = context.environment.openURL
+    context.coordinator.onQuote = onQuote
     // Hug content tightly so the cell measures the text's natural height.
     view.setContentCompressionResistancePriority(.required, for: .vertical)
     view.setContentHuggingPriority(.required, for: .vertical)
@@ -39,6 +43,7 @@ struct SelectableText: UIViewRepresentable {
     // Re-captured on every update: the `openURL` handler installed by the transcript cell
     // builder is part of the environment and may change between renders.
     context.coordinator.openURL = context.environment.openURL
+    context.coordinator.onQuote = onQuote
     view.attributedText = attributed
   }
 
@@ -48,8 +53,26 @@ struct SelectableText: UIViewRepresentable {
   /// link keeps the system default (an `https:` link still opens Safari and still gets its
   /// long-press preview menu); our private scheme gets no menu — there is nothing the
   /// system could preview or share for it.
+  ///
+  /// The selection's edit menu also gets a "Quote" item when ``onQuote`` is set and the
+  /// selection is not empty; it hands over exactly the selected substring.
   final class Coordinator: NSObject, UITextViewDelegate {
     var openURL: OpenURLAction?
+    var onQuote: ((String) -> Void)?
+
+    func textView(
+      _ textView: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]
+    ) -> UIMenu? {
+      guard range.length > 0, let onQuote,
+            let swiftRange = Range(range, in: textView.text) else {
+        return UIMenu(children: suggestedActions)
+      }
+      let selected = String(textView.text[swiftRange])
+      let quote = UIAction(title: "Quote", image: UIImage(systemName: "text.quote")) { _ in
+        onQuote(selected)
+      }
+      return UIMenu(children: suggestedActions + [quote])
+    }
 
     func textView(
       _ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction

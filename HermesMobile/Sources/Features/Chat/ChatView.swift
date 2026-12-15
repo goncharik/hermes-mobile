@@ -311,6 +311,10 @@ struct ChatView: View {
           copiedToken: store.recentlyCopiedToken,
           tokenPrefix: "\(row.id)",
           onCopyCode: { text, token in store.send(.copyCode(text: text, token: token)) },
+          // Selection Quote: agent prose of a turn's final reply only — never a user
+          // bubble or interim commentary.
+          onQuote: role == .assistant && isFinalReply
+            ? { text in store.send(.quoteText(text)) } : nil,
           attachmentImages: row.attachmentImages
         )
         // The visible action row (#34): only under a COMPLETED final reply with real
@@ -322,6 +326,7 @@ struct ChatView: View {
             isCopied: store.recentlyCopiedToken == ChatFeature.rowCopyToken(row.id),
             isBranchDisabled: !store.canBranch,
             onCopy: { store.send(.copyRow(id: row.id)) },
+            onQuote: { store.send(.quoteRow(id: row.id)) },
             onBranch: { store.send(.branchFromMessage(id: row.id)) },
             // A State METHOD: the store's dynamic member lookup reaches properties only.
             readAloud: store.state.readAloudState(for: row.id),

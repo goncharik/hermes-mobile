@@ -11,8 +11,43 @@ Completed FINAL replies get a `MessageActionBar` — a finished turn's last assi
 (`State.finalReplyRowIDs`, from `turnSpans`); interim commentary and every segment of the running
 turn get none, and `.branchFromMessage` re-guards it: **copy** reuses `.copyRow` with checkmark
 feedback via the shared `copyWithFeedback`/`rowCopyToken` mechanism (row-scoped token, 1.5s clock
-expiry, `cancelInFlight`). The third **Read aloud** button (#74) is specified in
-`docs/features/read-aloud.md` → "UI".
+expiry, `cancelInFlight`). **Quote** sits right after Copy (see "Quote" below). The **Read
+aloud** button (#74) is specified in `docs/features/read-aloud.md` → "UI".
+
+## Quote
+
+Client-only: no server field, no protocol change. An agent reply can be quoted into the composer
+as a Markdown `> ` blockquote two ways:
+
+1. **Selection menu** — agent prose (`SelectableText`) adds a "Quote" item (`text.quote`) to its
+   edit menu (`textView(_:editMenuForTextIn:suggestedActions:)`) when the selection is non-empty:
+   the suggested actions plus Quote, which sends `.quoteText` with exactly the selected substring.
+   An empty range gets the suggested actions only. The file-link rules (`primaryActionFor`,
+   `menuConfigurationFor`) are unchanged. `onQuote` is threaded ChatView → MessageBubbleView →
+   MarkdownText → SelectableText like `onCopyCode`, and only for a final reply's agent prose —
+   user bubbles, reasoning, interim commentary, tool, status and notice rows get no Quote.
+   Headings, blockquotes and table cells (SwiftUI `.textSelection`) and code blocks
+   (`CodeBlockView`) get no menu item either; the whole-reply button covers them.
+2. **Action bar** — the Quote button (accessibility label "Quote message") after Copy, shown
+   only where the bar is, sends `.quoteRow(id:)`: the row's `copyText` under the same guard as
+   `.copyRow` (a missing row or empty text is a no-op).
+
+**Insert rules** (pure `QuoteComposer`): `blockquote` trims surrounding whitespace/newlines and
+prefixes every line with `> `; an empty line inside becomes `>`; blank input → `nil` (no-op).
+`inserting` turns an empty or whitespace-only draft into `quote + "\n\n"`; otherwise it appends
+after exactly one blank line (the draft's trailing newlines are collapsed, never repeated),
+followed by `"\n\n"` so the caret lands below the quote. Existing text is never replaced or
+reordered.
+
+**Focus** reuses the #187 request — `state.requestComposerFocus(for: .quote)`, no second token.
+`composerFocusReason` records where the request came from: a `.newChat` request yields a
+`composerFocusToken` only while the chat `isPristineNewChat` (unchanged #187 behaviour); a
+`.quote` request skips that check, since the draft it just filled makes the chat non-pristine.
+Both require `pendingInteraction == nil`, and `present(_:)`, `.teardown` and
+`composerFocusRequestHandled(token:)` clear either. Quoting works while a turn runs, while
+recording and under a prompt card (the text lands; no focus while the card stands — the request
+then waits, and the composer takes focus once the card is gone, as a #187 request does); it never
+touches `canSend`, attachments, the prompt queue (#66), the slash pipeline or `prompt.submit`.
 
 ## Branch creation
 
