@@ -62,4 +62,24 @@ struct GatewayParamsTests {
     )
     #expect(params == .object(["session_id": .string("real"), "title": .string("t")]))
   }
+
+  // MARK: Session-less reads (r11)
+
+  /// The pre-send `commands.catalog` / `model.options` carry the profile but never a
+  /// `session_id` — not even one smuggled in through `fields`.
+  @Test func sessionlessCarriesTheProfileAndNoSessionID() {
+    #expect(GatewayParams.sessionless("commands.catalog", profile: "work")
+      == .object(["profile": .string("work")]))
+    #expect(GatewayParams.sessionless("model.options", profile: "default", ["explicit_only": .bool(true)])
+      == .object(["explicit_only": .bool(true), "profile": .string("default")]))
+    #expect(GatewayParams.sessionless(
+      "model.options", profile: nil, ["explicit_only": .bool(true), "session_id": .string("x")]
+    ) == .object(["explicit_only": .bool(true)]))
+  }
+
+  @Test(arguments: unscoped)
+  func sessionlessKeepsTheProfileRule(method: String) {
+    #expect(GatewayParams.sessionless(method, profile: "work", ["k": .string("v")])
+      == .object(["k": .string("v")]))
+  }
 }

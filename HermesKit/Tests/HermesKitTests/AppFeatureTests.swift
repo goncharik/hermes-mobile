@@ -363,8 +363,9 @@ struct AppFeatureTests {
   }
 
   /// #213: backing out of a never-prompted new chat adds no row and no glow — the app never
-  /// inserts the row itself (the server list hides it via `min_messages=1`). After the
-  /// `session.create` handshake the pop only tears the idle slot down; exhaustive, so any
+  /// inserts the row itself (the server list hides it via `min_messages=1`). Even after an
+  /// early `session.create` handshake (a chip-tap create, r11 — a plain open creates none) the
+  /// pop only tears the idle slot down; exhaustive, so any
   /// `setSessionRunning` or list mutation would fail the test.
   @Test func backingOutOfPristineNewChatAddsNoRowOrGlow() async {
     let store = TestStore(
@@ -404,6 +405,46 @@ struct AppFeatureTests {
     #expect(store.state.liveChat == nil)
     #expect(store.state.home == homeBefore)
     #expect(store.state.home?.sessions.isEmpty == true)
+  }
+
+  /// r11: opening a new chat and leaving it untouched never creates a server session — the
+  /// socket connects and reaches `.ready`, the only RPC is the session-less `commands.catalog`,
+  /// and the pop tears the slot down without a `session.create`.
+  @Test func untouchedNewChatOpenedThenLeftSendsNoSessionCreate() async {
+    let calls = LockIsolated<[(method: String, params: JSONValue)]>([])
+    let store = TestStore(
+      initialState: AppFeature.State(home: SessionListFeature.State(connection: connection))
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.chatSnapshot = .inMemory()
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.uuid = .incrementing
+      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { $0.yield(GatewayFrame(.ready)) } }
+      $0.hermesGateway.send = { @Sendable method, params in
+        calls.withValue { $0.append((method, params)) }
+        return .object([
+          "session_id": .string("live-new"),
+          "stored_session_id": .string("20260610_new"),
+        ])
+      }
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    await store.send(.home(.delegate(.createSession(initialComposerText: nil))))
+    await store.send(.liveChat(.task))
+    await store.receive(\.liveChat.gatewayFrame)
+    #expect(store.state.liveChat?.status == .ready)
+    #expect(store.state.liveChat?.liveSessionID == nil)
+
+    await store.send(.path(.popFrom(id: store.state.path.ids.last!)))
+    await store.send(.chatViewDisappeared)
+    await store.receive(\.clearLiveChat)
+    await store.skipInFlightEffects(strict: false)
+    #expect(store.state.liveChat == nil)
+    #expect(!calls.value.map(\.method).contains("session.create"))
+    #expect(calls.value.allSatisfy { $0.method == "commands.catalog" && $0.params["session_id"] == nil })
   }
 
   /// #213 counterpart: once the first prompt starts a turn the list is told it is running, and
@@ -5939,13 +5980,13 @@ struct AppFeatureTests {
     #expect(store.state.liveChat?.isUnpromptedNewChat == true)
   }
 
-  /// ACCEPTED COST of the always-seated detail column (see `docs/features/ipad-layout.md`):
-  /// the reducer-side dial takes the seat's socket to `.ready`, where `ChatFeature`'s
-  /// no-stored-id branch sends a `session.create` — a server-side handle nobody asked for.
-  /// It is deliberate: the created session gets no DB row until its first prompt, so an
-  /// abandoned seat never reaches the session list.
-  @Test func regularSeatRefillCreatesServerSessionWithoutUserAction() async {
+  /// The always-seated detail column (see `docs/features/ipad-layout.md`): the reducer-side
+  /// dial takes the seat's socket to `.ready`, and that is all — the seat's `session.create`
+  /// waits for its first send (r11), so a seat nobody typed into is never a session on the
+  /// agent. The only RPC is the session-less slash catalog.
+  @Test func regularSeatRefillCreatesNoServerSession() async {
     let methods = LockIsolated<[String]>([])
+    let params = LockIsolated<[JSONValue]>([])
     var chat = ChatFeature.State(connection: connection, resumeStoredID: "s1")
     chat.liveSessionID = "live1"
     let store = TestStore(
@@ -5963,8 +6004,9 @@ struct AppFeatureTests {
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { $0.yield(GatewayFrame(.ready)) } }
-      $0.hermesGateway.send = { @Sendable method, _ in
+      $0.hermesGateway.send = { @Sendable method, sent in
         methods.withValue { $0.append(method) }
+        params.withValue { $0.append(sent) }
         return .object([
           "session_id": .string("seat-live"),
           "stored_session_id": .string("seat-stored"),
@@ -5981,10 +6023,12 @@ struct AppFeatureTests {
     // The reducer dials the replacement seat; nothing but the archive was ever tapped.
     await store.receive(\.liveChat.task)
     await store.receive(\.liveChat.gatewayFrame)
-    await store.receive(\.liveChat.sessionResult.success)
-    #expect(methods.value.contains("session.create"))
-    #expect(store.state.liveChat?.liveSessionID == "seat-live")
     await store.send(.liveChat(.teardown))
+    await store.finish()
+    #expect(store.state.liveChat?.status == .ready)
+    #expect(store.state.liveChat?.liveSessionID == nil)
+    #expect(methods.value.allSatisfy { $0 == "commands.catalog" })
+    #expect(params.value.allSatisfy { $0["session_id"] == nil })
   }
 
   /// The same archive in compact leaves the slot nil — the user is on the list, nothing

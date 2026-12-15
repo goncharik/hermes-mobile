@@ -9,8 +9,14 @@ Slash commands go through the gateway's slash pipeline, **never as prompt text**
 ## Discovery & the hide-list
 
 Discovery is a one-shot `commands.catalog` RPC in `ChatFeature` (fired once hydrate or
-`session.create` reaches ready; the `model.options` convention, no new dependency client),
-decoded leniently into `CommandCatalog` with the static `mobileHiddenCommands` hide-list applied
+`session.create` reaches ready; the `model.options` convention, no new dependency client). A new
+chat has no session until its first send (r11), so its fetch goes out on `.ready` WITHOUT
+`session_id` (`GatewayParams.sessionless`, profile only — Hermes declares `session_id` optional
+on `CommandsCatalogParams` and scopes a session-less catalog to `profile`). If the agent refuses
+that (anything but `-32601`), the panel stays empty until the first send; a command-shaped first
+send then runs `session.create` → `commands.catalog` (with the new id) → the normal routing
+below, so the composer text is never lost. The catalog is decoded
+leniently into `CommandCatalog` with the static `mobileHiddenCommands` hide-list applied
 at decode (matched case-insensitively; uncategorized `pairs` are skill routes, listed last;
 `sub`/`canon` keys lowercased and `sub` members deduped once at decode). The hide-list drops
 BOTH terminal-only chrome AND **commands with no live effect on mobile**: the gateway runs
@@ -124,8 +130,10 @@ The `SlashSuggestionPanel` is view-thin between transcript and composer, rendere
 
 1. On a FRESH `session.create` the gateway's live-agent build is deferred, and the
    `model`/`personality`/`fast`/`compress` mirror is gated on `session["agent"]`, so one of
-   those typed BEFORE the first message can report worker success while the not-yet-built live
-   agent keeps the default — re-issue after the first turn.
+   those sent as a chat's FIRST message (its first send creates the session, r11) can report
+   worker success while the not-yet-built live agent keeps the default — re-issue after the
+   first turn. Use the model chip for the model: its pre-send pick goes out as `config.set` /
+   `session.mutate` right after the create.
 2. If another client starts a REAL turn mid-exec, the `isTurnLive` cross-client guard
    suppresses the post-command refresh (no clobbering the live turn), so a `/undo`/`/retry`/
    compression history mutation stays unreconciled until the next real hydrate (foreground/

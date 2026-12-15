@@ -517,6 +517,8 @@ public struct ChatFeature {
       return hasContent
         && (isSending || slashExecInFlight)
         && liveSessionID != nil
+        // The first-send pipeline (r11) is sending THIS draft — never queue it a second time.
+        && firstSendPhase == nil
         && pendingInteraction == nil
         && !isBranching
         && pendingPasteCount == 0
@@ -562,11 +564,13 @@ public struct ChatFeature {
     /// policy reads this: filling a fresh chat over one that has never been prompted would
     /// tear down and redial a socket for an identical result, so it clears the composer
     /// draft instead — the draft and staged attachments are exactly what that no-op clears.
-    /// A connected-but-unprompted chat still qualifies: its `session.create` handshake holds
-    /// nothing worth keeping (the server creates the DB row lazily, on the first prompt).
-    /// That handshake is also why the test is `resumesStoredSession`, not
-    /// `storedSessionID == nil` — the handle carries a `stored_session_id` the moment the
-    /// socket is ready, so the id alone stops telling a fresh seat from a resumed session.
+    /// A connected-but-unprompted chat still qualifies: it has no server session at all — its
+    /// `session.create` handshake runs on the first send (r11) — and even one created early (a
+    /// chip tap the agent couldn't serve session-less, or a first send whose prompt then
+    /// failed) holds nothing worth keeping (the server creates the DB row lazily, on the first
+    /// prompt). That handshake is also why the test is `resumesStoredSession`, not
+    /// `storedSessionID == nil` — the handle carries a `stored_session_id`, so the id alone
+    /// stops telling a fresh seat from a resumed session.
     public var isUnpromptedNewChat: Bool {
       !resumesStoredSession && attachLiveSessionID == nil && branchSeed == nil
         && transcript.isEmpty && !isSending && !hasQueuedWork
@@ -606,7 +610,9 @@ public struct ChatFeature {
     /// cache has an empty transcript for the round-trip before history arrives; without
     /// the `hasHydrated` clause the hero would flash and be replaced by the history. A
     /// resumed session whose server history is genuinely empty shows the hero after the
-    /// hydrate (correct). A brand-new chat (`storedSessionID == nil`) shows it at once.
+    /// hydrate (correct). A brand-new chat (`storedSessionID == nil`) shows it at once, and
+    /// keeps it until the first send: its `session.create` handshake runs on that send (r11),
+    /// and when it lands `hasHydrated` is set so its `stored_session_id` can't hide the hero.
     /// Pure state — `CollectionTranscriptView` stays the only transcript renderer; the
     /// view swaps the region, it never derives this.
     public var showsEmptyHero: Bool {
@@ -731,6 +737,39 @@ public struct ChatFeature {
     /// `.liveSessionIDRefreshed` keeps it — upstream's `_resume_live_unpersisted` answers a
     /// still-live row-less session too.
     var awaitsFirstPersist: Bool
+
+    /// A model pick made before a new chat's first send (r11): there is no session to write it
+    /// to yet, so it is held here (the chip already shows it) and goes out through the normal
+    /// `selectModel` routing right after the first-send `session.create`. Per slot, never
+    /// persisted. Cleared when routed, never by a failed create (the retry still carries it).
+    var pendingModelPick: PendingModelPick?
+    /// The reasoning-effort counterpart of `pendingModelPick`, routed after the model.
+    var pendingReasoningPick: String?
+    /// Where the first-send pipeline (r11) stands, nil when none runs: `session.create` →
+    /// (a command-shaped draft with no catalog yet) `commands.catalog` → the pending model
+    /// write → the pending effort write → `submitDraft`. `isSending` holds the composer for the
+    /// whole run; this says which step's result advances it (`.firstSendAdvance`).
+    var firstSendPhase: FirstSendPhase?
+    /// A chip-tap `session.create` is in flight (r11): the agent refused the session-less
+    /// `model.options`, so the picker needs a session before the first send.
+    var isCreatingPickerSession: Bool
+
+    struct PendingModelPick: Equatable, Sendable {
+      let model: String
+      let providerSlug: String?
+    }
+
+    enum FirstSendPhase: Equatable, Sendable {
+      case creating, loadingCatalog, applyingModel, applyingReasoning
+    }
+
+    /// A new plain chat that is connected but has no server session yet (r11): the
+    /// `session.create` waits for the first send (or a chip tap the agent can't serve
+    /// session-less). `isUnpromptedNewChat` excludes a resumed session, an attached branch and
+    /// a standing branch seed, so each of those still needs a live id to send.
+    public var needsFirstCreate: Bool {
+      status == .ready && liveSessionID == nil && isUnpromptedNewChat
+    }
 
     /// What the #17 heal needs to obtain a fresh live id, captured once per outbound op so
     /// every heal call site applies the same rules: an unpersisted branch (#34) hides its
@@ -980,6 +1019,10 @@ public struct ChatFeature {
       self.attachLiveSessionID = nil
       self.branchSeed = nil
       self.awaitsFirstPersist = false
+      self.pendingModelPick = nil
+      self.pendingReasoningPick = nil
+      self.firstSendPhase = nil
+      self.isCreatingPickerSession = false
       self.hasReplayedBranchSeed = false
       self.pendingBranchSeed = nil
       self.streamingRowID = nil
@@ -1176,7 +1219,12 @@ public struct ChatFeature {
         // not-found starts the recovery, before the probe's result is even awaited, so a
         // concurrent submit can't race the reducer's own recovery with an independent
         // self-heal `session.create` (two live sessions born from one seed).
-        && liveSessionID != nil
+        // The ONE exception is `needsFirstCreate` (r11): a new plain chat creates its session
+        // on this send. A branch (attached or seeded) or a resumed chat never qualifies, so the
+        // race above stays closed.
+        && (liveSessionID != nil || (needsFirstCreate && !isCreatingPickerSession))
+        // The first-send pipeline (r11) owns this draft until it submits or stops.
+        && firstSendPhase == nil
         && pendingInteraction == nil
         // The visible send button becomes the interrupt button mid-turn, so this is
         // defence-in-depth against a `.composerSubmitted` that races the swap (a tap already
@@ -1310,6 +1358,17 @@ public struct ChatFeature {
     /// handler with `.foreground`.
     case reattached
     case sessionResult(Result<SessionHandle, GatewayError>)
+    /// The `session.create` a new chat's first send runs (r11, `needsFirstCreate`). Success
+    /// does the `.sessionResult` bookkeeping, then walks the rest of the first-send pipeline
+    /// (`firstSendPhase`); a failure banners and keeps the draft.
+    case firstSendCreated(Result<SessionHandle, GatewayError>)
+    /// A first-send step finished (the catalog fetch, or a pending model / effort write that
+    /// the server accepted): run the next one, ending in `submitDraft`.
+    case firstSendAdvance
+    /// The `session.create` a model-chip tap runs when the agent refused the session-less
+    /// `model.options` (r11). Success does the `.sessionResult` bookkeeping and reloads the
+    /// picker with the new id.
+    case pickerSessionCreated(Result<SessionHandle, GatewayError>)
     /// Result of the `session.resume` hydration call — the server-authoritative
     /// re-hydration payload (messages + info + running + inflight). (The associated
     /// `ActivateResponse` type keeps its name; the RPC used is `session.resume`.)
@@ -1879,22 +1938,55 @@ public struct ChatFeature {
         )
 
       case let .sessionResult(.success(handle)):
-        if let contract = handle.info?.desktopContract { state.desktopContract = contract }
-        // `session.create` only — a fresh session has no context yet, so no usage fetch.
-        // (Re-hydration of a stored session goes through `.activateResult` instead.)
-        state.liveSessionID = handle.sessionID
-        state.storedSessionID = handle.storedSessionID ?? state.storedSessionID
-        state.status = .ready
-        state.awaitsFirstPersist = true // a freshly minted key has no DB row yet (#132)
-        // The create handshake IS this chat's hydrate (#80): the handle may carry a
-        // `stored_session_id`, which would otherwise flip `showsEmptyHero` off for a chat
-        // whose only history is the nothing the server just created.
-        if !state.hasHydrated { arm(&state) } // first handshake: nothing before it is read (#74)
-        state.hasHydrated = true
-        // A fresh session never hydrates (`session.create` resolves directly to ready), so
-        // this is its catalog-fetch point (#36) — without it a brand-new chat would have no
-        // slash panel until the first foreground re-hydrate.
-        return .merge(commandCatalogEffect(state, sessionID: handle.sessionID), readApprovalMode(state))
+        return applySessionCreated(handle, into: &state)
+
+      case let .firstSendCreated(.success(handle)):
+        guard state.firstSendPhase == .creating else { return .none }
+        // A command-shaped draft routes by the catalog (#36), so when the open-time
+        // session-less fetch brought none, load it for the new session FIRST and route after.
+        let text = state.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let waitsForCatalog = SlashSuggestionFilter.isCommandShaped(text)
+          && state.attachments.isEmpty
+          && state.commandCatalog == nil && !state.commandsUnsupported
+        let bookkeeping = applySessionCreated(handle, fetchCatalog: !waitsForCatalog, into: &state)
+        guard waitsForCatalog else { return .merge(bookkeeping, advanceFirstSend(&state)) }
+        state.firstSendPhase = .loadingCatalog
+        return .merge(
+          bookkeeping,
+          commandCatalogEffect(state, sessionID: handle.sessionID, advancesFirstSend: true)
+        )
+
+      case let .firstSendCreated(.failure(error)):
+        guard state.firstSendPhase == .creating else { return .none }
+        // No session, no row, no submit: the draft and the pending picks stay for a retry
+        // (the next tap runs the create again). Never retried automatically.
+        state.firstSendPhase = nil
+        state.isSending = false
+        state.errorBanner = error.isDisconnected || error == .notConnected || error.isTimedOut
+          ? "Couldn’t start the chat — the connection dropped. Try again."
+          : error.message
+        return .none
+
+      case .firstSendAdvance:
+        guard state.firstSendPhase != nil else { return .none }
+        return advanceFirstSend(&state)
+
+      case let .pickerSessionCreated(.success(handle)):
+        guard state.isCreatingPickerSession else { return .none }
+        state.isCreatingPickerSession = false
+        let bookkeeping = applySessionCreated(handle, into: &state)
+        // Picks held for the first send now have a session to go to.
+        let picks = flushPendingPicks(&state)
+        guard state.modelPicker != nil else { return .merge(bookkeeping, picks) }
+        return .merge(
+          bookkeeping, picks, .send(.modelPicker(.presented(.sessionCreated(handle.sessionID))))
+        )
+
+      case let .pickerSessionCreated(.failure(error)):
+        guard state.isCreatingPickerSession else { return .none }
+        state.isCreatingPickerSession = false
+        state.modelPicker?.error = error.message
+        return .none
 
       case let .usageResponse(usage):
         state.usage = usage
@@ -2023,6 +2115,9 @@ public struct ChatFeature {
         // never engages from mobile (its queued slot is merge-only with no edit/delete API).
         // The queue entry freezes the whole draft; the drain replays it through the normal
         // submit pipeline (attachments, slash routing, #17 heal) once the session is idle.
+        // The first-send pipeline (r11) is already sending this very draft: a second tap
+        // (double tap) must neither queue it nor start a second create.
+        guard state.firstSendPhase == nil else { return .none }
         if state.isSending || state.slashExecInFlight {
           guard state.canQueue else { return .none }
           let queuedText = state.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2042,7 +2137,21 @@ public struct ChatFeature {
           // Typing barge-in (#74): the queued entry's eventual `prompt.submit` carries it.
           return stopReadAloudPlayback(&state, bargeIn: true)
         }
-        guard state.canSend, let sessionID = state.liveSessionID else { return .none }
+        guard state.canSend else { return .none }
+        if state.liveSessionID == nil, state.needsFirstCreate {
+          // A new plain chat creates its server session on its first send (r11), never on
+          // open. `isSending` holds the composer (one create per tap); the draft and the
+          // attachments stay put until `submitDraft` takes them, so a failed create loses
+          // nothing. Same params as the old open-time create: the slot's profile only.
+          state.isSending = true
+          state.errorBanner = nil
+          state.firstSendPhase = .creating
+          let profile = state.profileName
+          return .run { [gateway] send in
+            await send(.firstSendCreated(createSessionRPC(fields: [:], profile: profile, gateway: gateway)))
+          }
+        }
+        guard let sessionID = state.liveSessionID else { return .none }
         // Typing barge-in (#74): a user send silences the clip and stamps the latch, which
         // this very submit consumes (`interrupted: true` on its `prompt.submit`).
         let bargeIn = stopReadAloudPlayback(&state, bargeIn: true)
@@ -3052,8 +3161,36 @@ public struct ChatFeature {
       case .modelChipTapped:
         // The child loads `model.options` itself on its `.task` (#130). A second tap (a
         // double-tap, or one landing while the sheet animates in) must not reset the open picker.
-        guard state.modelPicker == nil, let sessionID = state.liveSessionID else { return .none }
-        state.modelPicker = ModelPickerFeature.State(sessionID: sessionID, profile: state.profileName)
+        guard state.modelPicker == nil else { return .none }
+        if let sessionID = state.liveSessionID {
+          state.modelPicker = ModelPickerFeature.State(sessionID: sessionID, profile: state.profileName)
+          return .none
+        }
+        // A new chat before its first send has no session (r11): the sheet loads
+        // `model.options` session-less, and a pick is held as the pending pick.
+        guard state.needsFirstCreate, !state.isCreatingPickerSession else { return .none }
+        state.modelPicker = ModelPickerFeature.State(sessionID: nil, profile: state.profileName)
+        return .none
+
+      case .modelPicker(.presented(.delegate(.sessionRequired))):
+        // The agent won't serve `model.options` without a session (r11): this chip tap is the
+        // one pre-send path that creates the session early. Result → `.pickerSessionCreated`.
+        guard state.liveSessionID == nil, state.needsFirstCreate, !state.isCreatingPickerSession
+        else { return .none }
+        state.isCreatingPickerSession = true
+        let profile = state.profileName
+        return .run { [gateway] send in
+          await send(.pickerSessionCreated(createSessionRPC(fields: [:], profile: profile, gateway: gateway)))
+        }
+
+      case let .modelPicker(.presented(.modelOptionsResponse(.success(options)))):
+        // Before the first send (r11) no `session.info` has named the model, so the chip reads
+        // "Model"; the session-less load reports the profile's current one — show that. A
+        // pick (pending or confirmed) or a server-reported model is never overwritten.
+        if state.liveSessionID == nil, state.model == nil, state.pendingModelPick == nil,
+          let current = options.currentModel?.nonEmpty {
+          state.model = current
+        }
         return .none
 
       case let .modelPicker(.presented(.delegate(.modelSelected(model, providerSlug)))):
@@ -3126,6 +3263,9 @@ public struct ChatFeature {
         state.modelPicker?.applyError = message
         // Deliberately no `isSending`/`activity` change: a config change is not a turn. The
         // sheet stays open, the row deselects under the inline error (desktop parity).
+        // EXCEPT a first send's pending-pick write (r11): the send stops here — composer and
+        // the created session kept for the retry, nothing submitted.
+        stopFirstSendAfterPickFailure(&state)
         return .none
 
       case let .sessionFencesLearned(fences):
@@ -3140,6 +3280,8 @@ public struct ChatFeature {
         let text = "\(message) Tap \(model) again to switch anyway."
         state.errorBanner = text
         state.modelPicker?.applyError = text
+        // A first send's pending model needs the explicit re-pick too (r11): stop, keep the draft.
+        stopFirstSendAfterPickFailure(&state)
         return .none
 
       case let .fileReferenceTapped(path):
@@ -3328,8 +3470,8 @@ public struct ChatFeature {
         state.hydrateRetriedAfterTimeout = false
         return attachLive(sessionID: live, profile: state.profileName)
       }
-      // No stored id → a fresh session: `session.create` (handle only). A stored id →
-      // re-hydrate server-authoritatively via the unified `hydrate` path.
+      // A stored id → re-hydrate server-authoritatively via the unified `hydrate` path. No
+      // stored id → a new chat, whose `session.create` waits for the first send (below).
       if let stored = state.storedSessionID {
         state.hydrateRetriedAfterTimeout = false // fresh hydrate: the retry budget resets
         // Lossless reconnect (#98): a slot holding a watermark for its live session first
@@ -3354,9 +3496,22 @@ public struct ChatFeature {
           state.hasReplayedBranchSeed = true
           return replayBranchSeed(seed, profile: state.profileName)
         }
+        // A spent seed still creates NOW: the slot was opened for the branch (not a new
+        // chat — `isUnpromptedNewChat` is false, so it could never create on a first send)
+        // and the banner promises the fresh chat.
         state.errorBanner = "Couldn’t restore the branch — starting a fresh chat."
         state.branchSeed = nil
+        return createSession(profile: state.profileName)
       }
+      // A new plain chat opens with NO server session (r11): `session.create` runs on the
+      // first send (`needsFirstCreate`), so an untouched chat never becomes a session on the
+      // agent. The only open-time RPC is the session-less slash catalog (when not ruled out);
+      // an agent that refuses it leaves the panel empty until the first send's own fetch.
+      if state.liveSessionID == nil, state.isUnpromptedNewChat {
+        return commandCatalogEffect(state, sessionID: nil)
+      }
+      // Anything else with no stored id (an old agent's id-less handle reconnecting) keeps
+      // today's fresh create.
       return createSession(profile: state.profileName)
 
     case .messageStart:
@@ -3662,8 +3817,22 @@ public struct ChatFeature {
     case let .sessionInfo(info):
       // Update the model/reasoning chip; later session.info events can be partial, so
       // only overwrite fields that are present.
-      if let model = info.model?.nonEmpty { state.model = model }
-      if let effort = info.reasoningEffort?.nonEmpty { state.reasoningEffort = effort }
+      // A pick still pending for the first send (r11) keeps the chip: the server's value
+      // only becomes that pick's rollback target (`confirmConfigKeys` leaves it alone).
+      if let model = info.model?.nonEmpty {
+        if state.pendingModelPick != nil {
+          state.pendingConfigRollback.updateValue(model, forKey: "model")
+        } else {
+          state.model = model
+        }
+      }
+      if let effort = info.reasoningEffort?.nonEmpty {
+        if state.pendingReasoningPick != nil {
+          state.pendingConfigRollback.updateValue(effort, forKey: "reasoning")
+        } else {
+          state.reasoningEffort = effort
+        }
+      }
       if let u = info.usage { state.usage = u }
       if let contract = info.desktopContract { state.desktopContract = contract }
       if let fences = SessionFences(revision: info.revision, generation: info.executionGeneration) {
@@ -5567,15 +5736,24 @@ public struct ChatFeature {
   /// the `model.options` convention (a discrete one-shot `gateway.send`), capability-gated
   /// the attach way: `-32601` flips `commandsUnsupported`; any other failure is silent —
   /// the catalog stays `nil` and the next hydrate naturally retries.
-  private func commandCatalogEffect(_ state: State, sessionID: String) -> Effect<Action> {
-    guard state.commandCatalog == nil, !state.commandsUnsupported else { return .none }
+  ///
+  /// A nil `sessionID` is a new chat's open-time fetch (r11): no session exists yet, so it goes
+  /// out session-less (profile-scoped). `advancesFirstSend` (the first send of a command-shaped
+  /// draft) reports `.firstSendAdvance` once the fetch is over, whatever its outcome — the
+  /// draft then routes by whatever catalog there is.
+  private func commandCatalogEffect(
+    _ state: State, sessionID: String?, advancesFirstSend: Bool = false
+  ) -> Effect<Action> {
+    guard state.commandCatalog == nil, !state.commandsUnsupported else {
+      return advancesFirstSend ? .send(.firstSendAdvance) : .none
+    }
     let profile = state.profileName
+    let params = sessionID.map {
+      GatewayParams.session("commands.catalog", sessionID: $0, profile: profile)
+    } ?? GatewayParams.sessionless("commands.catalog", profile: profile)
     return .run { [gateway] send in
       do {
-        let result = try await gateway.send(
-          "commands.catalog",
-          GatewayParams.session("commands.catalog", sessionID: sessionID, profile: profile)
-        )
+        let result = try await gateway.send("commands.catalog", params)
         // The lenient decode never throws, so an arbitrary/garbage payload surfaces as an
         // EMPTY catalog — as useless as none. Don't latch it: leave the state `nil`
         // (suggestions are empty either way) so a later hydrate can still recover.
@@ -5587,6 +5765,7 @@ public struct ChatFeature {
       } catch {
         // Transient failure: silent — the catalog stays `nil`; the next hydrate retries.
       }
+      if advancesFirstSend { await send(.firstSendAdvance) }
     }
   }
 
@@ -6222,12 +6401,14 @@ public struct ChatFeature {
   /// one. Keys the info omits keep their entry — an absent field preserves, it doesn't confirm.
   /// The sheet's current provider takes the info's `provider` with the model
   /// (`ModelPickerFeature.State.confirmModelPick`).
+  /// A key still held as a first-send pending pick (r11) is not confirmed: the chip shows the
+  /// pick, and the rollback entry is its target.
   private func confirmConfigKeys(_ info: SessionInfo, into state: inout State) {
-    if info.model?.nonEmpty != nil {
+    if info.model?.nonEmpty != nil, state.pendingModelPick == nil {
       state.pendingConfigRollback.removeValue(forKey: "model")
       state.modelPicker?.confirmModelPick(provider: info.provider)
     }
-    if info.reasoningEffort?.nonEmpty != nil {
+    if info.reasoningEffort?.nonEmpty != nil, state.pendingReasoningPick == nil {
       state.pendingConfigRollback.removeValue(forKey: "reasoning")
     }
   }
@@ -6243,8 +6424,35 @@ public struct ChatFeature {
   /// A model row tapped in the picker (its `.modelSelected` delegate). `providerSlug` is the
   /// slug of the section the row was tapped in (nil when there is none).
   private func selectModel(_ model: String, providerSlug: String?, state: inout State) -> Effect<Action> {
-    // Blocked mid-turn (server returns 4009); the picker disables selection too.
-    guard !state.isSending, let sessionID = state.liveSessionID else { return .none }
+    // Blocked mid-turn (server returns 4009); the picker disables selection too. Also while
+    // the first send (r11) runs: a socket drop clears `isSending`, and a new pick would
+    // supersede (cancel) the first send's own write, leaving its pipeline waiting forever.
+    guard !state.isSending, state.firstSendPhase == nil else { return .none }
+    guard let sessionID = state.liveSessionID else {
+      // A new chat before its first send (r11): nothing to write to yet. Hold the pick —
+      // the chip and the sheet show it now; the first send routes it right after the create.
+      guard state.needsFirstCreate else { return .none }
+      let previousModel = state.pendingConfigRollback["model"] ?? state.model
+      state.pendingConfigRollback.updateValue(previousModel, forKey: "model")
+      state.model = model
+      _ = state.modelPicker?.applyOptimisticModelPick(providerSlug: providerSlug)
+      clearConfigError(&state)
+      state.pendingModelConfirmation = nil
+      state.pendingModelPick = State.PendingModelPick(model: model, providerSlug: providerSlug)
+      return .none
+    }
+    return routeModelPick(model, providerSlug: providerSlug, sessionID: sessionID, state: &state)
+  }
+
+  /// The model write itself — `selectModel`'s routing once a session exists, shared with the
+  /// first send's pending pick (r11): `config.set` on a normal host, the fenced
+  /// `session.mutate {operation: model}` on a session-authority host. `advancesFirstSend`
+  /// reports `.firstSendAdvance` when the server accepted it; a failure or a
+  /// `confirmation_required` lands on the usual rollback actions instead.
+  private func routeModelPick(
+    _ model: String, providerSlug: String?, sessionID: String, advancesFirstSend: Bool = false,
+    state: inout State
+  ) -> Effect<Action> {
     // Roll back to the last SERVER-confirmed value, not to a still-in-flight pick's.
     let previousModel = state.pendingConfigRollback["model"] ?? state.model
     state.pendingConfigRollback.updateValue(previousModel, forKey: "model")
@@ -6266,12 +6474,14 @@ public struct ChatFeature {
       return mutateModel(
         model: model, providerSlug: providerSlug, confirm: confirm, wireValue: wireValue,
         previousValue: previousModel, previousProvider: previousProvider,
-        sessionID: sessionID, fences: state.sessionFences, heal: state.healTarget
+        sessionID: sessionID, fences: state.sessionFences, heal: state.healTarget,
+        advancesFirstSend: advancesFirstSend
       )
     }
     return configSet(
       key: "model", value: wireValue, previousValue: previousModel,
-      previousProvider: previousProvider, sessionID: sessionID, heal: state.healTarget
+      previousProvider: previousProvider, sessionID: sessionID, heal: state.healTarget,
+      advancesFirstSend: advancesFirstSend
     )
   }
 
@@ -6295,7 +6505,8 @@ public struct ChatFeature {
   private func mutateModel(
     model: String, providerSlug: String?, confirm: String?, wireValue: String,
     previousValue: String?, previousProvider: String?,
-    sessionID: String, fences: SessionFences?, heal: State.HealTarget
+    sessionID: String, fences: SessionFences?, heal: State.HealTarget,
+    advancesFirstSend: Bool = false
   ) -> Effect<Action> {
     .run { [gateway, uuid] send in
       var payload: [String: JSONValue] = ["model": .string(model)]
@@ -6331,6 +6542,7 @@ public struct ChatFeature {
         ) ?? used {
           await send(.sessionFencesLearned(learned))
         }
+        if advancesFirstSend { await send(.firstSendAdvance) }
       } catch is CancellationError {
         // Superseded by a newer pick: that pick owns the optimistic state and any rollback.
         return
@@ -6351,15 +6563,131 @@ public struct ChatFeature {
 
   /// An effort row tapped in the picker (its `.reasoningSelected` delegate).
   private func selectReasoning(_ effort: String, state: inout State) -> Effect<Action> {
-    guard !state.isSending, let sessionID = state.liveSessionID else { return .none }
+    guard !state.isSending, state.firstSendPhase == nil else { return .none }
+    guard let sessionID = state.liveSessionID else {
+      // Before the first send (r11): held like the model pick, routed after it.
+      guard state.needsFirstCreate else { return .none }
+      let previousEffort = state.pendingConfigRollback["reasoning"] ?? state.reasoningEffort
+      state.pendingConfigRollback.updateValue(previousEffort, forKey: "reasoning")
+      state.reasoningEffort = effort
+      clearConfigError(&state)
+      state.pendingReasoningPick = effort
+      return .none
+    }
+    return routeReasoningPick(effort, sessionID: sessionID, state: &state)
+  }
+
+  /// The effort write (`config.set reasoning` inside the #17 heal), shared with the first
+  /// send's pending pick (r11) — see `routeModelPick`.
+  private func routeReasoningPick(
+    _ effort: String, sessionID: String, advancesFirstSend: Bool = false, state: inout State
+  ) -> Effect<Action> {
     let previousEffort = state.pendingConfigRollback["reasoning"] ?? state.reasoningEffort
     state.pendingConfigRollback.updateValue(previousEffort, forKey: "reasoning")
     state.reasoningEffort = effort
     clearConfigError(&state)
     return configSet(
       key: "reasoning", value: effort, previousValue: previousEffort, sessionID: sessionID,
-      heal: state.healTarget
+      heal: state.healTarget, advancesFirstSend: advancesFirstSend
     )
+  }
+
+  // MARK: - First send (r11)
+
+  /// The `session.create` bookkeeping every create handshake shares: the open-time create of
+  /// a non-plain slot (`.sessionResult`), a new chat's first send (`.firstSendCreated`) and
+  /// the chip-tap create (`.pickerSessionCreated`). `fetchCatalog` false when the first send
+  /// fetches the catalog itself, in sequence.
+  private func applySessionCreated(
+    _ handle: SessionHandle, fetchCatalog: Bool = true, into state: inout State
+  ) -> Effect<Action> {
+    if let contract = handle.info?.desktopContract { state.desktopContract = contract }
+    // `session.create` only — a fresh session has no context yet, so no usage fetch.
+    // (Re-hydration of a stored session goes through `.activateResult` instead.)
+    state.liveSessionID = handle.sessionID
+    state.storedSessionID = handle.storedSessionID ?? state.storedSessionID
+    state.status = .ready
+    state.awaitsFirstPersist = true // a freshly minted key has no DB row yet (#132)
+    // The create handshake IS this chat's hydrate (#80): the handle may carry a
+    // `stored_session_id`, which would otherwise flip `showsEmptyHero` off for a chat
+    // whose only history is the nothing the server just created.
+    if !state.hasHydrated { arm(&state) } // first handshake: nothing before it is read (#74)
+    state.hasHydrated = true
+    // A fresh session never hydrates (`session.create` resolves directly to ready), so
+    // this is its catalog-fetch point (#36) — a no-op when the open-time session-less
+    // fetch already loaded it.
+    let catalog = fetchCatalog ? commandCatalogEffect(state, sessionID: handle.sessionID) : .none
+    return .merge(catalog, readApprovalMode(state))
+  }
+
+  /// The next first-send step after the create (and the catalog, when it was due): the
+  /// pending model write, then the pending effort write — each waits for the server's accept
+  /// (`.firstSendAdvance`) — then the normal `submitDraft` (attachments upload first, then
+  /// `prompt.submit` / the slash route) on the new live id.
+  private func advanceFirstSend(_ state: inout State) -> Effect<Action> {
+    guard let phase = state.firstSendPhase, let sessionID = state.liveSessionID else {
+      state.firstSendPhase = nil
+      state.isSending = false
+      return .none
+    }
+    if phase != .applyingModel, phase != .applyingReasoning, let pick = state.pendingModelPick {
+      state.pendingModelPick = nil
+      state.firstSendPhase = .applyingModel
+      return routeModelPick(
+        pick.model, providerSlug: pick.providerSlug, sessionID: sessionID, advancesFirstSend: true,
+        state: &state
+      )
+    }
+    if phase != .applyingReasoning, let effort = state.pendingReasoningPick {
+      state.pendingReasoningPick = nil
+      state.firstSendPhase = .applyingReasoning
+      return routeReasoningPick(effort, sessionID: sessionID, advancesFirstSend: true, state: &state)
+    }
+    // Everything is in place: hand the draft to the ONE submit pipeline. `isSending` is
+    // released first — `submitDraft` sets it again on every path that sends — and `canSend`
+    // re-checks the composer, which stayed live (a paste still loading, or a draft emptied
+    // meanwhile, just stops here with the session kept for the next tap).
+    state.firstSendPhase = nil
+    state.isSending = false
+    guard state.canSend else { return .none }
+    let bargeIn = stopReadAloudPlayback(&state, bargeIn: true)
+    let text = state.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+    return .merge(bargeIn, submitDraft(
+      text: text, attachments: state.attachments, fromQueue: false,
+      sessionID: sessionID, state: &state
+    ))
+  }
+
+  /// Picks held for the first send, routed as plain picks once a session exists without a send
+  /// (the chip-tap create, r11).
+  private func flushPendingPicks(_ state: inout State) -> Effect<Action> {
+    guard let sessionID = state.liveSessionID else { return .none }
+    var effects: [Effect<Action>] = []
+    if let pick = state.pendingModelPick {
+      state.pendingModelPick = nil
+      effects.append(routeModelPick(pick.model, providerSlug: pick.providerSlug, sessionID: sessionID, state: &state))
+    }
+    if let effort = state.pendingReasoningPick {
+      state.pendingReasoningPick = nil
+      effects.append(routeReasoningPick(effort, sessionID: sessionID, state: &state))
+    }
+    return .merge(effects)
+  }
+
+  /// A first send's model or effort write failed, or the model needs confirmation (r11): the
+  /// send stops. Composer, attachments and the created session stay for the retry; an effort
+  /// pick that never went out rolls back with the model. No-op outside a pick step.
+  private func stopFirstSendAfterPickFailure(_ state: inout State) {
+    guard state.firstSendPhase == .applyingModel || state.firstSendPhase == .applyingReasoning
+    else { return }
+    state.firstSendPhase = nil
+    state.isSending = false
+    if state.pendingReasoningPick != nil {
+      state.pendingReasoningPick = nil
+      if let previous = state.pendingConfigRollback.removeValue(forKey: "reasoning") {
+        state.reasoningEffort = previous
+      }
+    }
   }
 
   private func resetPendingApprovalMode(_ state: inout State) {
@@ -6422,7 +6750,7 @@ public struct ChatFeature {
   /// `reasoning`) — never swallowed.
   private func configSet(
     key: String, value: String, previousValue: String?, previousProvider: String? = nil,
-    sessionID: String, heal: State.HealTarget
+    sessionID: String, heal: State.HealTarget, advancesFirstSend: Bool = false
   ) -> Effect<Action> {
     .run { [gateway] send in
       func setConfig(_ targetID: String) async throws {
@@ -6435,6 +6763,8 @@ public struct ChatFeature {
         _ = try await withSessionHeal(
           setConfig, sessionID: sessionID, heal: heal, gateway: gateway, send: send
         )
+        // The first send (r11) submits only after the server accepted its pending pick.
+        if advancesFirstSend { await send(.firstSendAdvance) }
       } catch let error as GatewayError {
         await send(.configSetFailed(
           key: key, value: value, previousValue: previousValue, previousProvider: previousProvider,

@@ -102,7 +102,8 @@ Because the scale is one reply per finished turn, a few turn edges keep it in st
 - toggle-on;
 - the first `.task` when the pref is on, so the instant-paint snapshot's replies are never read;
 - the slot's first hydrate (`hasHydrated` false → true): in `applyActivate` AND in the
-  `session.create` handshake. This runs unconditionally, whatever the toggle says;
+  `session.create` handshake — for a new chat that handshake runs on the first send (r11), not
+  on open, and nothing before it is a reply. This runs unconditionally, whatever the toggle says;
 - a user Stop (`.stopReadAloud`, from the pill or the action bar), so a reply that completed
   during the clip is not read at a later edge. `.sceneBackgrounded` does not arm: a held reply
   is read on `.foreground`.

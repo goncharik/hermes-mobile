@@ -169,6 +169,18 @@ public enum GatewayError: Error, Equatable, Sendable {
     if case let .server(message) = self { return message == "permission_denied" }
     return false
   }
+
+  /// A session-less read (r11: `model.options` before a new chat's first send) was refused
+  /// because the agent wants a session: Hermes' `invalid params…` text (`-32602` / the
+  /// contract's `4000`), the canonical host's bare `invalid_params`, a missing-`session_id`
+  /// domain error, or a not-found. The caller then creates the session and asks again with
+  /// its id. Matched on the stable text, as `InboundFrame` keeps only the message.
+  public var isSessionRequiredRefusal: Bool {
+    guard case let .server(message) = self else { return false }
+    let lowered = message.lowercased()
+    return isSessionNotFound || lowered == "invalid_params" || lowered == "not_found"
+      || lowered.hasPrefix("invalid params") || lowered.contains("session_id")
+  }
 }
 
 // MARK: - Live / factory

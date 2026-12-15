@@ -52,4 +52,22 @@ public enum GatewayParams {
     }
     return .object(params)
   }
+
+  /// The params of a session-scoped read sent BEFORE the chat has a session (r11): a new chat
+  /// creates its server session only on the first send, so the open-time `commands.catalog`
+  /// and a pre-send `model.options` go out with no `session_id`. Hermes declares
+  /// `session_id` optional on both (`CommandsCatalogParams` / `ModelOptionsParams`); with no
+  /// session the gateway scopes them to `profile`. `fields` plus `profile` under the same
+  /// `profileScopedMethods` rule as `session(_:sessionID:profile:_:)`; a `session_id` in
+  /// `fields` is dropped so this builder can never address a session.
+  public static func sessionless(
+    _ method: String, profile: String?, _ fields: [String: JSONValue] = [:]
+  ) -> JSONValue {
+    var params = fields
+    params.removeValue(forKey: "session_id")
+    if let profile, profileScopedMethods.contains(method) {
+      params["profile"] = .string(profile)
+    }
+    return .object(params)
+  }
 }

@@ -1282,68 +1282,24 @@ struct ChatReductionTests {
     }
   }
 
-  // MARK: Bootstrap (create on first ready)
+  // MARK: Bootstrap (create on the first send, r11)
 
-  @Test func createsSessionOnFirstReady() async {
-    let sent = LockIsolated<JSONValue?>(nil)
-    let store = TestStore(initialState: ChatFeature.State(connection: conn)) {
-      ChatFeature()
-    } withDependencies: {
-      $0.uuid = .incrementing
-      $0.continuousClock = ImmediateClock()
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { $0.yield(GatewayFrame(.ready)) } }
-      $0.hermesGateway.send = { @Sendable method, params in
-        // The async slash-catalog fetch (#36) fires after create resolves — don't let it
-        // clobber the recorded `session.create` call this test asserts on.
-        if method != "commands.catalog" {
-          sent.setValue(.object(["method": .string(method), "params": params]))
-        }
-        return .object([
-          "session_id": .string("live123"),
-          "stored_session_id": .string("stored123"),
-          "message_count": .number(0),
-        ])
-      }
-    }
-
-    await store.send(.task) {
-      $0.isOnScreen = true
-      $0.hasStarted = true
-    }
-    await store.receive(\.gatewayFrame) {
-      $0.status = .ready
-      $0.hasRequestedSession = true
-    }
-    await store.receive(\.sessionResult.success) {
-      $0.liveSessionID = "live123"
-      $0.storedSessionID = "stored123"
-      $0.status = .ready
-      $0.hasHydrated = true
-      $0.awaitsFirstPersist = true // the minted key has no row yet (#132)
-    }
-    // New sessions create with no title so the server auto-names from the first message.
-    #expect(sent.value?["method"]?.stringValue == "session.create")
-    #expect(sent.value?["params"] == .object([:]))
-    #expect(sent.value?["params"]?["title"] == nil)
-    await store.send(.teardown)
-  }
-
-  @Test func createUnderCustomProfileThreadsProfileParam() async {
-    let sent = LockIsolated<JSONValue?>(nil)
+  /// Runs a fresh chat through `.task` → `.ready` (asserted exhaustively: no `session.create`,
+  /// status `.ready`) and then a first send; returns every recorded method + params.
+  private func openThenFirstSend(profileName: String?) async -> [(method: String, params: JSONValue)] {
+    let sent = LockIsolated<[(method: String, params: JSONValue)]>([])
     let store = TestStore(
-      initialState: ChatFeature.State(connection: conn, profileName: "work")
+      initialState: ChatFeature.State(connection: conn, profileName: profileName)
     ) {
       ChatFeature()
     } withDependencies: {
       $0.uuid = .incrementing
       $0.continuousClock = ImmediateClock()
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.chatSnapshot = .inMemory()
       $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { $0.yield(GatewayFrame(.ready)) } }
       $0.hermesGateway.send = { @Sendable method, params in
-        // Ignore the async slash-catalog fetch (#36) — it must not clobber the recorded
-        // `session.create` call these assertions read.
-        if method != "commands.catalog" {
-          sent.setValue(.object(["method": .string(method), "params": params]))
-        }
+        sent.withValue { $0.append((method, params)) }
         return .object([
           "session_id": .string("live123"),
           "stored_session_id": .string("stored123"),
@@ -1356,67 +1312,49 @@ struct ChatReductionTests {
       $0.isOnScreen = true
       $0.hasStarted = true
     }
+    // The open creates nothing: no `.sessionResult`, no live id (r11).
     await store.receive(\.gatewayFrame) {
       $0.status = .ready
       $0.hasRequestedSession = true
     }
-    await store.receive(\.sessionResult.success) {
+    #expect(!sent.value.map(\.method).contains("session.create"))
+    #expect(store.state.liveSessionID == nil)
+
+    store.exhaustivity = .off(showSkippedAssertions: false)
+    await store.send(.binding(.set(\.composerText, "hi")))
+    await store.send(.composerSubmitted)
+    await store.receive(\.firstSendCreated.success) {
       $0.liveSessionID = "live123"
       $0.storedSessionID = "stored123"
       $0.status = .ready
       $0.hasHydrated = true
       $0.awaitsFirstPersist = true // the minted key has no row yet (#132)
     }
-    #expect(sent.value?["method"]?.stringValue == "session.create")
-    #expect(sent.value?["params"] == .object(["profile": .string("work")]))
     await store.send(.teardown)
+    await store.skipReceivedActions(strict: false)
+    return sent.value
+  }
+
+  @Test func createsSessionOnFirstSend() async {
+    let sent = await openThenFirstSend(profileName: nil)
+    let create = sent.first { $0.method == "session.create" }
+    // New sessions create with no title so the server auto-names from the first message.
+    #expect(create?.params == .object([:]))
+    #expect(create?.params["title"] == nil)
+    #expect(sent.map(\.method).filter { $0 != "commands.catalog" } == ["session.create", "prompt.submit"])
+  }
+
+  @Test func createUnderCustomProfileThreadsProfileParam() async {
+    let sent = await openThenFirstSend(profileName: "work")
+    #expect(sent.first { $0.method == "session.create" }?.params == .object(["profile": .string("work")]))
   }
 
   @Test func defaultProfileNameThreadsLiteralDefaultParam() async {
     // #114: a profileName of "default" is sent LITERALLY — an omitted profile means the
     // server's launch profile, not "default". Only nil (no profiles API) omits it, which
-    // `createsSessionOnFirstReady` pins as `params == {}`.
-    let sent = LockIsolated<JSONValue?>(nil)
-    let store = TestStore(
-      initialState: ChatFeature.State(connection: conn, profileName: "default")
-    ) {
-      ChatFeature()
-    } withDependencies: {
-      $0.uuid = .incrementing
-      $0.continuousClock = ImmediateClock()
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { $0.yield(GatewayFrame(.ready)) } }
-      $0.hermesGateway.send = { @Sendable method, params in
-        // Ignore the async slash-catalog fetch (#36) — it must not clobber the recorded
-        // `session.create` call these assertions read.
-        if method != "commands.catalog" {
-          sent.setValue(.object(["method": .string(method), "params": params]))
-        }
-        return .object([
-          "session_id": .string("live123"),
-          "stored_session_id": .string("stored123"),
-          "message_count": .number(0),
-        ])
-      }
-    }
-
-    await store.send(.task) {
-      $0.isOnScreen = true
-      $0.hasStarted = true
-    }
-    await store.receive(\.gatewayFrame) {
-      $0.status = .ready
-      $0.hasRequestedSession = true
-    }
-    await store.receive(\.sessionResult.success) {
-      $0.liveSessionID = "live123"
-      $0.storedSessionID = "stored123"
-      $0.status = .ready
-      $0.hasHydrated = true
-      $0.awaitsFirstPersist = true // the minted key has no row yet (#132)
-    }
-    #expect(sent.value?["method"]?.stringValue == "session.create")
-    #expect(sent.value?["params"] == .object(["profile": .string("default")]))
-    await store.send(.teardown)
+    // `createsSessionOnFirstSend` pins as `params == {}`.
+    let sent = await openThenFirstSend(profileName: "default")
+    #expect(sent.first { $0.method == "session.create" }?.params == .object(["profile": .string("default")]))
   }
 
   /// #114: the `.ready` hydrate's `session.resume` sends the literal `"default"`; a nil

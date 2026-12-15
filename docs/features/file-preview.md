@@ -184,7 +184,10 @@ the profile's DB has no row for answers **404 `"Session not found"`** (`_NOT_FOU
 unknowable on the phone — a fresh draft's row is created lazily on its first prompt
 (`_ensure_session_db_row`), while a seeded branch (`messages` + `parent_session_id`, the #34
 shape) is persisted immediately by current agents (`_seed_branch_row`) and only on the first prompt
-by older ones. So the client never guesses: `ChatFeature` always seeds `storedSessionID`, and
+by older ones. A new chat before its first send has no session at all (r11: `session.create`
+runs on that send), so its stored id is nil and the reads go out with no `session_id` — absolute
+paths work, sandbox-relative ones 404. So the client never guesses: `ChatFeature` always seeds
+`storedSessionID`, and
 `FilePreviewFeature`'s load AND download effects **retry exactly once without `session_id`** when
 the error is `.server(404, detail:)` whose detail is exactly `"Session not found"`
 (`FilePreviewFeature.isSessionNotFound`, trimmed exact match) — the #17 single-retry shape, no
