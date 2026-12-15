@@ -85,13 +85,16 @@ public extension HermesProfileClient {
         try await send(url, method: "DELETE", body: nil, auth: authFor(conn), session: session)
       },
       sessions: { conn, profile, archived, order, limit, offset, source in
-        let url = try makeURL(conn.baseURL, "/api/profiles/sessions", query: [
+        var query: [URLQueryItem] = [
           .init(name: "profile", value: profile),
           .init(name: "archived", value: archived.rawValue),
           .init(name: "order", value: order.rawValue),
           .init(name: "limit", value: String(limit)),
           .init(name: "offset", value: String(offset)),
-        ] + source.queryItems)
+        ]
+        // Hide untouched new chats from the live list (#213); the archived sheet is unchanged.
+        if archived == .exclude { query.append(.init(name: "min_messages", value: "1")) }
+        let url = try makeURL(conn.baseURL, "/api/profiles/sessions", query: query + source.queryItems)
         let response: ProfileSessionsResponse = try await get(
           url, auth: authFor(conn), session: session
         )

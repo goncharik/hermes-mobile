@@ -362,6 +362,83 @@ struct AppFeatureTests {
     #expect(store.state.path.isEmpty)
   }
 
+  /// #213: backing out of a never-prompted new chat adds no row and no glow — the app never
+  /// inserts the row itself (the server list hides it via `min_messages=1`). After the
+  /// `session.create` handshake the pop only tears the idle slot down; exhaustive, so any
+  /// `setSessionRunning` or list mutation would fail the test.
+  @Test func backingOutOfPristineNewChatAddsNoRowOrGlow() async {
+    let store = TestStore(
+      initialState: AppFeature.State(home: SessionListFeature.State(connection: connection))
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.chatSnapshot = .inMemory()
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.send = { @Sendable _, _ in .object([:]) }
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    await store.send(.home(.delegate(.createSession(initialComposerText: nil))))
+    await store.send(.liveChat(.task))
+    await store.send(.liveChat(.sessionResult(.success(
+      SessionHandle(sessionID: "live-new", storedSessionID: "20260610_new")
+    ))))
+    #expect(store.state.liveChat?.storedSessionID == "20260610_new")
+    let homeBefore = store.state.home
+
+    await store.skipInFlightEffects(strict: false)
+    store.exhaustivity = .on
+    await store.send(.path(.popFrom(id: store.state.path.ids.last!))) {
+      $0.path = StackState()
+    }
+    // The teardown chain's effects (snapshot flush, socket cancel) are not under test; what
+    // is: it ends with the slot cleared and the list untouched — no row, no running glow.
+    store.exhaustivity = .off(showSkippedAssertions: false)
+    await store.send(.chatViewDisappeared)
+    await store.receive(\.liveChat.viewDisappeared)
+    await store.receive(\.liveChat.persistNow)
+    await store.receive(\.liveChat.teardown)
+    await store.receive(\.clearLiveChat)
+    #expect(store.state.liveChat == nil)
+    #expect(store.state.home == homeBefore)
+    #expect(store.state.home?.sessions.isEmpty == true)
+  }
+
+  /// #213 counterpart: once the first prompt starts a turn the list is told it is running, and
+  /// popping keeps the slot alive (no teardown while running).
+  @Test func backingOutOfPromptedNewChatKeepsSlotAndSignalsRunning() async {
+    let store = TestStore(
+      initialState: AppFeature.State(home: SessionListFeature.State(connection: connection))
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.continuousClock = TestClock()
+      $0.chatSnapshot = .inMemory()
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.uuid = .incrementing
+      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.send = { @Sendable _, _ in .object([:]) }
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    await store.send(.home(.delegate(.createSession(initialComposerText: nil))))
+    await store.send(.liveChat(.task))
+    await store.send(.liveChat(.sessionResult(.success(
+      SessionHandle(sessionID: "live-new", storedSessionID: "20260610_new")
+    ))))
+    await store.send(.liveChat(.gatewayEvent(.messageStart)))
+    await store.receive(\.liveChat.delegate.runningChanged)
+    await store.receive(\.home.setSessionRunning)
+
+    await store.send(.path(.popFrom(id: store.state.path.ids.last!)))
+    await store.send(.chatViewDisappeared)
+    await store.receive(\.liveChat.viewDisappeared)
+    #expect(store.state.liveChat != nil, "a running turn keeps the slot across the pop")
+    await store.send(.liveChat(.teardown))
+  }
+
   /// An idle pop with queued prompts waiting (#66) keeps the slot like a running turn
   /// would: the queue is in-memory only, so the idle-pop teardown must not destroy it.
   @Test func popWithQueuedWorkKeepsSlot() async {

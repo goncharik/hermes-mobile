@@ -74,7 +74,7 @@ binding). Typing still drives the 300 ms debounced search via the `searchQuery` 
 
 **The load fetches two source-scoped slices, never one shared page** (desktop parity): the
 interactive list with `exclude_sources=cron`, then up to 50 cron runs with `source=cron`
-(`SessionSourceFilter`, both endpoints), merged by id into `sessions` (`mergeSessionSlices`).
+(`SessionSourceFilter`, both endpoints), both sending `min_messages=1` as the desktop does so untouched new chats never appear (#213), merged by id into `sessions` (`mergeSessionSlices`).
 Cron runs are always the newest rows, so in one 50-row page a busy job crowded real
 conversations out of the window — the list showed a handful while desktop showed dozens. An
 agent that predates the parameters returns the same unscoped page twice, which merges back to

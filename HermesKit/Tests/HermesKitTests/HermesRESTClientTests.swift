@@ -534,6 +534,7 @@ struct HermesRESTClientTests {
     #expect(query.contains(URLQueryItem(name: "order", value: "recent")))
     #expect(query.contains(URLQueryItem(name: "limit", value: "20")))
     #expect(!query.contains { $0.name == "source" || $0.name == "exclude_sources" })
+    #expect(query.contains(URLQueryItem(name: "min_messages", value: "1")))
   }
 
   @Test func sessionsInteractiveSliceExcludesCronSource() async throws {
@@ -543,6 +544,7 @@ struct HermesRESTClientTests {
     let query = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
     #expect(query.contains(URLQueryItem(name: "exclude_sources", value: "cron")))
     #expect(!query.contains { $0.name == "source" })
+    #expect(query.contains(URLQueryItem(name: "min_messages", value: "1")))
   }
 
   @Test func sessionsCronSliceRequestsOnlyCronSource() async throws {
@@ -552,6 +554,16 @@ struct HermesRESTClientTests {
     let query = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
     #expect(query.contains(URLQueryItem(name: "source", value: "cron")))
     #expect(!query.contains { $0.name == "exclude_sources" })
+    #expect(query.contains(URLQueryItem(name: "min_messages", value: "1")))
+  }
+
+  @Test func sessionsProbeShapeSendsMinMessagesAndDecodesEmptyList() async throws {
+    MockURLProtocol.set(json: #"{"sessions":[],"total":0}"#)
+    let sessions = try await makeClient().sessions(connection, 1, 0, .recent, .all)
+    #expect(sessions.isEmpty)
+    let req = try #require(MockURLProtocol.lastRequest)
+    let query = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
+    #expect(query.contains(URLQueryItem(name: "min_messages", value: "1")))
   }
 
   // MARK: Auth-regime header guards (`RequestAuth`)

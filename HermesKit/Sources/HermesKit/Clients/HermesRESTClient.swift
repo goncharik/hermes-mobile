@@ -462,6 +462,8 @@ public extension HermesRESTClient {
           .init(name: "limit", value: String(limit)),
           .init(name: "offset", value: String(offset)),
           .init(name: "order", value: order.rawValue),
+          // Without it the server lists untouched new chats (and marks them active) — #213.
+          .init(name: "min_messages", value: "1"),
         ] + source.queryItems)
         let response: SessionsResponse = try await get(url, auth: authFor(conn), session: session)
         return response.sessions.map(\.asSession)

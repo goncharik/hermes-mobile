@@ -172,6 +172,7 @@ struct HermesProfileClientTests {
     #expect(query.contains(URLQueryItem(name: "order", value: "recent")))
     #expect(query.contains(URLQueryItem(name: "limit", value: "20")))
     #expect(query.contains(URLQueryItem(name: "offset", value: "0")))
+    #expect(query.contains(URLQueryItem(name: "min_messages", value: "1")))
     #expect(!query.contains { $0.name == "source" || $0.name == "exclude_sources" })
   }
 
@@ -181,12 +182,14 @@ struct HermesProfileClientTests {
     var req = try #require(MockURLProtocol.lastRequest)
     var query = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
     #expect(query.contains(URLQueryItem(name: "exclude_sources", value: "cron")))
+    #expect(query.contains(URLQueryItem(name: "min_messages", value: "1")))
 
     _ = try await makeClient().sessions(connection, "work", .exclude, .recent, 50, 0, .cron)
     req = try #require(MockURLProtocol.lastRequest)
     query = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
     #expect(query.contains(URLQueryItem(name: "source", value: "cron")))
     #expect(query.contains(URLQueryItem(name: "profile", value: "work")))
+    #expect(query.contains(URLQueryItem(name: "min_messages", value: "1")))
   }
 
   @Test func sessionsArchivedOnlyMapsToOnlyQuery() async throws {
@@ -195,6 +198,7 @@ struct HermesProfileClientTests {
     let req = try #require(MockURLProtocol.lastRequest)
     let query = URLComponents(url: req.url!, resolvingAgainstBaseURL: false)?.queryItems ?? []
     #expect(query.contains(URLQueryItem(name: "archived", value: "only")))
+    #expect(!query.contains { $0.name == "min_messages" })
   }
 
   // MARK: in-memory variant
