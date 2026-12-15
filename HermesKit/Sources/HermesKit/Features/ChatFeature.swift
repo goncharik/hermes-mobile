@@ -754,6 +754,17 @@ public struct ChatFeature {
     /// composer stays editable while the session is created, so the pipeline submits THIS,
     /// never a later read of the composer. Set with `firstSendPhase`, taken at the submit.
     var firstSendDraft: FirstSendDraft?
+    /// What the user typed or attached while the first send ran (r11#04), held aside while the
+    /// saved draft occupies the composer for its submit; it comes back into the composer when
+    /// that submit clears it (or, merged with the draft, when the submit fails). Raw text.
+    var firstSendLateEdits: FirstSendLateEdits?
+
+    struct FirstSendLateEdits: Equatable, Sendable {
+      /// The saved draft's text, which the submit sends.
+      let sentText: String
+      let text: String
+      let attachments: [ComposerAttachment]
+    }
     /// A chip-tap `session.create` is in flight (r11): the agent refused the session-less
     /// `model.options`, so the picker needs a session before the first send.
     var isCreatingPickerSession: Bool
@@ -1051,6 +1062,7 @@ public struct ChatFeature {
       self.pendingReasoningPick = nil
       self.firstSendPhase = nil
       self.firstSendDraft = nil
+      self.firstSendLateEdits = nil
       self.isCreatingPickerSession = false
       self.hasReplayedBranchSeed = false
       self.pendingBranchSeed = nil
@@ -3070,6 +3082,7 @@ public struct ChatFeature {
         } else {
           state.composerText = ""
           state.attachments = []
+          restoreFirstSendLateEdits(&state)
         }
         return .none
 
@@ -3083,6 +3096,7 @@ public struct ChatFeature {
           reparkDrainingEntry(into: &state)
         } else {
           for index in state.attachments.indices { state.attachments[index].uploadState = .failed(message) }
+          restoreFirstSendLateEdits(&state)
         }
         // The attachment-submit path wrote the turn anchor; a failed upload never starts a
         // turn, so clear it — keeping every `setTurnAnchor` paired with a clear (mirrors
@@ -3102,6 +3116,7 @@ public struct ChatFeature {
           reparkDrainingEntry(into: &state)
         } else {
           for index in state.attachments.indices { state.attachments[index].uploadState = .failed("Attachments not supported") }
+          restoreFirstSendLateEdits(&state)
         }
         // Client-side turn end (the submit was aborted; no server event will follow): emit
         // `runningChanged(false)` so a DETACHED slot waiting on the turn is torn down
@@ -6709,24 +6724,38 @@ public struct ChatFeature {
       return routeReasoningPick(effort, sessionID: sessionID, advancesFirstSend: true, state: &state)
     }
     // Everything is in place: hand the draft SAVED AT THE TAP to the ONE submit pipeline.
-    // The composer stayed editable meanwhile, so the saved draft goes back into it first —
+    // The composer stayed editable meanwhile, so the saved draft goes into it for the submit —
     // `submitDraft`'s composer path clears it on success and keeps it for a retry on failure,
-    // exactly as for any other send. `isSending` is released first — `submitDraft` sets it
-    // again on every path that sends — and `canSend` re-checks the remaining gates (a paste
-    // still loading just stops here with the draft and the session kept for the next tap).
+    // exactly as for any other send — and anything typed or attached since the tap is held
+    // aside (`firstSendLateEdits`) and comes back once the submit no longer needs the
+    // composer: at once for a text/slash submit (it clears the composer synchronously), on
+    // the upload's success or failure for an attachment submit. `isSending` is released first
+    // — `submitDraft` sets it again on every path that sends — and `canSend` re-checks the
+    // remaining gates (a paste still loading just stops here, draft and session kept).
     let draft = state.firstSendDraft
     state.firstSendPhase = nil
     state.firstSendDraft = nil
     state.isSending = false
     guard let draft else { return .none }
+    let edited = state.composerText.trimmingCharacters(in: .whitespacesAndNewlines) != draft.text
+      || state.attachments != draft.attachments
+    state.firstSendLateEdits = edited
+      ? State.FirstSendLateEdits(
+        sentText: draft.text, text: state.composerText, attachments: state.attachments
+      ) : nil
     state.composerText = draft.text
     state.attachments = draft.attachments
-    guard state.canSend else { return .none }
+    guard state.canSend else {
+      restoreFirstSendLateEdits(&state)
+      return .none
+    }
     let bargeIn = stopReadAloudPlayback(&state, bargeIn: true)
-    return .merge(bargeIn, submitDraft(
+    let submit = submitDraft(
       text: draft.text, attachments: draft.attachments, fromQueue: false,
       sessionID: sessionID, state: &state
-    ))
+    )
+    if draft.attachments.isEmpty { restoreFirstSendLateEdits(&state) }
+    return .merge(bargeIn, submit)
   }
 
   /// A first send stopped before its submit (r11): the saved draft is dropped, but if the
@@ -6739,6 +6768,32 @@ public struct ChatFeature {
     else { return }
     state.composerText = draft.text
     state.attachments = draft.attachments
+  }
+
+  /// Puts the edits held aside during a first send's submit (`firstSendLateEdits`) back into
+  /// the composer. After a submit that cleared the composer they return minus the text that
+  /// was just sent (typing on after the tap leaves only the new words); if the composer still
+  /// holds the (failed or refused) saved draft, the two merge so neither is lost: the late
+  /// text wins when it already contains the draft's text (the usual "kept typing"), else it
+  /// follows the draft's; late attachments join the draft's. No-op when none is held.
+  private func restoreFirstSendLateEdits(_ state: inout State) {
+    guard let late = state.firstSendLateEdits else { return }
+    state.firstSendLateEdits = nil
+    let current = state.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
+    let lateText = late.text.trimmingCharacters(in: .whitespacesAndNewlines)
+    if current.isEmpty {
+      // Sent: keep only what was not part of it.
+      state.composerText = lateText.hasPrefix(late.sentText)
+        ? String(lateText.dropFirst(late.sentText.count))
+          .trimmingCharacters(in: .whitespacesAndNewlines)
+        : late.text
+    } else if lateText.contains(current) {
+      state.composerText = late.text
+    } else if !lateText.isEmpty {
+      state.composerText = current + "\n\n" + late.text
+    }
+    let present = Set(state.attachments.map(\.id))
+    state.attachments += late.attachments.filter { !present.contains($0.id) }
   }
 
   /// Picks held for the first send, routed as plain picks once a session exists without a send
