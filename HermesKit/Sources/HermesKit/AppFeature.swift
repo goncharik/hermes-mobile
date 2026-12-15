@@ -1578,6 +1578,11 @@ public struct AppFeature {
       state.liveChat?.attachments = []
       if focusesComposer {
         state.liveChat?.requestComposerFocus()
+      } else {
+        // Withdraw any one-shot request still pending from an earlier seat (a prefilled
+        // "Ask agent" never surfaced its token): the cleared draft would otherwise turn the
+        // chat pristine and raise the keyboard over a camera/photos/dictation launch.
+        state.liveChat?.composerFocusRequest = nil
       }
       if state.isChatDetached {
         state.path.append(ChatScreen.State(sessionKey: chat.sessionKey))

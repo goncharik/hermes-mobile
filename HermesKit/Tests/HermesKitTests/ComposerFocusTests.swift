@@ -347,6 +347,62 @@ struct ComposerFocusTests {
     #expect(store.state.liveChat?.composerFocusToken == nil)
   }
 
+  /// A launch-action intent that REUSES a seat withdraws a request left pending by a
+  /// prefilled "Ask agent" chat: clearing the draft makes the chat pristine, and the stale
+  /// request must not then raise the keyboard over the camera (compact).
+  @Test func launchActionIntentOnAReusedAskAgentSeatDoesNotFocusInCompact() async {
+    let store = TestStore(
+      initialState: AppFeature.State(home: SessionListFeature.State(connection: connection))
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.uuid = .incrementing
+      $0.attachmentPicker.capturePhoto = { @Sendable in PickedBatch() }
+    }
+    store.exhaustivity = .off
+
+    await store.send(
+      .home(.delegate(.createSession(initialComposerText: PushSetup.installPrompt)))
+    )
+    #expect(store.state.liveChat?.composerFocusRequest != nil)
+    #expect(store.state.liveChat?.composerFocusToken == nil)
+
+    await store.send(.launchIntentReceived(.newChatWithCamera))
+    await store.finish()
+    #expect(store.state.liveChat?.composerText == "")
+    #expect(store.state.liveChat?.isPristineNewChat == true)
+    #expect(store.state.liveChat?.composerFocusRequest == nil)
+    #expect(store.state.liveChat?.composerFocusToken == nil)
+  }
+
+  /// Same rule on the regular-width detail seat, with photos.
+  @Test func launchActionIntentOnAReusedAskAgentSeatDoesNotFocusInRegular() async {
+    var seat = ChatFeature.State(
+      connection: connection, profileName: nil, composerText: PushSetup.installPrompt
+    ).requestingComposerFocus()
+    seat.liveSessionID = "live-new"
+    seat.status = .ready
+    let store = TestStore(
+      initialState: AppFeature.State(
+        home: SessionListFeature.State(connection: connection), liveChat: seat, layout: .regular
+      )
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.uuid = .incrementing
+      $0.attachmentPicker.pickPhotos = { @Sendable in PickedBatch() }
+    }
+    store.exhaustivity = .off
+    #expect(store.state.liveChat?.composerFocusToken == nil)
+
+    await store.send(.launchIntentReceived(.newChatWithPhotos))
+    await store.finish()
+    #expect(store.state.liveChat?.liveSessionID == "live-new")
+    #expect(store.state.liveChat?.composerText == "")
+    #expect(store.state.liveChat?.composerFocusRequest == nil)
+    #expect(store.state.liveChat?.composerFocusToken == nil)
+  }
+
   /// Behind the re-auth modal the chat seats but never raises a keyboard the user can't use.
   @Test func intentUnderReauthDoesNotFocus() async {
     let store = TestStore(
