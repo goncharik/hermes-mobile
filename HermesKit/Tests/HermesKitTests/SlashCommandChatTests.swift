@@ -136,10 +136,11 @@ struct SlashCommandChatTests {
     #expect(catalogCalls.value == 1)
   }
 
-  @Test func freshSessionCreateFetchesCatalog() async {
-    // A brand-new chat resolves through `session.create` (no hydrate ever fires), so the
-    // catalog fetch rides the create result — otherwise a fresh chat would have no slash
-    // panel until the first foreground re-hydrate.
+  @Test func freshChatFetchesCatalogSessionlessOnOpen() async {
+    // A brand-new chat has no session until its first send (r11) and never hydrates, so the
+    // catalog is fetched on `.ready` WITHOUT a `session_id` — otherwise a fresh chat would
+    // have no slash panel until the first foreground re-hydrate.
+    let catalogParams = LockIsolated<JSONValue?>(nil)
     let store = TestStore(initialState: ChatFeature.State(connection: conn)) {
       ChatFeature()
     } withDependencies: {
@@ -148,25 +149,23 @@ struct SlashCommandChatTests {
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.continuousClock = ImmediateClock()
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.send = { @Sendable method, _ in
-        if method == "commands.catalog" { return Self.catalogPayload }
-        return .object([
-          "session_id": .string("live123"),
-          "stored_session_id": .string("stored123"),
-          "message_count": .number(0),
-        ])
+      $0.hermesGateway.send = { @Sendable method, params in
+        if method == "commands.catalog" {
+          catalogParams.setValue(params)
+          return Self.catalogPayload
+        }
+        Issue.record("unexpected \(method) on open")
+        return .object([:])
       }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
     await store.send(.gatewayEvent(.ready))
-    await store.receive(\.sessionResult.success) {
-      $0.liveSessionID = "live123"
-      $0.storedSessionID = "stored123"
-    }
     await store.receive(\.commandCatalogLoaded) {
       $0.commandCatalog = Self.expectedCatalog
     }
+    #expect(store.state.liveSessionID == nil)
+    #expect(catalogParams.value == .object([:]))
     await store.send(.teardown)
   }
 

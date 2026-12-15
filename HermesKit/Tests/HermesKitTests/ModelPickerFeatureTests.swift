@@ -123,6 +123,74 @@ struct ModelPickerFeatureTests {
     }
   }
 
+  // MARK: - Before the first send (r11)
+
+  /// A new chat has no session yet: the load goes out with the profile and no `session_id`.
+  @Test func sessionlessLoadCarriesOnlyTheProfile() async {
+    let sent = LockIsolated<[JSONValue]>([])
+    let payload = payload
+    let store = TestStore(initialState: ModelPickerFeature.State(sessionID: nil, profile: "work")) {
+      ModelPickerFeature()
+    } withDependencies: {
+      $0.preferences = .inMemory()
+      $0.hermesGateway.send = { @Sendable _, params in
+        sent.withValue { $0.append(params) }
+        return payload
+      }
+    }
+
+    await store.send(.task)
+    await store.receive(\.modelOptionsResponse.success) {
+      $0.options = self.decodedOptions
+    }
+    #expect(sent.value == [.object(["explicit_only": .bool(true), "profile": .string("work")])])
+  }
+
+  /// An agent that wants a session for `model.options` asks the parent for one (the sheet stays
+  /// loading), then reloads scoped to the id it is handed.
+  @Test func refusedSessionlessLoadAsksForASessionThenReloads() async {
+    let sent = LockIsolated<[JSONValue]>([])
+    let payload = payload
+    let store = TestStore(initialState: ModelPickerFeature.State(sessionID: nil)) {
+      ModelPickerFeature()
+    } withDependencies: {
+      $0.preferences = .inMemory()
+      $0.hermesGateway.send = { @Sendable _, params in
+        sent.withValue { $0.append(params) }
+        if params["session_id"] == nil { throw GatewayError.server("invalid_params") }
+        return payload
+      }
+    }
+
+    await store.send(.task)
+    await store.receive(\.modelOptionsResponse.failure)
+    await store.receive(\.delegate.sessionRequired)
+    #expect(store.state.isLoading)
+
+    await store.send(.sessionCreated("live1")) {
+      $0.sessionID = "live1"
+    }
+    await store.receive(\.modelOptionsResponse.success) {
+      $0.options = self.decodedOptions
+    }
+    #expect(sent.value.last == .object(["session_id": .string("live1"), "explicit_only": .bool(true)]))
+  }
+
+  /// A scoped load's refusal is a plain load error — only a session-less one asks for a session.
+  @Test func scopedLoadRefusalIsALoadError() async {
+    let store = TestStore(initialState: ModelPickerFeature.State(sessionID: "live")) {
+      ModelPickerFeature()
+    } withDependencies: {
+      $0.preferences = .inMemory()
+      $0.hermesGateway.send = { @Sendable _, _ in throw GatewayError.server("invalid_params") }
+    }
+
+    await store.send(.task)
+    await store.receive(\.modelOptionsResponse.failure) {
+      $0.error = "invalid_params"
+    }
+  }
+
   // MARK: - Persisted toggles
 
   @Test func providerHeaderTogglesCollapseAndPersists() async {

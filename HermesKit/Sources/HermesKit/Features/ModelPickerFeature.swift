@@ -4,7 +4,8 @@ import Foundation
 /// The model + reasoning-effort picker sheet (#81, redesigned for #130), presented by
 /// `ChatFeature` as an `@Presents` / `.ifLet` child (`ChatFeature.State.modelPicker`).
 ///
-/// Owns only what is the sheet's own: the session-scoped `model.options` load (sent with
+/// Owns only what is the sheet's own: the session-scoped (session-less before a new chat's
+/// first send, r11) `model.options` load (sent with
 /// `explicit_only: true` — configured providers only, desktop `model-options.ts` parity; older
 /// gateways read the param via `params.get` and ignore it), the inline `config.set` failure
 /// text (`applyError`, written by the parent), and the two device-local display prefs —
@@ -19,8 +20,12 @@ import Foundation
 public struct ModelPickerFeature {
   @ObservableState
   public struct State: Equatable {
-    /// The chat's live session id at open — the `model.options` scope.
-    public var sessionID: String
+    /// The chat's live session id — the `model.options` scope. Nil for a new chat before its
+    /// first send (r11): the chat has no server session yet, so the load goes out without
+    /// `session_id` (profile-scoped). If the agent refuses that, the sheet asks the parent for
+    /// a session (`Delegate.sessionRequired`) and reloads with the id it gets
+    /// (`.sessionCreated`).
+    public var sessionID: String?
     /// The chat slot's profile (`ChatFeature.State.profileName`) at open — sent with
     /// `model.options` so a multi-profile gateway looks in the right profile (#212). Nil
     /// without the profiles API.
@@ -45,7 +50,7 @@ public struct ModelPickerFeature {
     public var isLoading: Bool { options == nil && error == nil }
 
     public init(
-      sessionID: String,
+      sessionID: String?,
       profile: String? = nil,
       options: ModelOptions? = nil,
       error: String? = nil,
@@ -111,11 +116,18 @@ public struct ModelPickerFeature {
     case starButtonTapped(FavoriteModel)
     /// The sheet appeared: load the prefs and fetch `model.options` (once per presentation).
     case task
+    /// The parent created the session a session-less load was refused for (r11): reload
+    /// `model.options` scoped to it.
+    case sessionCreated(String)
+
 
     @CasePathable
     public enum Delegate: Equatable, Sendable {
       case modelSelected(model: String, provider: String?)
       case reasoningSelected(String)
+      /// A session-less `model.options` was refused (`GatewayError.isSessionRequiredRefusal`):
+      /// the parent creates the session, then sends `.sessionCreated` (or writes `error`).
+      case sessionRequired
     }
   }
 
@@ -146,8 +158,18 @@ public struct ModelPickerFeature {
         return .none
 
       case let .modelOptionsResponse(.failure(error)):
+        // A new chat's session-less load the agent won't serve without a session (r11): stay
+        // loading while the parent creates one — the only pre-send path that does.
+        if state.sessionID == nil, error.isSessionRequiredRefusal {
+          return .send(.delegate(.sessionRequired))
+        }
         state.error = error.message
         return .none
+
+      case let .sessionCreated(sessionID):
+        state.sessionID = sessionID
+        state.error = nil
+        return load(state)
 
       case let .modelRowTapped(model, providerSlug):
         return .send(.delegate(.modelSelected(model: model, provider: providerSlug)))
@@ -177,27 +199,32 @@ public struct ModelPickerFeature {
         guard state.options == nil, state.error == nil else { return .none }
         state.collapsedProviders = preferences.loadCollapsedModelProviders()
         state.favorites = preferences.loadFavoriteModels()
-        let sessionID = state.sessionID
-        let profile = state.profile
-        return .run { [gateway] send in
-          do {
-            let result = try await gateway.send("model.options", GatewayParams.session(
-              "model.options", sessionID: sessionID, profile: profile,
-              ["explicit_only": .bool(true)]
-            ))
-            if let options = result.decoded(ModelOptions.self) {
-              await send(.modelOptionsResponse(.success(options)))
-            } else {
-              await send(.modelOptionsResponse(.failure(.server("Malformed model.options result"))))
-            }
-          } catch let error as GatewayError {
-            await send(.modelOptionsResponse(.failure(error)))
-          } catch {
-            await send(.modelOptionsResponse(.failure(.disconnected)))
-          }
-        }
-        .cancellable(id: CancelID.load, cancelInFlight: true)
+        return load(state)
       }
     }
+  }
+
+  /// The one `model.options` fetch: scoped to the session when there is one, else session-less
+  /// with only the profile (`GatewayParams.sessionless`, r11).
+  private func load(_ state: State) -> Effect<Action> {
+    let fields: [String: JSONValue] = ["explicit_only": .bool(true)]
+    let params = state.sessionID.map {
+      GatewayParams.session("model.options", sessionID: $0, profile: state.profile, fields)
+    } ?? GatewayParams.sessionless("model.options", profile: state.profile, fields)
+    return .run { [gateway] send in
+      do {
+        let result = try await gateway.send("model.options", params)
+        if let options = result.decoded(ModelOptions.self) {
+          await send(.modelOptionsResponse(.success(options)))
+        } else {
+          await send(.modelOptionsResponse(.failure(.server("Malformed model.options result"))))
+        }
+      } catch let error as GatewayError {
+        await send(.modelOptionsResponse(.failure(error)))
+      } catch {
+        await send(.modelOptionsResponse(.failure(.disconnected)))
+      }
+    }
+    .cancellable(id: CancelID.load, cancelInFlight: true)
   }
 }

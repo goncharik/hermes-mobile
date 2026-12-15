@@ -190,6 +190,13 @@ bullets below are the compressed rules.
   && (storedSessionID == nil || hasHydrated)`), never view-derived. `hasHydrated` is set on
   `applyActivate` AND the `session.create` handshake so a resumed chat waiting on history
   never flashes the hero; `ChatEmptyHeroView` is display-only with ONE tagline constant.
+- **A new plain chat creates its server session on the FIRST SEND, never on open (r11)**:
+  `.ready` sends only the session-less `commands.catalog`; `needsFirstCreate` (`status == .ready
+  && liveSessionID == nil && isUnpromptedNewChat`) is the ONE exception to `canSend`'s live-id
+  gate (branches and resumed chats never qualify). The send runs `session.create` → (catalog for a
+  command-shaped draft) → pending model / effort picks through the normal pick routing, each
+  awaited → `submitDraft`; any failure stops it with the draft kept. Session-less params come
+  from `GatewayParams.sessionless`. Details: `docs/features/model-picker.md`.
 - **The chat column is capped at `ChatLayout.readableMaxWidth` (760) on the OUTER
   container only** — `.frame(maxWidth:)` + `.frame(maxWidth: .infinity)` on `ChatView`'s
   outer `VStack`; phone widths are below it (compact unchanged); never on table cells
