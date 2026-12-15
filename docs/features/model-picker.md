@@ -40,6 +40,10 @@ answer stops the send: the usual rollback + banner (an effort pick that never we
 back with the model), the composer and attachments kept, the created session kept for the retry
 (which then sends on it, no second create). The #81 rollback and the 4002 latch apply unchanged.
 `selectModel` / `selectReasoning` refuse while the first send runs (`firstSendPhase`).
+The draft is saved at the Send tap (`firstSendDraft`, r11#04): the composer stays editable while
+the pipeline runs, so the submit puts the saved text + attachments back into the composer and
+sends THEM — anything typed, attached or cleared meanwhile never changes the first prompt (late
+edits are replaced). A stop before the submit refills an emptied composer from the saved draft.
 Any stop of the first send (a failed create too) emits the id-less `Delegate.firstSendStopped`:
 a compact chat popped while the send was in flight was kept alive by `isSending`, so `AppFeature`
 then tears the detached slot down (`teardownSlot`, same `hasQueuedWork` guard as

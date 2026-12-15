@@ -750,6 +750,10 @@ public struct ChatFeature {
     /// write → the pending effort write → `submitDraft`. `isSending` holds the composer for the
     /// whole run; this says which step's result advances it (`.firstSendAdvance`).
     var firstSendPhase: FirstSendPhase?
+    /// The draft as it stood when Send was tapped on a new chat's first send (r11): the
+    /// composer stays editable while the session is created, so the pipeline submits THIS,
+    /// never a later read of the composer. Set with `firstSendPhase`, taken at the submit.
+    var firstSendDraft: FirstSendDraft?
     /// A chip-tap `session.create` is in flight (r11): the agent refused the session-less
     /// `model.options`, so the picker needs a session before the first send.
     var isCreatingPickerSession: Bool
@@ -757,6 +761,11 @@ public struct ChatFeature {
     struct PendingModelPick: Equatable, Sendable {
       let model: String
       let providerSlug: String?
+    }
+
+    struct FirstSendDraft: Equatable, Sendable {
+      let text: String
+      let attachments: [ComposerAttachment]
     }
 
     enum FirstSendPhase: Equatable, Sendable {
@@ -1041,6 +1050,7 @@ public struct ChatFeature {
       self.pendingModelPick = nil
       self.pendingReasoningPick = nil
       self.firstSendPhase = nil
+      self.firstSendDraft = nil
       self.isCreatingPickerSession = false
       self.hasReplayedBranchSeed = false
       self.pendingBranchSeed = nil
@@ -1975,9 +1985,9 @@ public struct ChatFeature {
         guard state.firstSendPhase == .creating else { return .none }
         // A command-shaped draft routes by the catalog (#36), so when the open-time
         // session-less fetch brought none, load it for the new session FIRST and route after.
-        let text = state.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
-        let waitsForCatalog = SlashSuggestionFilter.isCommandShaped(text)
-          && state.attachments.isEmpty
+        let draft = state.firstSendDraft
+        let waitsForCatalog = SlashSuggestionFilter.isCommandShaped(draft?.text ?? "")
+          && draft?.attachments.isEmpty == true
           && state.commandCatalog == nil && !state.commandsUnsupported
         let bookkeeping = applySessionCreated(handle, fetchCatalog: !waitsForCatalog, into: &state)
         guard waitsForCatalog else { return .merge(bookkeeping, advanceFirstSend(&state)) }
@@ -1992,6 +2002,7 @@ public struct ChatFeature {
         // No session, no row, no submit: the draft and the pending picks stay for a retry
         // (the next tap runs the create again). Never retried automatically.
         state.firstSendPhase = nil
+        keepFirstSendDraft(&state)
         state.isSending = false
         state.errorBanner = error.isDisconnected || error == .notConnected || error.isTimedOut
           ? "Couldn’t start the chat — the connection dropped. Try again."
@@ -2174,9 +2185,15 @@ public struct ChatFeature {
           // open. `isSending` holds the composer (one create per tap); the draft and the
           // attachments stay put until `submitDraft` takes them, so a failed create loses
           // nothing. Same params as the old open-time create: the slot's profile only.
+          // The draft is saved NOW: what goes out is the composer as it was on this tap,
+          // whatever is typed, attached or cleared while the session is created.
           state.isSending = true
           state.errorBanner = nil
           state.firstSendPhase = .creating
+          state.firstSendDraft = State.FirstSendDraft(
+            text: state.composerText.trimmingCharacters(in: .whitespacesAndNewlines),
+            attachments: state.attachments
+          )
           let profile = state.profileName
           return .run { [gateway] send in
             await send(.firstSendCreated(createSessionRPC(fields: [:], profile: profile, gateway: gateway)))
@@ -6674,6 +6691,7 @@ public struct ChatFeature {
   private func advanceFirstSend(_ state: inout State) -> Effect<Action> {
     guard let phase = state.firstSendPhase, let sessionID = state.liveSessionID else {
       state.firstSendPhase = nil
+      state.firstSendDraft = nil
       state.isSending = false
       return .none
     }
@@ -6690,19 +6708,37 @@ public struct ChatFeature {
       state.firstSendPhase = .applyingReasoning
       return routeReasoningPick(effort, sessionID: sessionID, advancesFirstSend: true, state: &state)
     }
-    // Everything is in place: hand the draft to the ONE submit pipeline. `isSending` is
-    // released first — `submitDraft` sets it again on every path that sends — and `canSend`
-    // re-checks the composer, which stayed live (a paste still loading, or a draft emptied
-    // meanwhile, just stops here with the session kept for the next tap).
+    // Everything is in place: hand the draft SAVED AT THE TAP to the ONE submit pipeline.
+    // The composer stayed editable meanwhile, so the saved draft goes back into it first —
+    // `submitDraft`'s composer path clears it on success and keeps it for a retry on failure,
+    // exactly as for any other send. `isSending` is released first — `submitDraft` sets it
+    // again on every path that sends — and `canSend` re-checks the remaining gates (a paste
+    // still loading just stops here with the draft and the session kept for the next tap).
+    let draft = state.firstSendDraft
     state.firstSendPhase = nil
+    state.firstSendDraft = nil
     state.isSending = false
+    guard let draft else { return .none }
+    state.composerText = draft.text
+    state.attachments = draft.attachments
     guard state.canSend else { return .none }
     let bargeIn = stopReadAloudPlayback(&state, bargeIn: true)
-    let text = state.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
     return .merge(bargeIn, submitDraft(
-      text: text, attachments: state.attachments, fromQueue: false,
+      text: draft.text, attachments: draft.attachments, fromQueue: false,
       sessionID: sessionID, state: &state
     ))
+  }
+
+  /// A first send stopped before its submit (r11): the saved draft is dropped, but if the
+  /// composer was emptied meanwhile it comes back there, so the stopped send loses nothing.
+  private func keepFirstSendDraft(_ state: inout State) {
+    defer { state.firstSendDraft = nil }
+    guard let draft = state.firstSendDraft,
+      state.composerText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+      state.attachments.isEmpty
+    else { return }
+    state.composerText = draft.text
+    state.attachments = draft.attachments
   }
 
   /// Picks held for the first send, routed as plain picks once a session exists without a send
@@ -6728,6 +6764,7 @@ public struct ChatFeature {
     guard state.firstSendPhase == .applyingModel || state.firstSendPhase == .applyingReasoning
     else { return .none }
     state.firstSendPhase = nil
+    keepFirstSendDraft(&state)
     state.isSending = false
     if state.pendingReasoningPick != nil {
       state.pendingReasoningPick = nil
