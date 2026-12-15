@@ -40,6 +40,10 @@ answer stops the send: the usual rollback + banner (an effort pick that never we
 back with the model), the composer and attachments kept, the created session kept for the retry
 (which then sends on it, no second create). The #81 rollback and the 4002 latch apply unchanged.
 `selectModel` / `selectReasoning` refuse while the first send runs (`firstSendPhase`).
+Any stop of the first send (a failed create too) emits the id-less `Delegate.firstSendStopped`:
+a compact chat popped while the send was in flight was kept alive by `isSending`, so `AppFeature`
+then tears the detached slot down (`teardownSlot`, same `hasQueuedWork` guard as
+`runningChanged(false)`); a chat still on screen is untouched.
 
 If the agent refuses the session-less `model.options` (`GatewayError.isSessionRequiredRefusal`:
 invalid params / not found), the sheet stays loading and sends `.delegate(.sessionRequired)`;

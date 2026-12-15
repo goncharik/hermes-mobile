@@ -1108,6 +1108,16 @@ public struct AppFeature {
         else { return listUpdate }
         return .concatenate(listUpdate, teardownSlot())
 
+      case .liveChat(.delegate(.firstSendStopped)):
+        // A new chat's first send (r11) failed before any turn started. If the user popped
+        // during it, `chatViewDisappeared` kept the slot alive (`isSending` was set); now that
+        // nothing runs, apply the same detached-slot policy as `runningChanged(false)` above —
+        // it can't come through there, since a failed create leaves no session id. A slot
+        // still on screen is untouched (the draft stays for the retry).
+        guard state.isChatDetached, let chat = state.liveChat, !chat.isRunning, !chat.hasQueuedWork
+        else { return .none }
+        return teardownSlot()
+
       case let .liveChat(.delegate(.removeSession(removal))):
         // The open chat's ⋯ menu Archive/Delete was CONFIRMED. The round-trip runs HERE,
         // not in the slot: navigating away or picking another chat clears `liveChat`, and
