@@ -5,7 +5,7 @@
 # Usage:
 #   scripts/run-sim.sh [simulator name]
 # Env:
-#   SIM_NAME                 simulator to use (default: "iPhone 17 Pro")
+#   SIM_NAME                 simulator to use (default: "iPhone 18 Pro")
 #   HERMES_DEFAULT_SERVER_URL  baked into the Debug build at generate time (optional)
 #
 set -euo pipefail
@@ -14,7 +14,7 @@ cd "$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SCHEME="HermesMobile"
 WORKSPACE="HermesMobile.xcworkspace"
 BUNDLE_ID="me.honcharenko.HermesMobile"
-SIM_NAME="${1:-${SIM_NAME:-iPhone 17 Pro}}"
+SIM_NAME="${1:-${SIM_NAME:-iPhone 18 Pro}}"
 
 # Tuist only forwards TUIST_-prefixed env vars to the manifest, so translate.
 [ -d "$WORKSPACE" ] || TUIST_SERVER_URL="${HERMES_DEFAULT_SERVER_URL:-}" tuist generate --no-open

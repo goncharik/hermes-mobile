@@ -424,10 +424,11 @@ final class MarkdownTableLayoutTests: XCTestCase {
     XCTAssertTrue(Self.rule(for: ltr, .leftToRight))
   }
 
-  /// The `.mask` half. Only the `HStack` mirrors on its own; `LinearGradient`'s `.leading` /
-  /// `.trailing` unit points do not, so without the explicit reversal the RTL ramp ran opaque at
-  /// the table's edge and transparent 24pt inside it — a hard cut plus a see-through band across
-  /// the columns. Asserted on alpha sampled from the rendered mask, in both directions.
+  /// The `.mask` half. The mask is pinned to `.leftToRight` and placed physically from the
+  /// caller's direction, because how much of it SwiftUI mirrors differs by OS (iOS 26 mirrors the
+  /// `HStack` only, iOS 27.2 mirrors the `LinearGradient` too). This proves the ramp sits at the
+  /// logical trailing edge in both directions — transparent at the table's edge, opaque 24pt
+  /// inside it — on alpha sampled from the rendered mask.
   @MainActor
   func testFadeMaskSitsAtTheLogicalTrailingEdge() throws {
     // x = 1 is the outermost pixel of the fade in RTL; x = 98 is its counterpart in LTR.

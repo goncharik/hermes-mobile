@@ -150,31 +150,40 @@ struct MarkdownTableView: View {
   /// The fade, as `.mask` content: opaque everywhere except a 24pt ramp at the **logical**
   /// trailing edge, and opaque there too when `isFaded` is false.
   ///
-  /// Only *half* of this mirrors by itself, which is why the direction has to be passed in
+  /// Laid out in **physical** coordinates (the subtree is pinned to `.leftToRight`) and placed
+  /// by the caller's direction, because how much of it SwiftUI mirrors by itself differs by OS
   /// (measured, 100pt wide, alpha sampled off the rendered mask):
   ///
-  /// - the `HStack` **does** mirror, so under `.rightToLeft` the ramp's 24pt slot correctly
-  ///   moves to the physical left — the logical trailing edge;
-  /// - `LinearGradient`'s `.leading`/`.trailing` unit points **do not**, so inside that slot the
-  ///   ramp still ran left→right: opaque at the outer edge and transparent 24pt *inside* it,
-  ///   i.e. a hard cut at the table's edge plus a transparent band across its columns (alpha
-  ///   228 at x=1 where the fade belongs, 255 everywhere it does not).
+  /// - iOS 26: the `HStack` mirrors but `LinearGradient`'s `.leading`/`.trailing` unit points
+  ///   do not, so an un-reversed RTL ramp ran opaque at the outer edge and transparent 24pt
+  ///   *inside* it — a hard cut at the table's edge plus a transparent band across its columns;
+  /// - iOS 27.2: the gradient mirrors too, so the stop reversal that fixed iOS 26 flipped it
+  ///   back into that same hard cut (alpha 250 at x=0, 5 at x=23).
   ///
-  /// Reversing the stops in RTL puts the opaque end back against the content. Extracted from
-  /// `body` so `testFadeMaskSitsAtTheLogicalTrailingEdge` can render exactly this. Both halves
-  /// fill explicitly so neither half's alpha can depend on an ambient `foregroundStyle`.
+  /// With mirroring switched off for the mask, neither OS's behaviour matters: the ramp goes on
+  /// the physical left in RTL (the logical trailing edge), transparent at the outer edge.
+  /// Extracted from `body` so `testFadeMaskSitsAtTheLogicalTrailingEdge` can render exactly
+  /// this. Both halves fill explicitly so neither half's alpha can depend on an ambient
+  /// `foregroundStyle`.
   @ViewBuilder
   static func trailingFadeMask(isFaded: Bool, layoutDirection: LayoutDirection) -> some View {
-    let stops: [Color] = [.black, .black.opacity(isFaded ? 0 : 1)]
-    HStack(spacing: 0) {
-      Rectangle().fill(Color.black)
-      LinearGradient(
-        colors: layoutDirection == .rightToLeft ? stops.reversed() : stops,
-        startPoint: .leading,
-        endPoint: .trailing
-      )
-      .frame(width: trailingFadeWidth)
+    let edge = Color.black.opacity(isFaded ? 0 : 1)
+    Group {
+      if layoutDirection == .rightToLeft {
+        HStack(spacing: 0) {
+          LinearGradient(colors: [edge, .black], startPoint: .leading, endPoint: .trailing)
+            .frame(width: trailingFadeWidth)
+          Rectangle().fill(Color.black)
+        }
+      } else {
+        HStack(spacing: 0) {
+          Rectangle().fill(Color.black)
+          LinearGradient(colors: [.black, edge], startPoint: .leading, endPoint: .trailing)
+            .frame(width: trailingFadeWidth)
+        }
+      }
     }
+    .environment(\.layoutDirection, .leftToRight)
   }
 
   /// Pure scroll-geometry rule behind the trailing fade: is there still content past the
@@ -187,8 +196,8 @@ struct MarkdownTableView: View {
   /// already at `contentOffset.x == 126.7` — parked against the right, with every hidden column
   /// to the **left**. A "trailing means larger x" rule therefore answers backwards there: no
   /// fade while the whole rest of the table is waiting off-screen, then a fade once the user has
-  /// panned to the end. The `.mask` mirrors only halfway by itself and needs the direction too
-  /// — see ``trailingFadeMask(isFaded:layoutDirection:)``.
+  /// panned to the end. The `.mask` needs the direction too: it is pinned to `.leftToRight` and
+  /// placed from the caller's direction — see ``trailingFadeMask(isFaded:layoutDirection:)``.
   ///
   /// Takes the whole `visibleRect` — the framework's own answer to "which part of the content is
   /// on screen" — rather than `contentOffset.x + containerSize.width`, so the rule keeps asking

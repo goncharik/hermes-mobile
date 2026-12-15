@@ -63,17 +63,11 @@ make snapshot-record  # re-record SwiftUI snapshot baselines
   date so the images are deterministic. Session-list snapshots also pin the section
   calendar via `SessionListFeature.State(calendar:)` (UTC, `en_US`, Monday-first), or the
   date-section headers would follow the simulator's time zone and week start;
-  `deviceImage(height:)` renders a list taller than one screen. The suite passes clean
-  (411 of 411) on iOS 26 / iPhone 17 Pro, so any failure is a real signal; a PR that
+  `deviceImage(height:)` renders a list taller than one screen. On iPhone 18 Pro / iOS 27.2
+  `make snapshot` is clean (429 of 429), so any failure is a real signal; a PR that
   changes a view re-records that view's baselines itself. If a future runtime drifts
   again, judge by render size first (a size mismatch is a real regression; equal size with
   a small pixel residual is drift), and land the re-record as its own commit.
-- **Tests that read the accessibility tree** (finding a SwiftUI control by label, as
-  `ApprovalCardLayoutTests` and `ConnectionFailedControlsTests` do) call
-  `AccessibilityRuntime.enable()` from `SnapshotTestSupport.swift` in `setUp`. SwiftUI
-  builds a hosted view's tree only while the simulator's accessibility runtime is on, and a
-  plain (non-UI) test run doesn't reliably turn it on: under Xcode 27.2 the tree came back
-  empty and every lookup returned nil.
 - **Widget snapshots** compile `HermesWidgets/Sources/Views/**` straight into
   `HermesMobileTests` (an app extension can't be imported) and bundle
   `HermesWidgets/Resources` for the glyph. `widgetRenderingMode` is read-only, so the tinted
