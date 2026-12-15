@@ -6672,10 +6672,13 @@ public struct ChatFeature {
   /// (`.firstSendAdvance`) — then the normal `submitDraft` (attachments upload first, then
   /// `prompt.submit` / the slash route) on the new live id.
   private func advanceFirstSend(_ state: inout State) -> Effect<Action> {
-    guard let phase = state.firstSendPhase, let sessionID = state.liveSessionID else {
+    guard let phase = state.firstSendPhase else { return .none }
+    guard let sessionID = state.liveSessionID else {
+      // The session went away under the send: stop like a failed create, so a detached
+      // slot is torn down (r11#03).
       state.firstSendPhase = nil
       state.isSending = false
-      return .none
+      return .send(.delegate(.firstSendStopped))
     }
     if phase != .applyingModel, phase != .applyingReasoning, let pick = state.pendingModelPick {
       state.pendingModelPick = nil
@@ -6696,7 +6699,14 @@ public struct ChatFeature {
     // meanwhile, just stops here with the session kept for the next tap).
     state.firstSendPhase = nil
     state.isSending = false
-    guard state.canSend else { return .none }
+    // `canSend` does not look at the socket: a drop while a pick was in flight stops here
+    // too, rather than submitting into a dead socket. Either stop still tells the parent, so
+    // a detached slot is torn down (r11#03).
+    guard state.status == .ready else {
+      state.errorBanner = "Couldn’t start the chat — the connection dropped. Try again."
+      return .send(.delegate(.firstSendStopped))
+    }
+    guard state.canSend else { return .send(.delegate(.firstSendStopped)) }
     let bargeIn = stopReadAloudPlayback(&state, bargeIn: true)
     let text = state.composerText.trimmingCharacters(in: .whitespacesAndNewlines)
     return .merge(bargeIn, submitDraft(
