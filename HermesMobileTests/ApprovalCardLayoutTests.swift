@@ -1151,25 +1151,14 @@ final class ApprovalCardLayoutTests: XCTestCase {
     )
   }
 
-  /// Every labelled element in the accessibility tree, flattened. Containers publish their
-  /// children through `accessibilityElement(at:)`; plain views are walked by `subviews`.
+  /// Every labelled element in the accessibility tree, flattened (`AccessibilityTree`, which
+  /// also switches accessibility on — SwiftUI builds no tree without it).
   ///
   /// The elements themselves, not a snapshot of them, so a caller can also *drive* one —
   /// `accessibilityActivate()` is the only way to flip a SwiftUI control from a test (there is
   /// no `UISwitch`, no `UIButton`: SwiftUI draws them).
   private static func accessibilityObjects(in object: NSObject) -> [NSObject] {
-    var found: [NSObject] = []
-    let count = object.accessibilityElementCount()
-    if count != NSNotFound, count > 0 {
-      for index in 0..<count {
-        guard let child = object.accessibilityElement(at: index) as? NSObject else { continue }
-        if child.accessibilityLabel != nil { found.append(child) }
-        found += accessibilityObjects(in: child)
-      }
-    } else if let view = object as? UIView {
-      for sub in view.subviews { found += accessibilityObjects(in: sub) }
-    }
-    return found
+    AccessibilityTree.objects(in: object)
   }
 
   /// The same walk reduced to what the measuring callers need: each labelled element's label
