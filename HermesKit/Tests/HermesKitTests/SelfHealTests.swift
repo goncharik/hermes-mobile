@@ -630,7 +630,8 @@ struct SelfHealTests {
     return state
   }
 
-  /// The real new-chat handshake (`.ready` → `session.create` → `.sessionResult`) sets it.
+  /// The real new-chat handshake (`.ready`, then the first send's `session.create` →
+  /// `.firstSendCreated`, r11) sets it.
   @Test func newChatHandshakeSetsAwaitsFirstPersist() async {
     #expect(!ChatFeature.State(connection: conn).awaitsFirstPersist)
     let store = TestStore(initialState: ChatFeature.State(connection: conn)) { ChatFeature() } withDependencies: {
@@ -644,7 +645,11 @@ struct SelfHealTests {
     store.exhaustivity = .off(showSkippedAssertions: false)
 
     await store.send(.gatewayEvent(.ready))
-    await store.receive(\.sessionResult.success) {
+    await store.finish()
+    #expect(!store.state.awaitsFirstPersist) // no session yet, so nothing awaits a row
+    await store.send(.binding(.set(\.composerText, "hi")))
+    await store.send(.composerSubmitted)
+    await store.receive(\.firstSendCreated.success) {
       $0.liveSessionID = "fresh-live"
       $0.storedSessionID = "fresh-key"
     }

@@ -1826,11 +1826,10 @@ public struct AppFeature {
   /// under the list's currently-selected profile, with no surfaced failure. "New session"
   /// over such a seat resets the composer instead of redialling.
   ///
-  /// The banner clause is what keeps the shortcut honest: a seat whose `session.create`
-  /// failed keeps `liveSessionID == nil` with `hasRequestedSession` still true, so it can
-  /// neither send nor retry until the socket drops — a composer reset would leave the user
-  /// tapping "New session" on a dead chat. Any other banner sends it down the same real
-  /// refill, which costs one redial and clears the failure.
+  /// The banner clause is what keeps the shortcut honest: a seat showing a failure (a first
+  /// send whose `session.create` failed — r11 — or a dropped connection) gets the real refill,
+  /// which costs one redial and clears the failure, instead of a composer reset that would
+  /// leave the user tapping "New session" on a chat still showing the error.
   ///
   /// The connection is deliberately NOT compared: it is not part of "which chat the list
   /// would seat", and a same-user re-auth refreshes the list's copy alongside the chat's.

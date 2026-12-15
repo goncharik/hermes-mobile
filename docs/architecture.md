@@ -772,8 +772,11 @@ the DB row lazily on the first prompt. On agents without `_resume_materialize_mi
 `session.resume` of a reaped, never-prompted session answers 4007 "session not found", so the
 heal's own resume failed and an attach in a new untitled chat bannered. `ChatFeature.State
 .awaitsFirstPersist` tracks that window: it starts false and is set by every `session.create`
-handshake (`.sessionResult`) — a new chat, the foreground not-found recreate and the branch
-degrade (a primed branch never handshakes; the #34 branch bookkeeping owns its window). It is
+handshake (`applySessionCreated`) — a new chat's, which runs on its FIRST SEND (r11,
+`.firstSendCreated`; or on a chip tap the agent can't serve session-less,
+`.pickerSessionCreated`), the foreground not-found recreate and the branch degrade
+(`.sessionResult`; a primed branch never handshakes; the #34 branch bookkeeping owns its
+window). Before that send a new chat has no session at all, so there is nothing to heal. It is
 cleared only on positive evidence of a row: the first `message.start`, or a hydrate carrying
 server history or `running == true`. An empty hydrate and a heal's `.liveSessionIDRefreshed`
 keep it, because upstream's `_resume_live_unpersisted` also resumes a still-live row-less

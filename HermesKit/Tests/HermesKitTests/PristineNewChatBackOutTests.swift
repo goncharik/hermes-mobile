@@ -10,8 +10,9 @@ import Testing
 struct PristineNewChatBackOutTests {
   private let connection = ServerConnection(baseURL: URL(string: "http://mac.tailnet:9119")!, token: "tok")
 
-  /// After the `session.create` handshake the pop only tears the idle slot down
-  /// (`persistNow` → `teardown` → `clearLiveChat`). From the pop on the store is EXHAUSTIVE:
+  /// Even after an early `session.create` handshake (a chip-tap create, r11 — a plain open
+  /// creates none) the pop only tears the idle slot down (`persistNow` → `teardown` →
+  /// `clearLiveChat`). From the pop on the store is EXHAUSTIVE:
   /// a received `.home(.setSessionRunning)` (or any other unasserted action or state change)
   /// fails the test, and `home` is never mutated.
   @Test func backingOutOfPristineNewChatAddsNoRowOrGlow() async {

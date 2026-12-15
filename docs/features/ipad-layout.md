@@ -75,17 +75,18 @@ permission/recording/transcription — neither survives a draft reset or a teard
 all three seat decisions below read, so they cannot judge the same seat differently.
 
 `resumesStoredSession` is fixed at init (`resumeStoredID != nil`) and is what makes the
-predicate durable: the seat dials immediately in regular, and its `session.create` handshake
-writes a `stored_session_id` back before any prompt or DB row exists — so `storedSessionID`
-alone stops telling a fresh seat from a resumed session seconds after launch.
+predicate durable: the seat dials immediately in regular but has no server session until its
+first send (r11), and the `session.create` handshake that send runs (or an early chip-tap
+create) writes a `stored_session_id` back before any DB row exists — so `storedSessionID` alone
+cannot tell a fresh seat from a resumed session.
 
 **Narrowing drops a pristine seat.** Regular always keeps a seat in the detail column, and
 pushing an unused one onto the stack would land the user on an empty chat with a Back button
 instead of the list — then popping it would tear it down anyway.
 `ChatFeature.State.isPristineNewChat` (`isDiscardableNewChat` with an empty composer and no
 staged attachments) is torn down instead, with no marker; widening seats a fresh one. The
-price is one `session.create` per widening (the accepted cost below) — paid to keep the
-narrow window on the list, where the user expects to be. Anything the user has touched — a
+price is one socket dial per widening (the accepted cost below; no session is created) — paid
+to keep the narrow window on the list, where the user expects to be. Anything the user has touched — a
 draft, staged attachments, or input still resolving — keeps its marker.
 
 ## New-chat fill rules for regular width
@@ -134,9 +135,9 @@ Regular renders the detail column at all times, so an empty slot would be a blan
   cleared) and returns `.none` (the dictation App Intent, which shares this path, also starts
   the mic: `docs/features/app-intents.md`). Everything the reset cannot reproduce falls through to a real
   refill: a stale profile, in-flight composer input, and a surfaced failure — a seat whose
-  `session.create` failed keeps `liveSessionID == nil` with `hasRequestedSession` still true,
-  so it can neither send nor retry until the socket drops, and a composer reset would leave the
-  user tapping "New" on a dead chat. The CONNECTION is deliberately not
+  first-send `session.create` failed (r11) or whose connection dropped gets the real refill,
+  which clears the failure, rather than a composer reset that leaves the error standing. The
+  CONNECTION is deliberately not
   compared — it is not part of "which chat the list would seat", and a same-user re-auth
   refreshes the list's copy alongside the chat's anyway. Compact safety net: a detached empty
   chat in that branch gets its marker re-pushed so a "New" tap always lands on a screen.
@@ -159,13 +160,13 @@ things follow, and both are needed:
 
 `hasStarted` makes the resulting pair of `.task`s one dial, never a redial.
 
-**Accepted cost.** Every regular-width seat therefore opens a socket and, on `.ready`, sends a
-`session.create` with no user action — at launch, on widening, after an archive/delete refill,
-and after a profile switch. Accepted rather than deferred: a never-prompted create yields a
-live handle with NO database row, so an abandoned seat never reaches the session list, while
-deferring the dial until the first prompt would entangle the #17 self-heal, the model chip, and
-slash commands, all of which assume a connected chat. Pinned by
-`regularSeatRefillCreatesServerSessionWithoutUserAction`. The cache does NOT accumulate the
+**Accepted cost.** Every regular-width seat therefore opens a socket with no user action — at
+launch, on widening, after an archive/delete refill, and after a profile switch. It does NOT
+create a session (r11): on `.ready` a new plain chat sends only the session-less
+`commands.catalog`, and its `session.create` runs on the first send (`needsFirstCreate`), so an
+abandoned seat is never a session on the agent. The dial itself stays eager — the composer,
+the model chip and the slash panel all want a connected chat. Pinned by
+`regularSeatRefillCreatesNoServerSession`. The cache does NOT accumulate the
 matching debris: `persistSnapshotNow` skips an `isUnpromptedNewChat`, so a discarded seat
 leaves no empty snapshot row for a session that has no DB row and nothing to prune it.
 
@@ -219,7 +220,9 @@ combined VoiceOver element.
 
 **The no-flash rationale.** `hasHydrated` (internal, false at init, never cleared — per-slot,
 unpersisted) is set on every `applyActivate` success (resume / activate / branch probe /
-post-slash refresh) AND on the fresh-session `session.create` handshake (`sessionResult`).
+post-slash refresh) AND on the fresh-session `session.create` handshake — which for a new chat
+runs on its first send (`.firstSendCreated`, r11; the chip-tap create and the open-time create
+of a non-plain slot share the same bookkeeping). A new chat shows the hero until then.
 Without the `storedSessionID == nil || hasHydrated` clause a resumed session opened with no
 snapshot cache has an empty transcript for the round-trip before history lands and would flash
 the hero, then replace it with history. A resumed session whose server history is genuinely
@@ -267,7 +270,7 @@ the compact layout. Deployment target stays iOS 18.
   `voiceInputFailed` clears `recording`, so the reseat fires in the same breath and the
   replacement seat carries the draft but not the "Couldn't transcribe the audio." message.
   Accepted: `errorBanner` records no origin, so carrying it across would equally resurrect a
-  stale `session.create` failure over a healthy replacement.
+  stale failure (e.g. a first-send `session.create`) over a healthy replacement.
 - Out of scope by decision: keyboard shortcuts, multi-window / Stage Manager showing two chats,
   a socket per running session (#90).
 

@@ -100,4 +100,20 @@ import Testing
     #expect(!rejected.isDisconnected)
     #expect(!rejected.isTimedOut)
   }
+
+  /// r11: the refusals of a session-less `model.options` that mean "create the session first".
+  @Test func sessionRequiredRefusalMatchesTheInvalidParamsAndNotFoundShapes() {
+    for message in [
+      "invalid params for model.options: session_id: Field required",
+      "invalid_params", "not_found", "session not found", "missing session_id",
+    ] {
+      #expect(GatewayError.server(message).isSessionRequiredRefusal, "\(message)")
+    }
+    for error in [
+      GatewayError.server("boom"), .server("unknown method: model.options"), .disconnected,
+      .notConnected, .timedOut(method: "model.options"),
+    ] {
+      #expect(!error.isSessionRequiredRefusal)
+    }
+  }
 }
