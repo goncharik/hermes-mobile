@@ -522,6 +522,13 @@ app's compile-time `apns_env` (`#if DEBUG` → `sandbox`, else `production`) mus
 `development` for Debug, `production` for Release) so distribution builds ship the right value.
 When APNs returns `410 Unregistered` the gateway relays it (HTTP 410) so the plugin drops the
 dead token from its store.
+The gateway sets `apns-collapse-id` to "s-" + the first 40 hex characters of sha256(session_id)
+(42 bytes, under APNs' 64-byte limit), so each session still collapses to one notification;
+the full session_id stays in the payload, because the app routes taps by it. The gateway checks
+the collapse id length before calling APNs and answers a 400 naming `apns-collapse-id`, never a 502.
+APNs `aps.thread-id` stays the full session_id, unchanged (the gateway ignores the plugin's
+`thread_id`), and the app never reads a collapse id or thread-id. This change lives in the
+gateway repo and was made for the collapse-id Request.
 
 **Triggers.** The plugin fires notifications from real Hermes plugin hooks, working in both
 CLI and gateway sessions:

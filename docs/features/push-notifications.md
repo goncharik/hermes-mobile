@@ -57,6 +57,16 @@ app is unchanged: it still calls the **plugin's** `/register`
 (`{device_token, apns_env, app_version}` → `{ok, device_token, apns_env}`, a different endpoint
 from the gateway's capability `/register`) and persists no secret (no Keychain push-secret).
 
+## Collapse id and session routing
+
+The gateway sets `apns-collapse-id` to "s-" + the first 40 hex characters of sha256(session_id)
+(42 bytes, under APNs' 64-byte limit), so each session still collapses to one notification;
+the full session_id stays in the payload, because the app routes taps by it. The gateway checks
+the collapse id length before calling APNs and answers a 400 naming `apns-collapse-id`, never a 502.
+APNs `aps.thread-id` stays the full session_id, unchanged (the gateway ignores the plugin's
+`thread_id`), and the app never reads a collapse id or thread-id. This change lives in the
+gateway repo and was made for the collapse-id Request.
+
 ## The four triggers
 
 **All four triggers fire via real plugin hooks** (CLI + gateway): approval

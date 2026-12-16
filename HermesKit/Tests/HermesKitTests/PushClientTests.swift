@@ -58,6 +58,40 @@ struct PushClientTests {
     #expect(PushClient.tap(fromPayload: ["session_id": ""]) == nil)
   }
 
+  // MARK: full-length (70-byte) session ids — the gateway's collapse id never replaces them
+
+  private static let longID = "session-" + String(repeating: "0123456789abcdef", count: 3) + "-tail-xxxxxxxx"
+  private static let otherLongID = String(longID.dropLast(6)) + "yyyyyy"
+
+  @Test func longSessionIDSanity() {
+    let id = Self.longID
+    #expect(id.utf8.count == 70)
+    #expect(Self.otherLongID.utf8.count == 70)
+    #expect(Self.otherLongID != id)
+  }
+
+  @Test func longSessionIDSurvivesPayloadParsing() {
+    let id = Self.longID
+    let plain: [AnyHashable: Any] = ["session_id": id, "type": "approval"]
+    let noisy: [AnyHashable: Any] = [
+      "session_id": id, "type": "approval", "thread_id": "short",
+      "apns-collapse-id": "s-0123456789abcdef0123456789abcdef01234567",
+    ]
+    for payload in [plain, noisy] {
+      #expect(PushClient.sessionID(fromPayload: payload) == id)
+      let tap = PushClient.tap(fromPayload: payload)
+      #expect(tap == PushTap(sessionID: id, type: "approval"))
+      #expect(tap?.sessionID.utf8.count == 70)
+    }
+  }
+
+  @Test func longSessionIDForegroundSuppression() {
+    let id = Self.longID
+    #expect(PushClient.shouldPresentForeground(incomingSessionID: id, currentlyViewingSessionID: id) == false)
+    #expect(PushClient.shouldPresentForeground(incomingSessionID: id, currentlyViewingSessionID: Self.otherLongID) == true)
+    #expect(PushClient.shouldPresentForeground(incomingSessionID: id, currentlyViewingSessionID: nil) == true)
+  }
+
   // MARK: pure foreground-presentation decision
 
   @Test func suppressesForegroundOnlyForTheSessionBeingViewed() {
