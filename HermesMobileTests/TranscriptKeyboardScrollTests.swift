@@ -36,34 +36,13 @@ final class TranscriptKeyboardScrollTests: XCTestCase {
   @MainActor
   func testOpeningKeyboardInResumedChatWaitsForLayoutAndYieldsToADrag() throws {
     let rows = Self.window(Array(0..<120), [:])
-    let controller = UIHostingController(rootView: Harness(rows: rows))
-    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: Self.keyboardDownHeight))
-    window.rootViewController = controller
-    window.isHidden = false
-    self.window = window
-    controller.view.layoutIfNeeded()
-    let view = try XCTUnwrap(Self.collectionView(in: controller.view))
-    // The first layout uses estimated heights. Wait for the actual last row before
-    // measuring how much the keyboard moves it.
-    let deadline = Date().addingTimeInterval(2)
-    repeat {
-      RunLoop.current.run(until: Date().addingTimeInterval(0.02))
-      view.layoutIfNeeded()
-    } while (view.numberOfItems(inSection: 0) != rows.count || abs(Self.distanceFromBottom(view)) > 0.5)
-      && Date() < deadline
-    XCTAssertEqual(view.numberOfItems(inSection: 0), rows.count)
-    XCTAssertEqual(Self.distanceFromBottom(view), 0, accuracy: 0.5)
+    let (view, resize) = try hostTranscript(rows)
     let originalOffset = view.contentOffset.y
     let originalHeight = view.bounds.height
     XCTAssertGreaterThan(originalOffset, 300)
 
-    func resize(to height: CGFloat) {
-      controller.view.frame.size.height = height
-      controller.view.layoutIfNeeded()
-      view.layoutIfNeeded()
-    }
-    resize(to: 500)
-    resize(to: Self.keyboardUpHeight)
+    resize(500)
+    resize(Self.keyboardUpHeight)
     XCTAssertEqual(
       originalHeight - view.bounds.height, Self.keyboardDownHeight - Self.keyboardUpHeight,
       accuracy: 0.5
@@ -72,21 +51,118 @@ final class TranscriptKeyboardScrollTests: XCTestCase {
       view.contentOffset.y, originalOffset, accuracy: 0.5,
       "The transcript must not scroll during keyboard layout"
     )
-    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
-    XCTAssertEqual(Self.distanceFromBottom(view), 0, accuracy: 0.5)
+    waitForBottom(view, rowCount: rows.count)
 
     // A taller keyboard starts another resize just as the reader goes back through history.
-    resize(to: Self.keyboardUpHeight - 50)
+    resize(Self.keyboardUpHeight - 50)
     let touchedOffset = view.contentOffset.y
     view.delegate?.scrollViewWillBeginDragging?(view)
-    RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+    waitForQueuedScroll()
     XCTAssertEqual(view.contentOffset.y, touchedOffset, accuracy: 0.5)
     view.contentOffset.y -= 160
     view.delegate?.scrollViewDidScroll?(view)
     view.delegate?.scrollViewDidEndDragging?(view, willDecelerate: false)
     let parkedOffset = view.contentOffset.y
-    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    waitForQueuedScroll()
     XCTAssertEqual(view.contentOffset.y, parkedOffset, accuracy: 0.5)
+  }
+
+  /// Rotation can briefly give the transcript a zero-height column. Once it has a usable
+  /// frame again, a reader at the latest message should stay there. Asking UIKit to scroll
+  /// to the same position on every layout pass can keep the transition from finishing.
+  @MainActor
+  func testRotationSkipsEmptyFramesAndStopsScrollingAtTheBottom() {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 440, height: 660))
+    self.window = window
+    let view = ScrollRecordingCollectionView(
+      frame: window.bounds, collectionViewLayout: TranscriptLayout.makeLayout()
+    )
+    view.contentInsetAdjustmentBehavior = .never
+    window.addSubview(view)
+    window.isHidden = false
+    let coordinator = CollectionTranscriptView<Text>.Coordinator(
+      onLoadOlder: {}, cell: { _ in Text("Message") }
+    )
+    view.delegate = coordinator
+    coordinator.configure(collectionView: view)
+    let rows = Self.window(Array(0..<50), [:])
+    coordinator.apply(items: rows.map(TranscriptItem.row), rowIDs: rows.map(\.id))
+    waitForBottom(view, rowCount: rows.count)
+    XCTAssertGreaterThan(view.contentOffset.y, 0)
+
+    view.frame.size = CGSize(width: 320, height: 0)
+    coordinator.didLayout(viewportShrank: true)
+    // Let the queued adjustment run. A later pass at the same height also needs to wait.
+    waitForQueuedScroll()
+    XCTAssertGreaterThan(Self.distanceFromBottom(view), 0.5)
+    let before = view.scrollCount
+    coordinator.didLayout(viewportShrank: false)
+    XCTAssertEqual(view.scrollCount, before, "There is no visible bottom during the transition")
+
+    view.frame.size.height = 200
+    view.layoutIfNeeded()
+    view.contentOffset.y = view.contentSize.height - view.bounds.height - 20
+    let restored = view.scrollCount
+    coordinator.didLayout(viewportShrank: false)
+    XCTAssertEqual(view.scrollCount, restored + 1)
+    XCTAssertEqual(Self.distanceFromBottom(view), 0, accuracy: 0.5)
+    coordinator.didLayout(viewportShrank: false)
+    XCTAssertEqual(view.scrollCount, restored + 1, "A settled layout must not start another scroll")
+  }
+
+  /// If the transcript leaves its window during a resize, the first layout after
+  /// it returns must still report the change in height.
+  @MainActor
+  func testRotationMeasuresTheShrinkWhenTheTranscriptRejoinsTheWindow() {
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 650))
+    self.window = window
+    let view = TranscriptCollectionView(
+      frame: window.bounds, collectionViewLayout: TranscriptLayout.makeLayout()
+    )
+    var shrinkHeights: [CGFloat] = []
+    view.onLayout = { [weak view] shrank in
+      if shrank, let view { shrinkHeights.append(view.bounds.height) }
+    }
+    window.addSubview(view)
+    window.isHidden = false
+    view.layoutIfNeeded()
+    view.removeFromSuperview()
+    view.frame.size.height = 350
+    view.layoutIfNeeded()
+    XCTAssertTrue(shrinkHeights.isEmpty)
+    window.addSubview(view)
+    view.layoutIfNeeded()
+    XCTAssertEqual(shrinkHeights, [350])
+  }
+
+  /// A drag ends the initial scroll to the latest row. If the reader is still at the
+  /// bottom, rotation must keep that message visible even after a zero-height frame.
+  /// A reader who moved up to older messages should stay there instead.
+  @MainActor
+  func testRotationFollowsOnlyAReaderStillAtTheBottomAfterADrag() throws {
+    let rows = Self.window(Array(0..<120), [:])
+    let (view, resize) = try hostTranscript(rows)
+
+    func rotate(to height: CGFloat) {
+      resize(0)
+      XCTAssertEqual(view.bounds.height, 0)
+      waitForQueuedScroll()
+      resize(height)
+      XCTAssertGreaterThan(view.bounds.height, 0)
+      waitForQueuedScroll()
+    }
+
+    view.delegate?.scrollViewWillBeginDragging?(view)
+    view.delegate?.scrollViewDidEndDragging?(view, willDecelerate: false)
+    rotate(to: 350)
+    waitForBottom(view, rowCount: rows.count)
+
+    view.delegate?.scrollViewWillBeginDragging?(view)
+    view.contentOffset.y -= 160
+    view.delegate?.scrollViewDidScroll?(view)
+    view.delegate?.scrollViewDidEndDragging?(view, willDecelerate: false)
+    rotate(to: 200)
+    XCTAssertGreaterThan(Self.distanceFromBottom(view), 100)
   }
 
   /// One screen of scrolling ends 50pt from the bottom once the keyboard is gone; a scroll the
@@ -155,6 +231,48 @@ final class TranscriptKeyboardScrollTests: XCTestCase {
 
   // MARK: - Fixtures and geometry
 
+  @MainActor
+  private func hostTranscript(_ rows: [ChatRow]) throws -> (UICollectionView, (CGFloat) -> Void) {
+    let controller = UIHostingController(rootView: Harness(rows: rows))
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: Self.keyboardDownHeight))
+    window.rootViewController = controller
+    window.isHidden = false
+    self.window = window
+    controller.view.layoutIfNeeded()
+    let view = try XCTUnwrap(Self.collectionView(in: controller.view))
+    waitForBottom(view, rowCount: rows.count)
+    return (view, { height in
+      controller.view.frame.size.height = height
+      controller.view.layoutIfNeeded()
+      view.layoutIfNeeded()
+    })
+  }
+
+  /// The first layout uses estimated heights. Wait for the real rows and the queued scroll
+  /// before measuring the next resize, including on a busy simulator.
+  @MainActor
+  private func waitForBottom(
+    _ view: UICollectionView, rowCount: Int, file: StaticString = #filePath, line: UInt = #line
+  ) {
+    let deadline = Date().addingTimeInterval(2)
+    repeat {
+      RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+      view.layoutIfNeeded()
+    } while (view.numberOfItems(inSection: 0) != rowCount || abs(Self.distanceFromBottom(view)) > 0.5)
+      && Date() < deadline
+    XCTAssertEqual(view.numberOfItems(inSection: 0), rowCount, file: file, line: line)
+    XCTAssertEqual(Self.distanceFromBottom(view), 0, accuracy: 0.5, file: file, line: line)
+  }
+
+  /// Wait for work that was already queued when the keyboard moved. A cancelled scroll
+  /// must leave the position unchanged even after its turn on the main queue.
+  @MainActor
+  private func waitForQueuedScroll() {
+    let finished = expectation(description: "Queued scroll had a chance to run")
+    DispatchQueue.main.async { finished.fulfill() }
+    wait(for: [finished], timeout: 2)
+  }
+
   /// The reducer's 50-row bottom window over `transcript`.
   private static func window(_ transcript: [Int], _ texts: [Int: String]) -> [ChatRow] {
     transcript.suffix(50).map { number in
@@ -196,6 +314,16 @@ final class TranscriptKeyboardScrollTests: XCTestCase {
       if let found = collectionView(in: sub) { return found }
     }
     return nil
+  }
+}
+
+/// Counts scroll requests even when UIKit rounds the destination to the current pixel.
+private final class ScrollRecordingCollectionView: UICollectionView {
+  private(set) var scrollCount = 0
+
+  override func setContentOffset(_ contentOffset: CGPoint, animated: Bool) {
+    scrollCount += 1
+    super.setContentOffset(contentOffset, animated: animated)
   }
 }
 

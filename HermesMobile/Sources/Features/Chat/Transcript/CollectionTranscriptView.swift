@@ -83,10 +83,20 @@ struct TranscriptCellLayout: Layout {
 #if canImport(UIKit)
 import UIKit
 
+private extension UICollectionView {
+  /// Measuring rows and scrolling to the latest message both need a window, a positive
+  /// height and enough width for the content between the row insets.
+  var hasUsableTranscriptViewport: Bool {
+    TranscriptScrollMath.canApplySnapshot(
+      width: bounds.width, height: bounds.height, hasWindow: window != nil
+    )
+  }
+}
+
 /// Reports the height change with each layout pass so the chat can keep the latest message
 /// visible when the keyboard opens or a window gets shorter.
 final class TranscriptCollectionView: UICollectionView {
-  /// Fired after every layout pass (once the view actually has a frame). The coordinator uses it
+  /// Fired after each layout pass that can measure the rows. The coordinator uses it
   /// to flush an apply deferred while the view couldn't be measured (#128 — in a
   /// `UIViewRepresentable` the first `updateUIView` runs *before* the collection view is sized or
   /// in a window) and to complete the open-at-bottom settle: self-sizing cells keep growing
@@ -98,6 +108,9 @@ final class TranscriptCollectionView: UICollectionView {
   override func layoutSubviews() {
     super.layoutSubviews()
     let height = bounds.height
+    // The split view can give us zero height during rotation. Compare the new height
+    // with the last visible one so a shorter landscape view still triggers a scroll.
+    guard hasUsableTranscriptViewport else { return }
     let shrank = height < lastViewportHeight - 0.5
     lastViewportHeight = height
     onLayout?(shrank)
@@ -449,7 +462,7 @@ struct CollectionTranscriptView<Cell: View>: UIViewRepresentable {
     /// and `didLayout` flushes it back through here (#128). The open's first update is one of
     /// these (zero frame, no window), so its flush is what performs the open jump.
     func apply(items: [TranscriptItem], rowIDs: [ChatRow.ID]) {
-      guard canApplySnapshotNow else {
+      guard collectionView?.hasUsableTranscriptViewport == true else {
         pendingApply = (items, rowIDs)
         return
       }
@@ -621,7 +634,11 @@ struct CollectionTranscriptView<Cell: View>: UIViewRepresentable {
     // MARK: Scroll behaviour
 
     private func scrollToBottom(animated: Bool) {
-      guard let collectionView, !currentOrder.isEmpty, !viewportPinScheduled else { return }
+      // Rotation can briefly leave the transcript with no height. Check every scroll here
+      // because another layout pass can arrive after the queued adjustment has run.
+      guard let collectionView, !currentOrder.isEmpty, !viewportPinScheduled,
+        collectionView.hasUsableTranscriptViewport
+      else { return }
       let target = TranscriptScrollMath.maxOffsetY(
         contentHeight: collectionView.contentSize.height,
         viewportHeight: collectionView.bounds.height,
@@ -710,19 +727,8 @@ struct CollectionTranscriptView<Cell: View>: UIViewRepresentable {
       }
     }
 
-    /// Whether the collection view can take a diff apply now: in a window, at a finite, positive
-    /// size wide enough to leave a row any width (`TranscriptScrollMath.canApplySnapshot`).
-    private var canApplySnapshotNow: Bool {
-      guard let collectionView else { return false }
-      return TranscriptScrollMath.canApplySnapshot(
-        width: collectionView.bounds.width,
-        height: collectionView.bounds.height,
-        hasWindow: collectionView.window != nil
-      )
-    }
-
-    /// Changing the offset during keyboard layout makes the navigation bar update its frame,
-    /// which can resize the transcript and start the same layout again. Wait until UIKit has
+    /// Opening the keyboard or rotating the phone can shrink the transcript. Scrolling
+    /// during layout can make the navigation bar resize it again. Wait until UIKit has
     /// finished, then use the latest height for all the changes in this pass. A drag cancels
     /// the pending scroll so a reader looking at earlier messages keeps their place.
     private func scheduleViewportPin() {
@@ -731,8 +737,7 @@ struct CollectionTranscriptView<Cell: View>: UIViewRepresentable {
       DispatchQueue.main.async { [weak self] in
         guard let self, self.viewportPinScheduled else { return }
         self.viewportPinScheduled = false
-        guard self.canApplySnapshotNow, self.isPinnedToBottom, !self.pendingPrependPreservation
-        else { return }
+        guard self.isPinnedToBottom, !self.pendingPrependPreservation else { return }
         self.scrollToBottom(animated: false)
       }
     }
