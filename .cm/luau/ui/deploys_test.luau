@@ -68,6 +68,23 @@ function T.test_view()
 	assert(panel.on_ship ~= nil)
 end
 
+local function waitingTickets(n: number): { any }
+	local list = {}
+	for i = 1, n do
+		table.insert(list, { ticket = `r1#{i}`, title = "t" })
+	end
+	return list
+end
+
+function T.test_summary_full_undeployed_list()
+	local full = panel.summaryOf(repo("hermes-mobile", true, {}, waitingTickets(30)))
+	assert(full == "**hermes-mobile**: 30 or more Tickets in main wait for a deploy.")
+	local below = panel.summaryOf(repo("hermes-mobile", true, {}, waitingTickets(29)))
+	assert(below == "**hermes-mobile**: 29 Tickets in main wait for a deploy.")
+	local one = panel.summaryOf(repo("hermes-mobile", true, {}, waitingTickets(1)))
+	assert(one == "**hermes-mobile**: 1 Ticket in main wait for a deploy.")
+end
+
 function T.test_view_no_deployable_repo()
 	local f = { repositories = { repo("hermes-mobile", false, {}, {}) } }
 	for _, e in panel.view(f) do
