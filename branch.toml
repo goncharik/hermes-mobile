@@ -3,9 +3,11 @@ name = "cm/r37-02"
 author = "CM"
 created = "2026-12-19T02:05:52Z"
 base = "de586781ec2fd266e165930fbc7bb08aeb3244a3"
-status = "open"
-head = "de586781ec2fd266e165930fbc7bb08aeb3244a3"
+status = "merged"
+head = "06615dc539407c12dcce4e68d691ab34f7926857"
 ready_head = "06615dc539407c12dcce4e68d691ab34f7926857"
+merged_as = "87c3a73ea537cfcb21d2ca6af2c730a24d7cf667"
+merged_by = "CM <cm@localhost>"
 external_id = "r37#02"
 
 [[revisions]]
