@@ -4,6 +4,8 @@
 local M = {}
 
 M.MAX_DEPLOYS = 3
+-- The facts list at most this many undeployed Tickets; a full list may hide more.
+M.MAX_UNDEPLOYED = 30
 
 -- Maps a deploy state of the facts to a step state of the plan.
 function M.stateOf(s: string): string
@@ -57,7 +59,10 @@ end
 function M.summaryOf(r: any): string
 	local repo = r.repository
 	local waiting = #(r.undeployed or {})
-	local line = `**{repo.name}**: {plural(waiting, "Ticket", "Tickets")} in main wait for a deploy.`
+	local count = if waiting >= M.MAX_UNDEPLOYED
+		then `{M.MAX_UNDEPLOYED} or more Tickets`
+		else plural(waiting, "Ticket", "Tickets")
+	local line = `**{repo.name}**: {count} in main wait for a deploy.`
 	if not repo.deploy_command then
 		line ..= " _No confirmed deploy command._"
 	end
