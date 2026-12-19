@@ -83,30 +83,24 @@ struct TranscriptCellLayout: Layout {
 #if canImport(UIKit)
 import UIKit
 
-/// A `UICollectionView` that reports when its viewport *height* shrinks — e.g. the keyboard
-/// appears and SwiftUI shrinks our frame to make room. The coordinator uses this to re-pin to
-/// the bottom so a user parked at the latest message stays there when the keyboard eats vertical
-/// space (instead of the keyboard covering the last rows without scrolling). Generic over rotation
-/// / split-view too; only a height *decrease* fires.
+/// Reports the height change with each layout pass so the chat can keep the latest message
+/// visible when the keyboard opens or a window gets shorter.
 final class TranscriptCollectionView: UICollectionView {
-  var onViewportHeightShrink: (() -> Void)?
   /// Fired after every layout pass (once the view actually has a frame). The coordinator uses it
   /// to flush an apply deferred while the view couldn't be measured (#128 — in a
   /// `UIViewRepresentable` the first `updateUIView` runs *before* the collection view is sized or
   /// in a window) and to complete the open-at-bottom settle: self-sizing cells keep growing
   /// `contentSize` after the first scroll, and re-pinning on real layout passes is what makes
   /// "open at bottom" stick.
-  var onLayout: (() -> Void)?
+  var onLayout: ((_ viewportShrank: Bool) -> Void)?
   private var lastViewportHeight: CGFloat = 0
 
   override func layoutSubviews() {
     super.layoutSubviews()
     let height = bounds.height
-    if height < lastViewportHeight - 0.5 {
-      onViewportHeightShrink?()
-    }
+    let shrank = height < lastViewportHeight - 0.5
     lastViewportHeight = height
-    onLayout?()
+    onLayout?(shrank)
   }
 
   /// Re-attaching to a window at an unchanged size need not schedule a layout pass on its own,
@@ -227,11 +221,8 @@ struct CollectionTranscriptView<Cell: View>: UIViewRepresentable {
     // highlight gesture from competing with text selection inside hosted UITextViews.
     collectionView.allowsSelection = false
     collectionView.delegate = context.coordinator
-    collectionView.onViewportHeightShrink = { [weak coordinator = context.coordinator] in
-      coordinator?.viewportDidShrink()
-    }
-    collectionView.onLayout = { [weak coordinator = context.coordinator] in
-      coordinator?.didLayout()
+    collectionView.onLayout = { [weak coordinator = context.coordinator] shrank in
+      coordinator?.didLayout(viewportShrank: shrank)
     }
     context.coordinator.configure(collectionView: collectionView)
     context.coordinator.installJumpButton(in: collectionView)
@@ -302,6 +293,7 @@ struct CollectionTranscriptView<Cell: View>: UIViewRepresentable {
     /// won't flip the pin off — so the view converges on the true bottom. It's cleared by the first
     /// real user scroll (`scrollViewWillBeginDragging`), after which normal pin rules resume.
     private var needsInitialBottomSettle = false
+    private var viewportPinScheduled = false
     /// Set by the top-sentinel trigger so the next `apply` (which will be a prepend) preserves
     /// the on-screen anchor instead of following or jumping.
     private var pendingPrependPreservation = false
@@ -629,20 +621,18 @@ struct CollectionTranscriptView<Cell: View>: UIViewRepresentable {
     // MARK: Scroll behaviour
 
     private func scrollToBottom(animated: Bool) {
-      guard let collectionView, !currentOrder.isEmpty else { return }
+      guard let collectionView, !currentOrder.isEmpty, !viewportPinScheduled else { return }
       let target = TranscriptScrollMath.maxOffsetY(
         contentHeight: collectionView.contentSize.height,
         viewportHeight: collectionView.bounds.height,
         topInset: collectionView.adjustedContentInset.top,
         bottomInset: collectionView.adjustedContentInset.bottom
       )
-      // Animate only when there's a meaningful distance to travel; an animated call that is
-      // already at the target produces NO `scrollViewDidEndScrollingAnimation`, which would
-      // strand `isAdjustingOffset == true` forever. Treat a no-op as a synchronous settle.
-      let willAnimate =
-        animated && abs(collectionView.contentOffset.y - target) > Self.minimumOffsetChange
+      // UIKit rounds offsets to pixels. Writing the same position again can start another
+      // layout pass, and an animation with no distance would never report completion.
+      guard abs(collectionView.contentOffset.y - target) > Self.minimumOffsetChange else { return }
       isAdjustingOffset = true
-      collectionView.setContentOffset(CGPoint(x: 0, y: target), animated: willAnimate)
+      collectionView.setContentOffset(CGPoint(x: 0, y: target), animated: animated)
       // For non-animated jumps the offset settles synchronously; clear the guard on the next
       // runloop so the resulting `scrollViewDidScroll` doesn't read it back as a user scroll.
       //
@@ -654,7 +644,7 @@ struct CollectionTranscriptView<Cell: View>: UIViewRepresentable {
       // latest content. The guard is normally cleared in `scrollViewDidEndScrollingAnimation`,
       // or earlier in `scrollViewWillBeginDragging` if the user interrupts; the watchdog below is
       // a final safety net so the guard can never be stranded by a cancelled/superseded animation.
-      if willAnimate {
+      if animated {
         animationGuardGeneration &+= 1
         let generation = animationGuardGeneration
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
@@ -691,8 +681,7 @@ struct CollectionTranscriptView<Cell: View>: UIViewRepresentable {
     /// Drive the open-at-bottom across self-sizing cell measurement. The first `scrollToBottom`
     /// runs against estimated (60pt) cell heights, so `contentSize` keeps growing over the next
     /// few layout passes; the `contentSize` KVO re-pins on each growth while `needsInitialBottomSettle`
-    /// holds. We force one synchronous layout to get closer immediately, then release the settle
-    /// after a short window once the layout has stabilised.
+    /// holds. The first drag ends this behavior and lets the reader move through history.
     private func beginInitialBottomSettle() {
       needsInitialBottomSettle = true
       // Pin now against whatever frame we have; `didLayout` re-pins on every subsequent layout
@@ -708,12 +697,17 @@ struct CollectionTranscriptView<Cell: View>: UIViewRepresentable {
     /// First, flush an update deferred while the view couldn't be measured (#128), now that it
     /// can — through the normal `apply`, so a first population still jumps and settles and a
     /// later one follows or holds by the usual rules.
-    func didLayout() {
+    func didLayout(viewportShrank: Bool) {
       if let pending = pendingApply {
         apply(items: pending.items, rowIDs: pending.rowIDs)
       }
-      guard needsInitialBottomSettle else { return }
-      scrollToBottom(animated: false)
+      if viewportShrank && isPinnedToBottom {
+        scheduleViewportPin()
+      } else if needsInitialBottomSettle {
+        // At a stable height, keep up with the first measurement of each visible row.
+        // Otherwise the chat can open above the last message until the next screen update.
+        scrollToBottom(animated: false)
+      }
     }
 
     /// Whether the collection view can take a diff apply now: in a window, at a finite, positive
@@ -727,12 +721,20 @@ struct CollectionTranscriptView<Cell: View>: UIViewRepresentable {
       )
     }
 
-    /// The viewport lost height (typically the keyboard appeared and SwiftUI shrank our frame).
-    /// If the user was parked at the bottom, keep them there so the keyboard doesn't cover the
-    /// latest rows without scrolling.
-    func viewportDidShrink() {
-      guard isPinnedToBottom || needsInitialBottomSettle else { return }
-      scrollToBottom(animated: false)
+    /// Changing the offset during keyboard layout makes the navigation bar update its frame,
+    /// which can resize the transcript and start the same layout again. Wait until UIKit has
+    /// finished, then use the latest height for all the changes in this pass. A drag cancels
+    /// the pending scroll so a reader looking at earlier messages keeps their place.
+    private func scheduleViewportPin() {
+      guard !viewportPinScheduled, collectionView?.isDragging == false else { return }
+      viewportPinScheduled = true
+      DispatchQueue.main.async { [weak self] in
+        guard let self, self.viewportPinScheduled else { return }
+        self.viewportPinScheduled = false
+        guard self.canApplySnapshotNow, self.isPinnedToBottom, !self.pendingPrependPreservation
+        else { return }
+        self.scrollToBottom(animated: false)
+      }
     }
 
     /// Update the pin from a user scroll that moved the offset by `delta`, and toggle the jump
@@ -810,6 +812,7 @@ struct CollectionTranscriptView<Cell: View>: UIViewRepresentable {
       // A deliberate user scroll also ends any initial open-at-bottom settle — respect their
       // intent rather than yanking back to the bottom as cells finish sizing.
       needsInitialBottomSettle = false
+      viewportPinScheduled = false
     }
   }
 }

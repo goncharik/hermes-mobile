@@ -30,6 +30,65 @@ final class TranscriptKeyboardScrollTests: XCTestCase {
     super.tearDown()
   }
 
+  /// Resuming a chat opens it at the latest message. When the keyboard changes the available
+  /// height, moving the list inside layout can make the navigation bar resize it again. The
+  /// correction must wait until layout finishes and respect a drag that starts in the meantime.
+  @MainActor
+  func testOpeningKeyboardInResumedChatWaitsForLayoutAndYieldsToADrag() throws {
+    let rows = Self.window(Array(0..<120), [:])
+    let controller = UIHostingController(rootView: Harness(rows: rows))
+    let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: Self.keyboardDownHeight))
+    window.rootViewController = controller
+    window.isHidden = false
+    self.window = window
+    controller.view.layoutIfNeeded()
+    let view = try XCTUnwrap(Self.collectionView(in: controller.view))
+    // The first layout uses estimated heights. Wait for the actual last row before
+    // measuring how much the keyboard moves it.
+    let deadline = Date().addingTimeInterval(2)
+    repeat {
+      RunLoop.current.run(until: Date().addingTimeInterval(0.02))
+      view.layoutIfNeeded()
+    } while (view.numberOfItems(inSection: 0) != rows.count || abs(Self.distanceFromBottom(view)) > 0.5)
+      && Date() < deadline
+    XCTAssertEqual(view.numberOfItems(inSection: 0), rows.count)
+    XCTAssertEqual(Self.distanceFromBottom(view), 0, accuracy: 0.5)
+    let originalOffset = view.contentOffset.y
+    let originalHeight = view.bounds.height
+    XCTAssertGreaterThan(originalOffset, 300)
+
+    func resize(to height: CGFloat) {
+      controller.view.frame.size.height = height
+      controller.view.layoutIfNeeded()
+      view.layoutIfNeeded()
+    }
+    resize(to: 500)
+    resize(to: Self.keyboardUpHeight)
+    XCTAssertEqual(
+      originalHeight - view.bounds.height, Self.keyboardDownHeight - Self.keyboardUpHeight,
+      accuracy: 0.5
+    )
+    XCTAssertEqual(
+      view.contentOffset.y, originalOffset, accuracy: 0.5,
+      "The transcript must not scroll during keyboard layout"
+    )
+    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    XCTAssertEqual(Self.distanceFromBottom(view), 0, accuracy: 0.5)
+
+    // A taller keyboard starts another resize just as the reader goes back through history.
+    resize(to: Self.keyboardUpHeight - 50)
+    let touchedOffset = view.contentOffset.y
+    view.delegate?.scrollViewWillBeginDragging?(view)
+    RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+    XCTAssertEqual(view.contentOffset.y, touchedOffset, accuracy: 0.5)
+    view.contentOffset.y -= 160
+    view.delegate?.scrollViewDidScroll?(view)
+    view.delegate?.scrollViewDidEndDragging?(view, willDecelerate: false)
+    let parkedOffset = view.contentOffset.y
+    RunLoop.current.run(until: Date().addingTimeInterval(0.1))
+    XCTAssertEqual(view.contentOffset.y, parkedOffset, accuracy: 0.5)
+  }
+
   /// One screen of scrolling ends 50pt from the bottom once the keyboard is gone; a scroll the
   /// keyboard fully uses up ends on the bottom. Neither reader may be moved by the reply.
   @MainActor
