@@ -1,0 +1,1 @@
+Memory: changes with no Ticket
