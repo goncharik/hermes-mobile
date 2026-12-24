@@ -121,16 +121,7 @@ struct SessionCardView: View {
 
   /// Start the repeating pulse while active (and motion is allowed); otherwise hold it flat.
   private func updatePulsing() {
-    if isActive, !reduceMotion {
-      guard !pulsing else { return }
-      withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
-        pulsing = true
-      }
-    } else if pulsing {
-      withAnimation(.easeInOut(duration: 0.2)) {
-        pulsing = false
-      }
-    }
+    pulsing = isActive && !reduceMotion
   }
 }
 
@@ -186,6 +177,14 @@ private struct CardActiveGlow: ViewModifier {
                 .strokeBorder(Color.hermesAccent.opacity(0.85 * intensity), lineWidth: 1.5)
             )
             .shadow(color: Color.hermesAccent.opacity(0.6 * intensity), radius: 8)
+            // Scoped to the glow, never `withAnimation`: an endless transaction started while
+            // the nav bar is being built is inherited by its buttons (#131).
+            .animation(
+              pulsing
+                ? .easeInOut(duration: 1.1).repeatForever(autoreverses: true)
+                : .easeInOut(duration: 0.2),
+              value: pulsing
+            )
         )
     )
   }

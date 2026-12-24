@@ -444,6 +444,9 @@ bullets below are the compressed rules.
 
 - **A `.task` on a `NavigationStack`'s ROOT view re-fires on every pop back to it** — put
   once-per-presentation work (probes) on the `NavigationStack` itself (see `SettingsView`).
+- **Never start a `repeatForever` animation with `withAnimation`** — scope it with
+  `.animation(_:value:)` on the animated view. In an `onAppear` during a push the nav bar's
+  buttons inherit the endless transaction and keep sliding (#131).
 - **Tuist only forwards `TUIST_`-prefixed env vars** to the manifest; run scripts
   translate friendly names. For direct `tuist generate`, use `TUIST_DEVELOPMENT_TEAM` /
   `TUIST_SERVER_URL`.

@@ -112,6 +112,11 @@ extension View {
 /// A bright band swept across the modified content via a moving linear gradient, masked to
 /// the content's own shape so only the text lights up. A no-op (flat) when `active` is false
 /// (turn finished, or reduce-motion).
+///
+/// The endless sweep is scoped to the gradient with `.animation(_:value:)`, never started with
+/// `withAnimation`: re-entering a running chat fires this `onAppear` while the nav bar is being
+/// built, and the `…` toolbar button inherited the repeating transaction — it slid in a 1.4s
+/// loop until the chat was left (#131, `ChatMenuButtonMotionTests`).
 private struct ShimmerModifier: ViewModifier {
   let active: Bool
   @State private var phase: CGFloat = -1
@@ -127,15 +132,12 @@ private struct ShimmerModifier: ViewModifier {
           )
           .frame(width: geo.size.width * 0.5)
           .offset(x: phase * geo.size.width * 1.5)
+          .animation(.linear(duration: 1.4).repeatForever(autoreverses: false), value: phase)
           .blendMode(.plusLighter)
         }
         .allowsHitTesting(false)
         .mask { content }
-        .onAppear {
-          withAnimation(.linear(duration: 1.4).repeatForever(autoreverses: false)) {
-            phase = 1
-          }
-        }
+        .onAppear { phase = 1 }
       }
     }
   }
