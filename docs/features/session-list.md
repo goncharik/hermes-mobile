@@ -405,6 +405,12 @@ The **pending-approval badge entry is the exception**: it's dropped on
 approval pending on the server, and nothing short of a fresh approval push would repopulate
 a prematurely-cleared entry.
 
+**The unsent composer draft (#183) goes on the confirmed delete too**, never at initiation: nothing
+could rebuild it after a failed delete. `sessionDeleteSucceeded` carries the profile the DELETE was
+sent with, because the draft is keyed by profile + session and the selected profile may have changed
+before the reply. When the deleted session is in the slot, its composer text is saved at
+initiation, since that teardown skips the flush. A failed delete and an archive keep the draft.
+
 **Archived-sheet delete is immediate — no confirmation (deliberate)**: those sessions are
 already tucked away and the sheet is the bulk-cleanup surface. Same optimistic shape as
 restore (`deletingIDs` guard, rollback + banner on transient failure, refresh-during-delete
@@ -447,12 +453,12 @@ all deliberate:
   `isRemovingSession` disables both items while the call is in flight.
 - On success (`sessionRemovalFinished`) `AppFeature` applies the list contract through the
   SAME helpers the list's own archive/delete use (`closeRemovedSession`,
-  `clearDeletedSessionBadge`), so the two paths can't drift. A slot that STILL holds the
+  `finishConfirmedDelete`), so the two paths can't drift. A slot that STILL holds the
   session is torn down FIRST, synchronously, before any awaited effect (the badge update awaits
   the notification center — a chat opened in that gap must never be the one torn down):
   archive → `teardownSlot(thenFill: detailRefill)`; delete → `teardownSlot(flushSnapshot:
-  false)`, then the snapshot wipe, and the approval-badge entry drops at once (already
-  confirmed). **In compact the on-screen marker is popped with the slot** — otherwise the stack
+  false)`, then the snapshot wipe, and the composer draft and the approval-badge entry drop at once
+  (already confirmed). **In compact the on-screen marker is popped with the slot** — otherwise the stack
   keeps a `ChatScreen` destination with no chat behind it (blank screen under a Back button).
   The list drops the row and its pin/seen entries via `sessionRemovedElsewhere`, which persists
   them BEFORE restarting an in-flight fetch (the restart's `reloadPrefs` would otherwise read

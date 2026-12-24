@@ -331,6 +331,7 @@ struct ChatSnapshotClientTests {
     #expect(tables.contains("sessions"))
     #expect(tables.contains("turn_anchors"))
     #expect(tables.contains("snapshot_rows"))
+    #expect(tables.contains("drafts"))
   }
 
   @Test func migrationIsIdempotent() throws {
@@ -340,6 +341,6 @@ struct ChatSnapshotClientTests {
     let applied = try store.queue.read { db in
       try ChatSnapshotStore.migrator.appliedMigrations(db)
     }
-    #expect(applied == ["v1: snapshot tables"])
+    #expect(applied == ["v1: snapshot tables", "v2: composer drafts"])
   }
 }

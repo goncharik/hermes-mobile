@@ -7,6 +7,11 @@ import Foundation
 /// SQLite (`ChatSnapshotStore`) but kept **behind this client boundary** — no reactive
 /// `@FetchAll`; the reducer reads once and the server always wins on hydrate. Mirrors the
 /// `PreferencesClient` shape with a `live` + `.inMemory()` test variant.
+///
+/// It also keeps the unsent composer drafts (#183), one per profile + session. A draft is the
+/// user's own text and never goes to the server, so unlike the snapshot nothing rebuilds it.
+/// Reducers write drafts SYNCHRONOUSLY, not from an effect: a save still queued behind a clear
+/// would bring a sent draft back.
 @DependencyClient
 public struct ChatSnapshotClient: Sendable {
   /// Read the cached snapshot for a session (or `nil` if none) — used for instant paint.
@@ -20,10 +25,27 @@ public struct ChatSnapshotClient: Sendable {
   /// Read the persisted turn-start anchor for a session, if any.
   public var turnAnchor: @Sendable (_ sessionID: String) -> Date?
   /// Wipe ONE session's snapshot + turn anchor (permanent server-side deletion — a
-  /// deleted session must never repaint from the cache).
+  /// deleted session must never repaint from the cache). Keeps the draft: it runs when the
+  /// delete starts, before the server confirms it.
   public var deleteSnapshot: @Sendable (_ sessionID: String) -> Void
-  /// Wipe every snapshot + anchor (logout).
+  /// Read a session's unsent draft, if any. A `nil` profile is the `default` one, here and in
+  /// the two endpoints below.
+  public var loadDraft: @Sendable (_ sessionID: String, _ profile: String?) -> String?
+  /// Save a session's unsent text exactly as typed; blank text removes the draft.
+  public var saveDraft: @Sendable (
+    _ sessionID: String, _ profile: String?, _ text: String, _ updatedAt: Date
+  ) -> Void
+  /// Remove a session's draft.
+  public var deleteDraft: @Sendable (_ sessionID: String, _ profile: String?) -> Void
+  /// Wipe every snapshot, anchor and draft (every sign-out).
   public var wipeAll: @Sendable () -> Void
+  /// Counts the wipes. Read it when an asynchronous write is SCHEDULED and pass it to
+  /// `unlessWiped`.
+  public var wipeCount: @Sendable () -> Int = { 0 }
+  /// Run `write` only if no wipe happened since `wipeCount` was read, atomically against
+  /// `wipeAll`. Cancelling a write effect is not enough: one that already started would still
+  /// put the signed-out user's chat back.
+  public var unlessWiped: @Sendable (_ since: Int, _ write: @Sendable () -> Void) -> Void
 }
 
 public extension ChatSnapshotClient {
@@ -49,19 +71,40 @@ public extension ChatSnapshotClient {
       clearTurnAnchor: { _ in },
       turnAnchor: { _ in nil },
       deleteSnapshot: { _ in },
-      wipeAll: {}
+      loadDraft: { _, _ in nil },
+      saveDraft: { _, _, _, _ in },
+      deleteDraft: { _, _ in },
+      wipeAll: {},
+      wipeCount: { 0 },
+      unlessWiped: { _, write in write() }
     )
   }
 
-  private static func backed(by store: ChatSnapshotStore) -> ChatSnapshotClient {
-    ChatSnapshotClient(
+  /// Internal (not private) so tests can back a client with a store file of their own.
+  internal static func backed(by store: ChatSnapshotStore) -> ChatSnapshotClient {
+    let wipes = LockIsolated(0)
+    return ChatSnapshotClient(
       loadSnapshot: { try? store.loadSnapshot($0) ?? nil },
       saveSnapshot: { try? store.saveSnapshot($0, $1) },
       setTurnAnchor: { try? store.setTurnAnchor($0, $1) },
       clearTurnAnchor: { try? store.clearTurnAnchor($0) },
       turnAnchor: { try? store.turnAnchor($0) ?? nil },
       deleteSnapshot: { try? store.deleteSnapshot($0) },
-      wipeAll: { try? store.wipeAll() }
+      loadDraft: { try? store.loadDraft($0, profile: $1) ?? nil },
+      saveDraft: { try? store.saveDraft($0, profile: $1, text: $2, updatedAt: $3) },
+      deleteDraft: { try? store.deleteDraft($0, profile: $1) },
+      wipeAll: {
+        wipes.withValue { count in
+          count += 1
+          try? store.wipeAll()
+        }
+      },
+      wipeCount: { wipes.value },
+      unlessWiped: { since, write in
+        wipes.withValue { count in
+          if count == since { write() }
+        }
+      }
     )
   }
 }

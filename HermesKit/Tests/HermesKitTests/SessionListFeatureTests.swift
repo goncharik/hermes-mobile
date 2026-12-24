@@ -3031,7 +3031,7 @@ struct SessionListFeatureTests {
     #expect(store.state.seenCounts["a"] == nil)
 
     // Success clears the transient guard (cancelling any in-flight fetch).
-    await store.send(.deleteSucceeded(id: "a")) {
+    await store.send(.deleteSucceeded(id: "a", profileName: nil)) {
       $0.deletingIDs = []
     }
     await store.receive(\.delegate.sessionDeleteSucceeded)
@@ -3200,7 +3200,7 @@ struct SessionListFeatureTests {
       $0.now = self.now
       $0.isLoading = true
     }
-    await store.send(.deleteSucceeded(id: "a")) {
+    await store.send(.deleteSucceeded(id: "a", profileName: nil)) {
       $0.deletingIDs = []
     }
     await store.receive(\.delegate.sessionDeleteSucceeded)
@@ -3237,7 +3237,7 @@ struct SessionListFeatureTests {
       }
     }
 
-    await store.send(.deleteSucceeded(id: "a")) {
+    await store.send(.deleteSucceeded(id: "a", profileName: nil)) {
       $0.now = self.now
       $0.deletingIDs = []
       $0.isLoading = true // the restarted search fetch is on its way
@@ -4987,7 +4987,7 @@ struct SessionListFeatureTests {
     #expect(store.state.archived?.sessions.isEmpty == true) // no resurrected row
 
     // Presentation #2's real outcome (current generation) still re-injects.
-    await store.send(.archivedDeleteSucceeded(id: "a", generation: 2))
+    await store.send(.archivedDeleteSucceeded(id: "a", profileName: nil, generation: 2))
     await store.receive(\.delegate.sessionDeleteSucceeded)
     await store.receive(\.archived.presented.deleteSucceeded) {
       $0.archived?.deletingIDs = []

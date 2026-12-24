@@ -617,6 +617,7 @@ public struct AppFeature {
         preferences.clearLiveActivityPrefs()
         preferences.clearOwnedAgentUpdate(nil)
         preferences.clearOnboardingTipsDismissed() // the next sign-in shows the tips again (#136)
+        chatSnapshot.wipeAll() // cached chats + unsent drafts (#183)
         debugLog.clear()
         state.connectionFailed = nil
         state.path = .init()
@@ -886,16 +887,23 @@ public struct AppFeature {
         // re-save the very snapshot this wipe deletes. Same deliberate asymmetry as
         // archive: if the DELETE later fails, the list restores the row but the slot and
         // cache stay cleared — re-opening simply resumes the session fresh.
+        // The unsent draft (#183) is the exception: nothing can rebuild it, so it is saved
+        // here (the teardown skips the flush) and waits for the confirmed delete below.
+        if let chat = state.liveChat, chat.sessionKey == id, !chat.isComposerBlank,
+           let draftID = chat.draftSessionID {
+          chatSnapshot.saveDraft(draftID, chat.profileName, chat.composerText, date.now)
+        }
         return closeRemovedSession(&state, id: id, isDelete: true)
 
-      case let .home(.delegate(.sessionDeleteSucceeded(id))):
-        // The server CONFIRMED the delete — only now drop the session's pending-approval
-        // badge entry (opening the session, the normal clear path, no longer exists).
+      case let .home(.delegate(.sessionDeleteSucceeded(id, profileName))):
+        // The server CONFIRMED the delete — only now drop the session's unsent draft (#183,
+        // under the profile the DELETE was sent with) and its pending-approval badge entry
+        // (opening the session, the normal clear path, no longer exists).
         // Clearing at initiation (`sessionDeleted` above) would be premature: a failed
         // DELETE restores the row, but its still-pending approval would badge nowhere —
         // nothing short of a fresh approval push repopulates the entry. Unlike the
         // wipe/teardown asymmetry above, the badge waits for confirmation.
-        return clearDeletedSessionBadge(&state, id: id)
+        return finishConfirmedDelete(&state, id: id, profileName: profileName)
 
       case .home(.delegate(.disconnect)):
         // Token cleared in Settings → tear down and return to onboarding. Nil-ing the slot
@@ -960,6 +968,7 @@ public struct AppFeature {
         // The approval badge set + tap stash are identity-scoped too — the old user's
         // pending approvals must not badge (or replay into) the new user's list.
         preferences.clearIdentityScopedPrefs()
+        chatSnapshot.wipeAll() // cached chats + unsent drafts (#183)
         let releaseSlot = releaseSlotDeviceResources(state)
         state.path = .init()
         state.liveChat = nil
@@ -1000,6 +1009,7 @@ public struct AppFeature {
         preferences.clearLiveActivityPrefs()
         preferences.clearOwnedAgentUpdate(nil)
         preferences.clearOnboardingTipsDismissed() // the next sign-in shows the tips again (#136)
+        chatSnapshot.wipeAll() // cached chats + unsent drafts (#183)
         debugLog.clear()
         state.reauth = nil
         state.path = .init()
@@ -1144,7 +1154,7 @@ public struct AppFeature {
 
       case let .sessionRemovalFinished(removal, .none):
         // Server-CONFIRMED: the list-removal contract through the SAME helpers the list's own
-        // archive/delete use (`closeRemovedSession`, `clearDeletedSessionBadge`), so the two
+        // archive/delete use (`closeRemovedSession`, `finishConfirmedDelete`), so the two
         // paths can't drift. The slot is torn down synchronously FIRST — before any awaited
         // effect (`setBadge` awaits the notification center), so a chat opened during that
         // gap can never be the one torn down. Then the list drops the row and pin/seen.
@@ -1155,10 +1165,10 @@ public struct AppFeature {
         let listUpdate: Effect<Action> = state.home == nil
           ? .none : .send(.home(.sessionRemovedElsewhere(id: id)))
         guard isDelete else { return .concatenate(close, listUpdate) }
-        // Delete is already confirmed here, so the badge entry drops at once.
+        // Delete is already confirmed here, so the badge entry and the draft drop at once.
         return .merge(
           .concatenate(close, listUpdate),
-          clearDeletedSessionBadge(&state, id: id)
+          finishConfirmedDelete(&state, id: id, profileName: removal.profileName)
         )
 
       case let .sessionRemovalFinished(removal, .some(error)):
@@ -2070,9 +2080,14 @@ public struct AppFeature {
     )
   }
 
-  /// A delete of `id` is server-CONFIRMED: drop its pending-approval badge entry and update
-  /// the badge. Shared by the list's `sessionDeleteSucceeded` and the chat menu's delete.
-  private func clearDeletedSessionBadge(_ state: inout State, id: String) -> Effect<Action> {
+  /// A delete of `id` is server-CONFIRMED: drop its unsent draft (#183) and its
+  /// pending-approval badge entry, and update the badge. Shared by the list's
+  /// `sessionDeleteSucceeded` and the chat menu's delete. `profileName` is the profile the
+  /// DELETE was sent with, never the one selected when the reply lands.
+  private func finishConfirmedDelete(
+    _ state: inout State, id: String, profileName: String?
+  ) -> Effect<Action> {
+    chatSnapshot.deleteDraft(id, profileName)
     state.pendingApprovalSessionIDs.remove(id)
     return setBadge(state)
   }

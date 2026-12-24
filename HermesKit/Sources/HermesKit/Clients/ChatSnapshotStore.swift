@@ -32,6 +32,9 @@ public struct ChatSnapshot: Equatable, Sendable {
 /// (file-backed for `live`, in-memory for `inMemory`) — it is **not** the app's shared
 /// `defaultDatabase`, so tests stay isolated and there is no reactive observation. All
 /// access goes through `ChatSnapshotClient`; this type is an implementation detail.
+///
+/// It also holds the unsent composer drafts (#183). Those are NOT a cache: the server never
+/// sees them, so this table is the only copy.
 struct ChatSnapshotStore {
   let queue: DatabaseQueue
 
@@ -39,6 +42,8 @@ struct ChatSnapshotStore {
   /// session and only a bounded number of sessions (LRU by `updated_at`).
   static let maxRowsPerSession = 200
   static let maxSessions = 50
+  /// Drafts have their own cap: the session eviction never touches them.
+  static let maxDrafts = 200
 
   /// File-backed store under Application Support. Throwing on disk failure is fine — the
   /// caller falls back to a no-op cache so persistence problems never break the app.
@@ -55,7 +60,8 @@ struct ChatSnapshotStore {
     try ChatSnapshotStore(path: nil)
   }
 
-  private init(path: String?) throws {
+  /// `path` nil = in-memory. Internal so tests can open (and reopen) a file of their own.
+  init(path: String?) throws {
     if let path {
       queue = try DatabaseQueue(path: path)
     } else {
@@ -96,6 +102,17 @@ struct ChatSnapshotStore {
       try db.execute(sql: """
         CREATE INDEX "index_snapshot_rows_on_session_id"
           ON "snapshot_rows"("session_id")
+        """)
+    }
+    migrator.registerMigration("v2: composer drafts") { db in
+      try db.execute(sql: """
+        CREATE TABLE "drafts" (
+          "profile" TEXT NOT NULL,
+          "session_id" TEXT NOT NULL,
+          "text" TEXT NOT NULL,
+          "updated_at" REAL NOT NULL,
+          PRIMARY KEY ("profile", "session_id")
+        ) STRICT
         """)
     }
     return migrator
@@ -249,10 +266,71 @@ struct ChatSnapshotStore {
     }
   }
 
+  // MARK: - Composer drafts (#183)
+
+  /// The stored profile key: an omitted profile and the literal `default` are the same one
+  /// (the rule of `AppFeature.isSameProfile`).
+  private static func draftProfile(_ name: String?) -> String {
+    name ?? SessionListFeature.State.defaultProfileName
+  }
+
+  func loadDraft(_ sessionID: String, profile: String?) throws -> String? {
+    try queue.read { db in
+      try String.fetchOne(
+        db,
+        sql: #"SELECT "text" FROM "drafts" WHERE "profile" = ? AND "session_id" = ?"#,
+        arguments: [Self.draftProfile(profile), sessionID]
+      )
+    }
+  }
+
+  /// Save `text` exactly as typed; blank text removes the draft instead. Re-saving the same
+  /// text writes nothing, so `updated_at` is when the text last changed.
+  func saveDraft(
+    _ sessionID: String, profile: String?, text: String, updatedAt: Date
+  ) throws {
+    guard text.trimmedNonEmpty != nil else { return try deleteDraft(sessionID, profile: profile) }
+    try queue.write { db in
+      try db.execute(
+        sql: """
+          INSERT INTO "drafts" ("profile", "session_id", "text", "updated_at")
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT("profile", "session_id") DO UPDATE SET
+            "text" = excluded."text",
+            "updated_at" = excluded."updated_at"
+          WHERE "text" <> excluded."text"
+          """,
+        arguments: [
+          Self.draftProfile(profile), sessionID, text, updatedAt.timeIntervalSince1970,
+        ]
+      )
+      try db.execute(
+        sql: """
+          DELETE FROM "drafts" WHERE "rowid" IN (
+            SELECT "rowid" FROM "drafts"
+            ORDER BY "updated_at" DESC, "rowid" DESC
+            LIMIT -1 OFFSET ?
+          )
+          """,
+        arguments: [Self.maxDrafts]
+      )
+    }
+  }
+
+  func deleteDraft(_ sessionID: String, profile: String?) throws {
+    try queue.write { db in
+      try db.execute(
+        sql: #"DELETE FROM "drafts" WHERE "profile" = ? AND "session_id" = ?"#,
+        arguments: [Self.draftProfile(profile), sessionID]
+      )
+    }
+  }
+
   // MARK: - Wipe
 
   /// Drop ONE session's cached snapshot, rows, and turn anchor (permanent session
-  /// deletion — the cache must not repaint a session the server no longer has).
+  /// deletion — the cache must not repaint a session the server no longer has). The draft
+  /// stays: this runs when a delete STARTS, and the delete may still fail.
   func deleteSnapshot(_ sessionID: String) throws {
     try queue.write { db in
       try db.execute(sql: #"DELETE FROM "sessions" WHERE "id" = ?"#, arguments: [sessionID])
@@ -270,6 +348,7 @@ struct ChatSnapshotStore {
       try db.execute(sql: #"DELETE FROM "sessions""#)
       try db.execute(sql: #"DELETE FROM "snapshot_rows""#)
       try db.execute(sql: #"DELETE FROM "turn_anchors""#)
+      try db.execute(sql: #"DELETE FROM "drafts""#)
     }
   }
 }

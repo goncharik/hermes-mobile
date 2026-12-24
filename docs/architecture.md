@@ -147,7 +147,20 @@ a `testValue`/`.inMemory()` variant):
   usage, and a per-session turn-start timestamp so a cold open can paint immediately before the
   server responds. The cache can only make the UI appear *faster*, never *differ* from the
   server: on hydrate the server wins, cached rows are replaced wholesale (no merge/dedup), and
-  the whole store is wiped on logout. `.inMemory()` test variant.
+  the whole store is wiped on every sign-out (Settings → Sign out, Log Out on the retry screen,
+  Quit on the re-login sheet, re-login as a different user). A snapshot write runs in an effect,
+  so it goes through `unlessWiped`: one still in flight at the wipe is dropped, never written back.
+  `.inMemory()` test variant.
+
+  The same store holds the **unsent composer drafts** (#183): the `drafts` table, keyed by
+  profile + stored session id (a missing profile name is stored as `default`), text only, no
+  staged attachments. A draft is not a cache: it never goes to the server, so this is the only
+  copy. It is saved with the snapshot (`persistSnapshotNow`) exactly as typed; blank text
+  removes it, and an edge on the composer becoming blank removes it at once, whatever emptied
+  it. Draft writes run synchronously in the reducer, so a late save can't bring a sent draft
+  back. A new chat with no saved session stores none. The 50-session eviction and
+  `deleteSnapshot` leave drafts alone; they have their own cap (the 200 newest) and go on the
+  server-confirmed delete (`docs/features/session-list.md`).
 - **`PreferencesClient`** — non-secret prefs: server URL (for auto-login), per-session
   seen counts, client-side pinned session ids, the default swipe action, the read-aloud
   toggle (`hermes.auto-speak-replies`, #74), the selected profile name
@@ -592,6 +605,12 @@ response (`applyActivate`), in order:
    synchronously and paints the cached transcript tail + model + usage, so the screen is never
    blank while the socket connects. On an offline `resume` failure the cached paint is kept
    with a subtle "reconnecting" status (never blanked).
+   The same init puts the session's **unsent draft** (`loadDraft`, #183) into the composer, with
+   or without a cached snapshot, unless the caller passed composer text. It requests no focus. A
+   hydrate never touches it: composer text is the client's. A slot that is still alive is
+   re-attached, not rebuilt, so its in-memory text wins over the saved one. When the hydrate (or
+   the #17 self-heal) gives the slot another stored id, the composer text is saved under the new
+   id and the old key is removed; a blank composer takes in the draft the new session already has.
 2. **`applyRuntimeInfo(info)`** overwrites model / reasoning effort / usage directly from the
    response (partial info only overwrites present fields) — fixing the blank-model and
    context-0 regressions.

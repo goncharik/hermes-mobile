@@ -549,8 +549,9 @@ public struct SessionListFeature {
     case deleteButtonTapped(id: Session.ID)
     /// Delete RPC succeeded — clear the transient in-flight guard, emit
     /// `Delegate.sessionDeleteSucceeded`, and cancel/restart any fetch that started
-    /// during the DELETE window (mirrors `archiveSucceeded`).
-    case deleteSucceeded(id: Session.ID)
+    /// during the DELETE window (mirrors `archiveSucceeded`). `profileName` is the profile
+    /// the DELETE was sent with; the selection may have changed since.
+    case deleteSucceeded(id: Session.ID, profileName: String?)
     /// Delete RPC failed. Clear the in-flight guard and roll back locally (same rollback
     /// payload + same context rule as archive — see `rollBackFailedRemoval`). A definitive
     /// 404/405 `error` additionally flips `deleteSupported` off SILENTLY (older agent —
@@ -567,7 +568,8 @@ public struct SessionListFeature {
     /// fires. `generation` is the sheet presentation the delete was initiated under
     /// (`State.archivedSheetGeneration`) — the session id alone is ambiguous across a
     /// dismiss-and-reopen, where a re-deleted id could pair with a STALE outcome.
-    case archivedDeleteSucceeded(id: Session.ID, generation: Int)
+    /// `profileName` is the profile the DELETE was sent with (as in `deleteSucceeded`).
+    case archivedDeleteSucceeded(id: Session.ID, profileName: String?, generation: Int)
     /// The archived sheet's DELETE failed: re-injected into the sheet while it still owns
     /// the delete (rollback + capability verdict happen there); with the sheet gone — or
     /// when `generation` shows the outcome belongs to a PREVIOUS presentation of the
@@ -733,8 +735,9 @@ public struct SessionListFeature {
       /// a failed delete keys off this one — `AppFeature` drops the session's
       /// pending-approval badge entry here, because after a failed delete the approval is
       /// still pending on the server and nothing short of a fresh push would repopulate
-      /// the entry.
-      case sessionDeleteSucceeded(id: Session.ID)
+      /// the entry. The session's unsent draft (#183) goes here too, keyed by `profileName`:
+      /// the profile the DELETE was sent with, not the one selected when the reply lands.
+      case sessionDeleteSucceeded(id: Session.ID, profileName: String?)
       /// The Settings "Live Activity" toggle changed (Settings persisted it) — forwarded so
       /// `AppFeature`, which owns the activity, ends or starts it (#138).
       case liveActivityToggled(Bool)
@@ -1375,7 +1378,7 @@ public struct SessionListFeature {
               preferences.saveSeenCounts(seenCounts)
               do {
                 try await rest.deleteSession(connection, id, deleteProfile)
-                await send(.deleteSucceeded(id: id))
+                await send(.deleteSucceeded(id: id, profileName: deleteProfile))
               } catch {
                 await send(.deleteFailed(
                   id: id, session: session, index: index, pinIndex: pinIndex,
@@ -1387,7 +1390,7 @@ public struct SessionListFeature {
           )
         )
 
-      case let .deleteSucceeded(id):
+      case let .deleteSucceeded(id, profileName):
         finishRemovalPins(&state, id: id)
         // DELETE landed (an `already_absent` body is success by contract) — clear the
         // transient guard so the poll resumes, and cancel/restart any fetch that started
@@ -1396,7 +1399,7 @@ public struct SessionListFeature {
         // deletes only — see `Delegate.sessionDeleteSucceeded`.
         state.deletingIDs.remove(id)
         return .merge(
-          .send(.delegate(.sessionDeleteSucceeded(id: id))),
+          .send(.delegate(.sessionDeleteSucceeded(id: id, profileName: profileName))),
           cancelOrRestartFetch(&state)
         )
 
@@ -1555,7 +1558,9 @@ public struct SessionListFeature {
           .run { [rest, connection = state.connection] send in
             do {
               try await rest.deleteSession(connection, id, profileName)
-              await send(.archivedDeleteSucceeded(id: id, generation: generation))
+              await send(.archivedDeleteSucceeded(
+                id: id, profileName: profileName, generation: generation
+              ))
             } catch {
               await send(.archivedDeleteFailed(
                 id: id, session: session, index: index, generation: generation,
@@ -1565,7 +1570,7 @@ public struct SessionListFeature {
           }
         )
 
-      case let .archivedDeleteSucceeded(id, generation):
+      case let .archivedDeleteSucceeded(id, profileName, generation):
         finishRemovalPins(&state, id: id)
         // Server confirmed the sheet-initiated delete → the badge delegate fires (see
         // `Delegate.sessionDeleteSucceeded`), and the outcome is re-injected into the
@@ -1573,7 +1578,9 @@ public struct SessionListFeature {
         // (its `deletingIDs` guard holds the id) — a dismissed sheet has nothing to
         // update, and a re-opened one is a different generation whose fresh fetch (or
         // own re-delete of the same id) this must not touch.
-        let confirmed: Effect<Action> = .send(.delegate(.sessionDeleteSucceeded(id: id)))
+        let confirmed: Effect<Action> = .send(
+          .delegate(.sessionDeleteSucceeded(id: id, profileName: profileName))
+        )
         guard generation == state.archivedSheetGeneration,
           state.archived?.deletingIDs.contains(id) == true
         else { return confirmed }

@@ -572,9 +572,24 @@ public struct ChatFeature {
     /// `storedSessionID == nil` — the handle carries a `stored_session_id`, so the id alone
     /// stops telling a fresh seat from a resumed session.
     public var isUnpromptedNewChat: Bool {
-      !resumesStoredSession && attachLiveSessionID == nil && branchSeed == nil
-        && transcript.isEmpty && !isSending && !hasQueuedWork
+      isNewChatWithoutRows && !isSending && !hasQueuedWork
     }
+
+    /// A chat created as a new session with nothing in its transcript yet, whatever is in
+    /// flight. Besides an `isUnpromptedNewChat` this is the first send while its attachments
+    /// upload: the server has no row for the session until the prompt lands.
+    private var isNewChatWithoutRows: Bool {
+      !resumesStoredSession && attachLiveSessionID == nil && branchSeed == nil
+        && transcript.isEmpty
+    }
+
+    /// The session the composer text is saved under as a draft (#183), with the slot's
+    /// `profileName`. `nil` = no draft: a new chat with no saved session could never be
+    /// reopened to show it.
+    var draftSessionID: String? { isNewChatWithoutRows ? nil : sessionKey }
+
+    /// Whitespace only counts as blank — such text is never sent and never saved as a draft.
+    var isComposerBlank: Bool { composerText.trimmedNonEmpty == nil }
 
     /// Nothing typed, staged, sent, or still arriving — an `isDiscardableNewChat` with an
     /// empty composer and no attachments, i.e. the regular-width detail seat exactly as it
@@ -1150,10 +1165,10 @@ public struct ChatFeature {
       // Only paint when the caller didn't already supply a transcript and we have a stored
       // session id to look up.
       //
-      // NOTE: this is the *only* init-time dependency read in HermesKit — a deliberate,
-      // one-of-its-kind exception. It relies on TCA propagating the dependency context into
-      // `State.init` (the store/preview supplies `\.chatSnapshot`), which only holds for this
-      // synchronous instant-paint path. Do NOT copy this pattern into other feature inits;
+      // NOTE: this and the draft read below are the *only* init-time dependency reads in
+      // HermesKit — a deliberate exception for `\.chatSnapshot`. It relies on TCA propagating
+      // the dependency context into `State.init` (the store/preview supplies the client), which
+      // only holds for this synchronous path. Do NOT copy this pattern into other feature inits;
       // everywhere else, read dependencies from the reducer (`@Dependency`), not from `init`.
       var resolvedTranscript = transcript
       if transcript.isEmpty, let storedID = resumeStoredID,
@@ -1163,6 +1178,14 @@ public struct ChatFeature {
         self.model = snapshot.model
         self.reasoningEffort = snapshot.reasoningEffort
         self.usage = snapshot.usage
+      }
+
+      // The unsent draft (#183), on its own read: a session can have one without a cached
+      // snapshot. Text passed by the caller wins. No focus request — a prefilled composer
+      // never raises the keyboard.
+      if composerText.isEmpty, let storedID = resumeStoredID,
+         let draft = Dependency(\.chatSnapshot).wrappedValue.loadDraft(storedID, profileName) {
+        self.composerText = draft
       }
 
       // Open at the bottom window over whatever transcript we ended up with (instant-paint
@@ -1805,6 +1828,29 @@ public struct ChatFeature {
   public init() {}
 
   public var body: some ReducerOf<Self> {
+    // The two draft edges (#183) wrap the WHOLE feature, `BindingReducer` included: the user
+    // emptying the composer is a binding write.
+    core
+      .onChange(of: \.sessionKey) { oldKey, newKey in
+        Reduce { state, _ in
+          moveDraft(from: oldKey, to: newKey, &state)
+          return .none
+        }
+      }
+      .onChange(of: \.isComposerBlank) { _, isBlank in
+        // The ONE place a draft is cleared, whatever emptied the composer (a send, a queued
+        // submit, a slash command, a landed attachment send, the user).
+        Reduce { state, _ in
+          if isBlank, let key = state.sessionKey {
+            chatSnapshot.deleteDraft(key, state.profileName)
+          }
+          return .none
+        }
+      }
+  }
+
+  @ReducerBuilder<State, Action>
+  private var core: some ReducerOf<Self> {
     BindingReducer()
     Reduce { state, action in
       switch action {
@@ -6419,8 +6465,13 @@ public struct ChatFeature {
   /// too: its key comes from a `session.create` handshake the server has no DB row for until
   /// the first prompt, so the row would be an empty cache entry for a session the list can
   /// never show and nothing prunes.
+  ///
+  /// The unsent composer text is saved with it (#183), but synchronously: a queued draft write
+  /// could land after the clear of a send. The snapshot write is large, so it stays in an
+  /// effect, and `unlessWiped` keeps one still in flight at sign-out from landing after the wipe.
   private func persistSnapshotNow(_ state: State) -> Effect<Action> {
     guard let sessionID = state.sessionKey, !state.isUnpromptedNewChat else { return .none }
+    saveDraft(state)
     let snapshot = ChatSnapshot(
       model: state.model,
       reasoningEffort: state.reasoningEffort,
@@ -6428,9 +6479,34 @@ public struct ChatFeature {
       updatedAt: now,
       rows: Array(state.transcript)
     )
+    let wipeCount = chatSnapshot.wipeCount()
     return .run { [chatSnapshot] _ in
-      chatSnapshot.saveSnapshot(sessionID, snapshot)
+      chatSnapshot.unlessWiped(wipeCount) {
+        chatSnapshot.saveSnapshot(sessionID, snapshot)
+      }
     }
+  }
+
+  // MARK: - Unsent draft (#183)
+
+  /// Save the composer text as the session's draft (blank text removes it).
+  private func saveDraft(_ state: State) {
+    guard let sessionID = state.draftSessionID else { return }
+    chatSnapshot.saveDraft(sessionID, state.profileName, state.composerText, now)
+  }
+
+  /// A hydrate or a #17 heal gave the slot another id: what the composer holds goes under the
+  /// new one and the old key is dropped. A blank composer has nothing to move, so a draft the
+  /// new session already has comes into it — the next save would erase it otherwise. A `nil`
+  /// side (a new chat's first create, an id dropped before a recreate) moves nothing.
+  private func moveDraft(from oldKey: String?, to newKey: String?, _ state: inout State) {
+    guard let oldKey, let newKey else { return }
+    if !state.isComposerBlank {
+      saveDraft(state)
+    } else if let draft = chatSnapshot.loadDraft(newKey, state.profileName) {
+      state.composerText = draft
+    }
+    chatSnapshot.deleteDraft(oldKey, state.profileName)
   }
 
   // MARK: - Turn-start anchor (timer continuity)

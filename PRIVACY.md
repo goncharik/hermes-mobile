@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Hermes Mobile** · Effective date: November 5, 2026
+**Hermes Mobile** · Effective date: December 24, 2026
 
 Hermes Mobile is an iPhone and iPad app for controlling a [Hermes Agent](https://github.com/NousResearch/hermes-agent)
 that you run yourself, on your own computer or server. This policy explains what the app
@@ -60,10 +60,16 @@ developer.
 - **Chat cache:** a local database with recent messages from up to 50 sessions, so chats
   appear instantly when you open them. Your agent remains the source of truth, and the
   cache is refreshed from it.
+- **Unsent text:** what you typed in a session but have not sent, for up to 200 sessions, in
+  the same local database, so it is still there when you reopen the session. It stays on your
+  device until you send it, and it is removed when you send it, clear it or delete the session.
 
-Signing out (Settings → Sign out) deletes your credentials and the chat cache, resets the
+Signing out deletes your credentials, the chat cache and all unsent text, resets the
 preferences that belong to that server, replaces the widget data with a signed-out state and
-ends the Live Activity. The app icon you choose is remembered by iOS itself.
+ends the Live Activity. This applies to every way of signing out: Settings → Sign out, Log Out
+on the connection-failed screen, and Quit on the screen that asks you to sign in again.
+If a different user signs in on that last screen, the previous user's chat cache and unsent text
+are deleted too. The app icon you choose is remembered by iOS itself.
 
 ## Push notifications
 
