@@ -399,8 +399,12 @@ not assumed):
   built by `GatewayParams.session` (#212), which adds `profile` only on the methods whose Hermes
   contract declares it (`GatewayParams.profileScopedMethods`: `prompt.submit`, the uploads,
   `session.resume`/`activate`/`events.since`, `config.set`, `model.options`, the slash pipeline,
-  …): Hermes `Params` are `extra="forbid"`, so `session.mutate` and the legacy
-  `clarify`/`sudo`/`secret.respond` answers keep their profile-less shape. A multi-profile
+  …): Hermes `Params` are `extra="forbid"`, so the legacy
+  `clarify`/`sudo`/`secret.respond` answers keep their profile-less shape. `session.mutate`
+  carries `profile` although its contract doesn't declare it: a session-authority host picks the
+  owning profile from the key and strips it before the contract check
+  (`gateway/session_controls.py`, v0.22.1+; Desktop sends it too). Without it the launch profile
+  refused a model pick or branch in another profile's chat with `not_found` (r71). A multi-profile
   gateway routes a profile-less call to its launch profile, so an RPC on another profile's
   session would fail (`model.options` → `not_found`, `prompt.submit` → `permission_denied`).
   `request.answer` (keyed by request id, no `session_id`) is unchanged. Whenever the agent has

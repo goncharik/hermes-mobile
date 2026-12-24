@@ -207,8 +207,12 @@ struct NativeLoginDriverTests {
 
   /// A sheet that stays open until the flow is settled elsewhere and the driver cancels it
   /// — the shape of the real one, which (per the spike) never reports its own teardown.
+  ///
+  /// Parked on cancellation alone, never on a real sleep: in a loaded parallel run the other
+  /// legs can take longer than any fixed wait, and a sheet that gives up first reads as a user
+  /// dismissal.
   private let parkedBrowser: @Sendable (URL) async -> OAuthBrowserOutcome = { _ in
-    try? await Task.sleep(for: .seconds(30))
+    try? await Task.never()
     return .cancelled
   }
 
@@ -230,8 +234,7 @@ struct NativeLoginDriverTests {
         listener.targets.yield("")
         listener.targets.yield("/favicon.ico")
         listener.targets.yield("/callback?code=CODE-1&state=STATE-1")
-        try? await Task.sleep(for: .seconds(30))
-        return .cancelled
+        return await parkedBrowser(url)
       },
       exchange: { code, verifier in
         // Taken HERE, not after the flow: the loopback socket must already be closed when
@@ -271,8 +274,7 @@ struct NativeLoginDriverTests {
       openBrowser: { url in
         opened.setValue(url)
         listener.targets.yield("/callback?code=C&state=S")
-        try? await Task.sleep(for: .seconds(30))
-        return .cancelled
+        return await parkedBrowser(url)
       },
       exchange: { _, _ in self.issued },
       clock: TestClock()
@@ -290,10 +292,9 @@ struct NativeLoginDriverTests {
     let driver = NativeLoginDriver(
       makeState: { "S" },
       startListener: { listener.session },
-      openBrowser: { _ in
+      openBrowser: { url in
         listener.targets.yield("/callback?error=access_denied&error_description=User%20said%20no&state=S")
-        try? await Task.sleep(for: .seconds(30))
-        return .cancelled
+        return await parkedBrowser(url)
       },
       exchange: { _, _ in
         redeemed.withValue { $0 += 1 }
@@ -315,10 +316,9 @@ struct NativeLoginDriverTests {
     let driver = NativeLoginDriver(
       makeState: { "STATE-1" },
       startListener: { listener.session },
-      openBrowser: { _ in
+      openBrowser: { url in
         listener.targets.yield("/callback?code=CODE-1&state=FORGED")
-        try? await Task.sleep(for: .seconds(30))
-        return .cancelled
+        return await parkedBrowser(url)
       },
       exchange: { _, _ in
         redeemed.withValue { $0 += 1 }
@@ -416,10 +416,9 @@ struct NativeLoginDriverTests {
     let listener = fakeListener(redirectURI: redirectURI)
     let driver = NativeLoginDriver(
       startListener: { listener.session },
-      openBrowser: { _ in
+      openBrowser: { url in
         listener.targets.finish()
-        try? await Task.sleep(for: .seconds(30))
-        return .cancelled
+        return await parkedBrowser(url)
       },
       exchange: { _, _ in self.issued },
       clock: TestClock()
@@ -435,10 +434,9 @@ struct NativeLoginDriverTests {
     let driver = NativeLoginDriver(
       makeState: { "S" },
       startListener: { listener.session },
-      openBrowser: { _ in
+      openBrowser: { url in
         listener.targets.yield("/callback?code=EXPIRED&state=S")
-        try? await Task.sleep(for: .seconds(30))
-        return .cancelled
+        return await parkedBrowser(url)
       },
       exchange: { _, _ in throw RESTError.server(status: 400, detail: "invalid or expired code") },
       clock: TestClock()
@@ -456,10 +454,9 @@ struct NativeLoginDriverTests {
     let driver = NativeLoginDriver(
       makeState: { "S" },
       startListener: { listener.session },
-      openBrowser: { _ in
+      openBrowser: { url in
         listener.targets.yield("/callback?code=C&state=S")
-        try? await Task.sleep(for: .seconds(30))
-        return .cancelled
+        return await parkedBrowser(url)
       },
       exchange: { _, _ in throw URLError(.notConnectedToInternet) },
       clock: TestClock()

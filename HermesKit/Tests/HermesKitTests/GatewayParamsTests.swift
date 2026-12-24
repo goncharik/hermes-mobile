@@ -4,18 +4,19 @@ import Testing
 @testable import HermesKit
 
 /// #212: `GatewayParams.session` is the one builder of session-scoped RPC params. It always
-/// writes `session_id`, and writes `profile` only for a non-nil profile on a method whose
-/// Hermes contract declares it (Hermes rejects unknown keys).
+/// writes `session_id`, and writes `profile` only for a non-nil profile on a method Hermes
+/// accepts it on (it rejects unknown keys elsewhere).
 struct GatewayParamsTests {
   static let scoped: [String] = [
     "prompt.submit", "image.attach_bytes", "pdf.attach", "file.attach", "approval.respond",
     "session.resume", "session.activate", "session.title", "session.usage", "session.compress",
-    "session.interrupt", "session.steer", "session.events.since", "model.options", "config.set",
+    "session.interrupt", "session.steer", "session.events.since", "session.mutate", "model.options",
+    "config.set",
     "commands.catalog", "command.dispatch", "slash.exec",
   ]
-  static let unscoped: [String] = ["session.mutate", "clarify.respond", "sudo.respond", "secret.respond"]
+  static let unscoped: [String] = ["clarify.respond", "sudo.respond", "secret.respond"]
 
-  @Test func theSetIsExactlyTheProfileDeclaringMethods() {
+  @Test func theSetIsExactlyTheProfileAcceptingMethods() {
     #expect(GatewayParams.profileScopedMethods == Set(Self.scoped))
     #expect(GatewayParams.profileScopedMethods.isDisjoint(with: Self.unscoped))
   }

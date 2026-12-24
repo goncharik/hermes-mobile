@@ -12,13 +12,21 @@ import Foundation
 /// `extra="forbid"` (`tui_gateway/contracts/base.py`), so an undeclared key is rejected with
 /// `invalid_params`. The set mirrors the methods whose params extend the profile-carrying
 /// `SessionParams` (`tui_gateway/contracts/common.py`, NousResearch/hermes-agent).
-/// `session.mutate` and the legacy `clarify.respond` / `sudo.respond` / `secret.respond`
+///
+/// `session.mutate` is the one member whose contract does NOT declare it: only a
+/// session-authority host serves the method, and that host's dispatcher
+/// (`gateway/session_controls.py`, v0.22.1+) picks the owning profile from the `profile` key
+/// and strips it BEFORE the contract check. Without the key the launch profile answers, and a
+/// model pick or branch in another profile's chat fails with `not_found` (r71). Desktop's
+/// `canonical-protocol.ts` sends it too.
+///
+/// The legacy `clarify.respond` / `sudo.respond` / `secret.respond`
 /// answers don't declare it and keep their exact shape.
 ///
 /// A nil profile (the agent has no profiles API) writes no `profile` key on any method, so
 /// those frames stay byte-identical to the pre-#212 literals.
 public enum GatewayParams {
-  /// The methods whose contract declares `profile`.
+  /// The methods that carry `profile`: the contracts that declare it, plus `session.mutate`.
   public static let profileScopedMethods: Set<String> = [
     "prompt.submit",
     "image.attach_bytes",
@@ -33,6 +41,7 @@ public enum GatewayParams {
     "session.interrupt",
     "session.steer",
     "session.events.since",
+    "session.mutate",
     "model.options",
     "config.set",
     "commands.catalog",

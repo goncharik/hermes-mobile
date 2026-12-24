@@ -7192,7 +7192,8 @@ private func fencedSessionMutate(
     return (fences, response.messages)
   }
   func attempt(_ fences: SessionFences, _ messages: [SessionMessage]) async throws -> JSONValue {
-    // `session.mutate` doesn't declare `profile`; the helper leaves it off (#212).
+    // The host routes on `profile` before its contract check; without it the launch profile
+    // answers `not_found` for another profile's session (r71).
     try await gateway.send("session.mutate", GatewayParams.session(
       "session.mutate", sessionID: sessionID, profile: profile, [
         "request_id": .string(uuid().uuidString.lowercased()),

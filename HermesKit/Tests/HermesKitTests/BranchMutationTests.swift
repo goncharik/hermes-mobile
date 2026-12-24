@@ -97,9 +97,9 @@ struct BranchMutationTests {
     #expect(!calls.value.contains { $0.method == "session.create" })
   }
 
-  /// #212: on a profile, the fence read (`session.resume`) carries it, but `session.mutate`
-  /// does NOT — its contract doesn't declare `profile` and Hermes rejects unknown keys.
-  @Test func authorityBranchOnAProfileMutatesWithoutAProfileKey() async throws {
+  /// On a profile, the fence read (`session.resume`) AND the `session.mutate` carry it: the host
+  /// routes on `profile`, and without it the launch profile answers `not_found` (r71).
+  @Test func authorityBranchOnAProfileCarriesTheProfile() async throws {
     let calls = LockIsolated<[Call]>([])
     var initial = authorityState()
     initial.profileName = "work"
@@ -125,7 +125,9 @@ struct BranchMutationTests {
     }
     #expect(Set(mutate.keys) == [
       "session_id", "request_id", "expected_revision", "expected_generation", "operation", "payload",
+      "profile",
     ])
+    #expect(mutate["profile"] == .string("work"))
   }
 
   @Test func staleFenceRereadsTheParentOnce() async throws {

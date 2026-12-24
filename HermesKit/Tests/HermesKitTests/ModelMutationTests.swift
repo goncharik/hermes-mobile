@@ -147,9 +147,9 @@ struct ModelMutationTests {
       $0.hermesGateway.send = { @Sendable method, params in
         let n = calls.withValue { $0.append(Call(method: method, params: params)); return $0.count }
         if n == 1 {
-          // The first pick's write is in flight; cancellation wakes this sleep, and the
+          // The first pick's write is in flight; only cancellation wakes it, and the
           // server's (late) answer is a stale fence.
-          try? await Task.sleep(for: .seconds(30))
+          try? await Task.never()
           throw GatewayError.server("revision_conflict")
         }
         return Self.receipt(revision: 2, generation: 1)

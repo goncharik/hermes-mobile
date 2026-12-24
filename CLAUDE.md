@@ -407,8 +407,9 @@ bullets below are the compressed rules.
   session-scoped gateway RPC and session-scoped REST when the profiles API exists, else omit
   it — omitted = the server's LAUNCH profile, not `"default"` (#114). Every session-scoped RPC
   builds its params through `GatewayParams.session` (#212; no `"session_id"` literal in
-  `Features/`): `profile` goes only on methods whose Hermes contract declares it
-  (`profileScopedMethods` — Hermes rejects unknown keys, so never `session.mutate` or the legacy
+  `Features/`): `profile` goes only on methods Hermes accepts it on
+  (`profileScopedMethods`; `session.mutate` included, as the host routes on it before its contract
+  check (r71); Hermes rejects unknown keys elsewhere, so never the legacy
   `clarify`/`sudo`/`secret.respond`). Search is scoped too (as on desktop).
   Add-profile is create-then-PUT-soul; selector capability-gated; no per-profile color.
   Profile comparison and the persisted capability verdict: `docs/architecture.md`.

@@ -31,7 +31,8 @@ it at once; the pre-pick value is stashed in `pendingConfigRollback` as its roll
 
 The first send runs `session.create`, then routes the pending model through the SAME
 `selectModel` routing (`routeModelPick`: `config.set` on a normal host, `mutateModel` /
-`session.mutate {operation: model}` on a session-authority host — `isSessionAuthority` comes
+`session.mutate {operation: model}` on a session-authority host, both with the slot's
+`profile` — `isSessionAuthority` comes
 from the ready frame, so it is known before the create), then the pending effort through
 `routeReasoningPick`, each inside the #17 heal and each waiting for the server's accept
 (`advancesFirstSend` → `.firstSendAdvance`) before the next step; only then attachments upload
