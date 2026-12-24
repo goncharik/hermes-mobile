@@ -34,6 +34,9 @@ public struct KeychainClient: Sendable {
   /// Clear one server's session. The live implementation also empties the server's cookie jar,
   /// so no stale cookie outlives the logout.
   public var deleteSession: @Sendable (_ server: ServerID) throws -> Void
+  /// Clear every stored session: each server's, those of servers the app no longer lists, and
+  /// the pre-server-list one. For a full sign-out. Cookie jars are left to `deleteSession`.
+  public var deleteAllSessions: @Sendable () throws -> Void
   /// Put a freshly-captured `.cookie` session into the server's jar. Call this right after
   /// `passwordLogin` (BEFORE the first authenticated REST call): the login cookies are captured
   /// in an isolated jar, so authenticated calls would otherwise 401 until the next launch.
@@ -109,6 +112,16 @@ public extension KeychainClient {
         transports.flushCookies(of: server)
         try delete(account(of: server))
       },
+      deleteAllSessions: {
+        // The service holds nothing but sign-ins. iOS deletes every match in one call; macOS,
+        // which runs the tests, deletes one per call.
+        let all = [
+          kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+        ] as [String: Any]
+        var status = errSecSuccess
+        while status == errSecSuccess { status = SecItemDelete(all as CFDictionary) }
+        guard status == errSecItemNotFound else { throw KeychainError.unhandled(status) }
+      },
       activateCookieSession: { transports.activate($1, for: $0) },
       loadLegacySession: { load(legacyAccount) },
       deleteLegacySession: { try delete(legacyAccount) }
@@ -132,6 +145,10 @@ public extension KeychainClient {
       deleteSession: { server in
         transports?.flushCookies(of: server)
         sessions.withValue { $0[server] = nil }
+      },
+      deleteAllSessions: {
+        sessions.setValue([:])
+        legacy.setValue(nil)
       },
       activateCookieSession: { transports?.activate($1, for: $0) },
       loadLegacySession: { legacy.value.map { decodeSession($0) } ?? .notFound },

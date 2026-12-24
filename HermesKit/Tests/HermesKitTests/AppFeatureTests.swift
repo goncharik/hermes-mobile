@@ -3119,6 +3119,75 @@ struct AppFeatureTests {
     await store.send(.liveChat(.teardown))
   }
 
+  /// The list was switched to another profile while the detached turn runs. A push names only
+  /// the session id, so its tap must still go back to the live chat, under the chat's own
+  /// profile, instead of asking for the session in the list's profile. That holds also when
+  /// the list's profile has a row with the same session id.
+  @Test(arguments: ["complete", "approval"], [false, true])
+  func pushTapForDetachedSlotOfAnotherProfileReattaches(
+    type: String, listHasSameID: Bool
+  ) async {
+    var chat = ChatFeature.State(
+      connection: connection, resumeStoredID: "s1", profileName: "work"
+    )
+    chat.liveSessionID = "live1"
+    chat.status = .ready
+    chat.hasRequestedSession = true
+    chat.hasStarted = true
+    chat.isSending = true
+    chat.composerText = "unsent draft"
+
+    let badges = LockIsolated<[Int]>([])
+    let resumedProfiles = LockIsolated<[JSONValue?]>([])
+    let store = TestStore(
+      initialState: AppFeature.State(
+        home: SessionListFeature.State(
+          connection: connection,
+          sessions: listHasSameID ? [Session(id: .test("s1", profile: "home"))] : [],
+          selectedProfileName: "home",
+          profilesSupported: true
+        ),
+        liveChat: chat // empty path: the user is on the list
+      )
+    ) {
+      AppFeature()
+    } withDependencies: {
+      $0.uuid = .incrementing
+      $0.continuousClock = TestClock()
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.chatSnapshot = .inMemory()
+      $0.push.setBadgeCount = { @Sendable count in badges.withValue { $0.append(count) } }
+      $0.hermesGateway.send = { @Sendable method, params in
+        guard method == "session.resume" else { return .object([:]) }
+        resumedProfiles.withValue { $0.append(params["profile"]) }
+        return .object([
+          "session_id": .string("live1"),
+          "stored_session_id": .string("s1"),
+          "messages": .array([]),
+          "running": .bool(true),
+        ])
+      }
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+
+    await store.send(.pushTapped(PushTap(sessionID: "s1", type: type)))
+    await store.receive(\.liveChat.reattached)
+    await store.skipReceivedActions()
+    #expect(store.state.path.map(\.sessionKey) == ["s1"])
+    #expect(store.state.liveChat?.chatID == .test("s1", profile: "work"))
+    #expect(store.state.liveChat?.composerText == "unsent draft")
+    #expect(resumedProfiles.value == [.string("work")])
+    #expect(store.state.home?.selectedProfileName == "home")
+    #expect(
+      store.state.liveChat?.pendingInteraction
+        == (type == "approval" ? .approval(ChatFeature.recoveredApprovalRequest) : nil)
+    )
+    #expect(store.state.pendingApprovalSessionIDs.isEmpty)
+    #expect(badges.value.last == 0)
+
+    await store.send(.liveChat(.teardown))
+  }
+
   /// The Overview flow end-to-end (#30 workaround): an approval push fired while the socket
   /// was down on a still-running session; the tap threads the recovery hint through
   /// `openSession` onto the re-attached slot, the hydrate synthesizes the generic card, and

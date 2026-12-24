@@ -1816,9 +1816,15 @@ public struct AppFeature {
     // dup); a different session replaces the slot and SETS the path — the single new
     // marker in compact, left empty in regular where the slot IS the detail column
     // (`seatLiveChat` resets rather than appends — no stacking on cold launch either).
-    // Prefer the loaded `Session` (carries a title); fall back to a minimal `Session(id:)`
-    // if it isn't in the list (the chat resumes by stored id and hydrates the title).
-    let session = home.sessions.first { $0.sessionID == sessionID }
+    // The slot is looked up first and keeps its own profile: the user may have switched the
+    // list to another one since, and a push names only the session id. The re-attach needs no
+    // more than the id.
+    // Otherwise prefer the loaded `Session` (carries a title); fall back to a minimal
+    // `Session(id:)` if it isn't in the list (the chat resumes by stored id and hydrates the
+    // title).
+    let slot = state.liveChat?.chatID.flatMap { isRequested($0) ? Session(id: $0) : nil }
+    let session = slot
+      ?? home.sessions.first { $0.sessionID == sessionID }
       ?? bareSession(profileName: home.scopedProfileName)
     // Opening clears the badge entry + marks current-viewing (handled in the openSession case).
     return .send(.home(.delegate(.openSession(session))))

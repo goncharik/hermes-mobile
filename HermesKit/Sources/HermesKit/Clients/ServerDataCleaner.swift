@@ -48,7 +48,9 @@ struct ServerDataCleaner {
       try? keychain.deleteSession(server)
       preferences.clearServerPrefs(server)
     }
-    try? keychain.deleteLegacySession()
+    // After every detach above. Also reaches items under ids the app no longer knows: the
+    // Keychain outlives a deleted app, the server list does not.
+    try? keychain.deleteAllSessions()
     preferences.clearLegacyServerData()
     preferences.clearLegacyServerAddress()
     preferences.saveServers([])

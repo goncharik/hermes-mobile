@@ -157,7 +157,7 @@ struct KeychainClientTests {
       // covered by the in-memory + Codable tests above.
       return
     }
-    defer { try? kc.deleteSession() }
+    defer { try? kc.deleteAllSessions() }
 
     #expect(kc.loadSession() == .bearer(bearer))
     // One item per server.
@@ -168,7 +168,22 @@ struct KeychainClientTests {
     try kc.deleteSession()
     #expect(kc.loadSession() == .notFound)
     #expect(kc.loadSession(.other) == .token("tok"))
-    try kc.deleteSession(.other)
+
+    // Everything of this app goes, whatever its id; another service's items stay.
+    let neighbour = KeychainClient.live(
+      service: "dev.honcharenko.HermesMobile.tests.\(UUID().uuidString)",
+      transports: ServerTransports()
+    )
+    try neighbour.saveSession(.token("theirs"))
+    defer { try? neighbour.deleteSession() }
+    try kc.saveSession(.token("one"))
+    try kc.saveSession(ServerID(rawValue: "forgotten"), .token("two"))
+    try kc.deleteAllSessions()
+    for server in [ServerID.test, .other, ServerID(rawValue: "forgotten")] {
+      #expect(kc.loadSession(server) == .notFound)
+    }
+    #expect(neighbour.loadSession() == .token("theirs"))
+    try kc.deleteAllSessions() // nothing left is not an error
   }
 
   @Test func savingTokenThenCookieReplacesSession() throws {

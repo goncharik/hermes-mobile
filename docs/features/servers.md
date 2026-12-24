@@ -40,7 +40,9 @@ connection and profile. An omitted profile and `default` are the same key (`Prof
   (`resolvingProfiles(from:)`) or a save (`ChatSnapshotStore.resolveProfile`) gives the profile;
   then the exact key replaces it. An exact entry that already exists wins.
 - **A push** names only a session id. It matches the loaded row or the live slot with that id; an
-  approval entry for neither keeps the unknown profile.
+  approval entry for neither keeps the unknown profile. Its tap looks at the live slot first and
+  opens it under the slot's own profile, whichever profile the list shows by then
+  (`reduceOpenSessionRouting`).
 
 So a set that can hold such an entry (`pendingApprovalSessionIDs`, `needsInputSessionIDs`) is read
 with `containsMatch` and changed with `insertMatching` / `removeMatching`, never with `contains`.
@@ -113,7 +115,10 @@ profile, text and date.
   another user and by the sign-in after rejected credentials (`docs/architecture.md`,
   `ChatSnapshotClient`).
 - **`clearAll(signingOutOf:)`** is a full sign-out: every server, the list and the prefs a logout
-  resets. Used by Settings → Sign out, Log Out on the retry screen and Quit on the re-login sheet.
+  resets. The Keychain part is `deleteAllSessions`, which goes by the app's Keychain service, not by
+  known ids: iOS keeps Keychain items when the app is deleted but not the server list, so after a
+  reinstall an old sign-in sits under an id nothing knows. Used by Settings → Sign out, Log Out on
+  the retry screen and Quit on the re-login sheet.
 
 `rest.unregisterPush` and `rest.logout` authenticate with the server's tokens, so they run before
 its tokens go (`docs/features/oauth-sign-in.md`, "Ordering contract"). `clearAll` leaves the tokens

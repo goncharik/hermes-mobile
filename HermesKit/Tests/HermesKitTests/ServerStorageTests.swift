@@ -258,6 +258,26 @@ struct ServerStorageTests {
     }
   }
 
+  /// The Keychain outlives a deleted app and the server list does not, so after a reinstall the
+  /// old sign-in sits under an id nothing knows. A full sign-out deletes it too.
+  @Test func fullSignOutDeletesASignInFromBeforeAReinstall() throws {
+    let keychain = KeychainClient.inMemory(legacyItem: Data("older still".utf8))
+    let old = ServerID(rawValue: "before-reinstall")
+    try keychain.saveSession(old, .token("old"))
+
+    let preferences = PreferencesClient.inMemory()
+    preferences.saveServers([Server(id: .test, address: "http://test:9119")])
+    try keychain.saveSession(.test, .token("new"))
+    ServerDataCleaner(
+      bearerTokens: BearerTokenStores(), chatSnapshot: .inMemory(), keychain: keychain,
+      preferences: preferences
+    ).clearAll(signingOutOf: nil)
+
+    #expect(keychain.loadSession(old) == .notFound)
+    #expect(keychain.loadSession(.test) == .notFound)
+    #expect(keychain.loadLegacySession() == .notFound)
+  }
+
   /// A sign-in as another user clears through the same operation, keeps the new credentials
   /// and touches no other server.
   @Test func signInAsAnotherUserClearsOnlyThatServer() async throws {
