@@ -568,7 +568,7 @@ public struct AppFeature {
             // unseeded store sends the request with no credentials at all and 401s a
             // perfectly good session into prefilled onboarding. Seeding also re-arms the
             // Keychain persist hook, so a rotation during the probe is saved.
-            Self.seedBearerStore(connection, keychain: keychain, stores: bearerTokens)
+            bearerTokens.restore(connection, keychain: keychain)
             do {
               try await rest.validateConnection(connection)
               await send(.autoConnectSucceeded(connection))
@@ -640,7 +640,7 @@ public struct AppFeature {
           return .concatenate(
             // Before the probe, as at launch.
             .run { [keychain, bearerTokens] _ in
-              Self.seedBearerStore(connection, keychain: keychain, stores: bearerTokens)
+              bearerTokens.restore(connection, keychain: keychain)
             },
             .send(.connectionFailed(.retryTapped))
           )
@@ -951,17 +951,19 @@ public struct AppFeature {
         // wipe/teardown asymmetry above, the badge waits for confirmation.
         return finishConfirmedDelete(&state, id: id, profileName: profileName)
 
-      case let .home(.renameProfileSucceeded(name, newName)):
+      case let .home(.renameProfileSucceeded(name, newName, server)):
         // The server CONFIRMED the rename. The stored chats and the live slot change names in this
         // one reduction, so no save can land under the old name in between (#183).
-        moveChats(of: name, to: newName, &state)
+        moveChats(of: name, to: newName, on: server, &state)
         return .none
 
-      case let .home(.deleteProfileSucceeded(name)):
+      case let .home(.deleteProfileSucceeded(name, server)):
         // The server CONFIRMED the delete: the profile's sessions are gone, and so are their
         // drafts (#183). A live slot of that profile stops saving its own.
-        if let server = state.home?.connection.serverID { chatSnapshot.deleteDrafts(server, name) }
-        if let chat = state.liveChat, Self.isSameProfile(chat.profileName, name) {
+        guard let server = server ?? state.home?.connection.serverID else { return .none }
+        chatSnapshot.deleteDrafts(server, name)
+        if let chat = state.liveChat, chat.connection.serverID == server,
+           Self.isSameProfile(chat.profileName, name) {
           state.liveChat?.isProfileDeleted = true
         }
         return .none
@@ -997,8 +999,8 @@ public struct AppFeature {
         // The chat already paused its own reconnect; raise the re-auth modal seeded from its
         // connection (server URL + regime + identity). Ignore if a modal is already up.
         guard state.reauth == nil, let chat = state.liveChat else { return .none }
-        state.reauth = makeReauthState(
-          for: chat.connection,
+        state.reauth = ReauthFeature.State(
+          expired: chat.connection,
           // Whatever the onboarding screen last probed — empty after a launch auto-restore,
           // which `providerLabel` handles by falling back to the wire provider name.
           oauthProviders: state.onboarding.lastProbedCapability?.oauthProviders ?? []
@@ -1013,46 +1015,11 @@ public struct AppFeature {
         // finished — does not. Re-seeding the captured pair would put a retired refresh token
         // back in play, and the portal answers a replayed refresh token by revoking the
         // session. The store owns the pair; this reduction only routes the connection.
-        if sameUser {
-          // Same user → adopt the fresh auth regime EVERYWHERE the app still holds the dead
-          // one. The list's connection is the snapshot every later chat is built from (a row
-          // tap, the regular-width archive/delete refill, the profile reseat) and the one its
-          // own REST calls carry: left stale it would reconnect under expired credentials
-          // and, in cookie mode, push that dead jar back into the server's cookie jar
-          // (`wsTicket` rehydrates it), undoing the login that just succeeded.
-          state.home?.connection = connection
-          // Then resume the dead slot chat in place.
-          guard state.liveChat != nil else { return .none }
-          return .send(.liveChat(.resumeAfterReauth(connection)))
-        }
-        // Different user signed in → drop everything identity-scoped and force a fresh list.
-        // (`makeHomeState` reads the profile pref AFTER the clear, so it seeds defaults.)
-        // The approval badge set + tap stash are identity-scoped too — the old user's
-        // pending approvals must not badge (or replay into) the new user's list.
-        serverData.clear(connection.serverID, replacement: connection.auth)
-        let releaseSlot = releaseSlotDeviceResources(state)
-        state.path = .init()
-        state.liveChat = nil
-        state.pendingPushTap = nil
-        state.pendingPushTapServerID = nil
-        state.pendingLaunchIntent = nil
-        state.pendingLaunchIntentServerID = nil
-        state.pendingApprovalSessionIDs = []
-        state.pushFinishedSessionIDs = []
-        state.home = makeHomeState(connection: connection)
-        // The mirror shows the previous user's sessions: clear it like a logout; the new
-        // list's first fetch writes the new user's rows through the `agentStatus` edge.
-        let identityCleanup: Effect<Action> = .merge(
-          releaseSlot, setBadge(state), clearSurfaces(&state),
-          .cancel(id: CancelID.sessionRemovals)
-        )
-        // The stash was just cleared, so there is nothing to replay — but in regular the new
-        // user's detail column still needs its fresh new chat. Routed through the `.fillLiveChat`
-        // ACTION, never a direct fill: this reduction must END with the slot nil so `ifLet`
-        // cancels the expired chat's remaining effects (a non-nil→non-nil swap compares equal
-        // and cancels nothing), and the action is what starts the replacement's socket.
-        guard let seat = detailRefill(state) else { return identityCleanup }
-        return .merge(identityCleanup, .send(.fillLiveChat(seat)))
+        return applySignIn(connection, sameUser: sameUser, &state)
+
+      case let .home(.delegate(.serverSignedIn(connection, sameUser))):
+        // The same outcome from a server's page in Settings.
+        return applySignIn(connection, sameUser: sameUser, &state)
 
       case .reauth(.presented(.delegate(.quit))):
         // "Quit to start" → full logout (Keychain session + every pref) → onboarding.
@@ -2188,8 +2155,10 @@ public struct AppFeature {
   /// though, and a session opened under it found no draft. A blank composer takes in the draft
   /// now stored under the new name; the next save would erase it otherwise (as in
   /// `ChatFeature.moveDraft`).
-  private func moveChats(of name: String, to newName: String, _ state: inout State) {
-    guard let server = state.home?.connection.serverID else { return }
+  private func moveChats(
+    of name: String, to newName: String, on server: ServerID?, _ state: inout State
+  ) {
+    guard let server = server ?? state.home?.connection.serverID else { return }
     chatSnapshot.moveProfile(server, name, newName)
     func renamed(_ ids: Set<ChatID>) -> Set<ChatID> {
       Set(ids.map { $0.renamingProfile(name, to: newName, on: server) })
@@ -2395,59 +2364,61 @@ public struct AppFeature {
     return .run { [push] _ in await push.setBadgeCount(count) }
   }
 
-  /// Seed a `ReauthFeature.State` from the connection of the expired chat: a fixed server
-  /// URL, the matching auth regime, and the identity baseline the same-user vs user-switch
-  /// decision reads — the prefilled username in cookie mode, the dead pair's `user_id` in
-  /// bearer mode (OAuth has no username to prefill; the browser leg reports who signed in).
-  ///
-  /// `oauthProviders` is the last capability probe's list, used only to put the server's
-  /// human display name on the "Continue with …" button; an empty list (the common case
-  /// after a launch auto-restore, which never probes) falls back to the wire provider name
-  /// through `State.providerLabel`.
-  private func makeReauthState(
-    for connection: ServerConnection,
-    oauthProviders: [AuthProvider] = []
-  ) -> ReauthFeature.State {
-    switch connection.auth {
-    case .token:
-      return ReauthFeature.State(
-        serverID: connection.serverID, serverURL: connection.baseURL, method: .token
-      )
-    case let .cookie(session):
-      return ReauthFeature.State(
-        serverID: connection.serverID,
-        serverURL: connection.baseURL,
-        method: .password,
-        provider: session.provider,
-        previousUsername: session.username
-      )
-    case let .bearer(session):
-      return ReauthFeature.State(
-        serverID: connection.serverID,
-        serverURL: connection.baseURL,
-        method: .oauth,
-        provider: session.provider,
-        providerDisplayName: oauthProviders
-          .first { $0.name == session.provider }?.displayName ?? "",
-        previousUserID: session.userID
-      )
+  /// A sign-in on a server already added (the re-login sheet, or its page in Settings): the same
+  /// user goes on, another one starts with nothing of the old user's.
+  private func applySignIn(
+    _ connection: ServerConnection, sameUser: Bool, _ state: inout State
+  ) -> Effect<Action> {
+    if let home = state.home, home.connection.serverID != connection.serverID {
+      // Not the server the app runs: only what is stored for it can be another user's.
+      if !sameUser { serverData.clear(connection.serverID, replacement: connection.auth) }
+      return .none
     }
-  }
-
-  /// Install a restored/refreshed bearer pair in its server's token store, with the Keychain
-  /// save as the persist hook so a rotation performed inside the store is written back. A no-op
-  /// for the other two regimes. Static (and dependency-taking) because it runs inside `@Sendable`
-  /// effect closures, where the reducer `self` is not `Sendable`.
-  private static func seedBearerStore(
-    _ connection: ServerConnection,
-    keychain: KeychainClient,
-    stores: BearerTokenStores
-  ) {
-    guard case let .bearer(bearer) = connection.auth else { return }
-    let server = connection.serverID
-    stores.store(for: server).seed(bearer, baseURL: connection.baseURL) { rotated in
-      try keychain.saveSession(server, .bearer(rotated))
+    if sameUser {
+      // Same user → adopt the fresh auth regime EVERYWHERE the app still holds the dead
+      // one. The list's connection is the snapshot every later chat is built from (a row
+      // tap, the regular-width archive/delete refill, the profile reseat) and the one its
+      // own REST calls carry: left stale it would reconnect under expired credentials
+      // and, in cookie mode, push that dead jar back into the server's cookie jar
+      // (`wsTicket` rehydrates it), undoing the login that just succeeded.
+      state.home?.connection = connection
+      // Then resume the dead slot chat in place. A chat whose socket still works (the sign-in
+      // came from Settings) keeps it and takes the new credentials for its next dial.
+      guard let chat = state.liveChat else { return .none }
+      if chat.status == .ready, !chat.awaitingReauth {
+        state.liveChat?.connection = connection
+        return .none
+      }
+      return .send(.liveChat(.resumeAfterReauth(connection)))
     }
+    // Different user signed in → drop everything identity-scoped and force a fresh list.
+    // (`makeHomeState` reads the profile pref AFTER the clear, so it seeds defaults.)
+    // The approval badge set + tap stash are identity-scoped too — the old user's
+    // pending approvals must not badge (or replay into) the new user's list.
+    serverData.clear(connection.serverID, replacement: connection.auth)
+    let releaseSlot = releaseSlotDeviceResources(state)
+    state.path = .init()
+    state.liveChat = nil
+    state.pendingPushTap = nil
+    state.pendingPushTapServerID = nil
+    state.pendingLaunchIntent = nil
+    state.pendingLaunchIntentServerID = nil
+    state.pendingApprovalSessionIDs = []
+    state.pushFinishedSessionIDs = []
+    state.home = makeHomeState(connection: connection)
+    // The mirror shows the previous user's sessions: clear it like a logout; the new
+    // list's first fetch writes the new user's rows through the `agentStatus` edge.
+    let identityCleanup: Effect<Action> = .merge(
+      releaseSlot, setBadge(state), clearSurfaces(&state),
+      .cancel(id: CancelID.sessionRemovals)
+    )
+    // The stash was just cleared, so there is nothing to replay — but in regular the new
+    // user's detail column still needs its fresh new chat. Routed through the `.fillLiveChat`
+    // ACTION, never a direct fill: this reduction must END with the slot nil so `ifLet`
+    // cancels the expired chat's remaining effects (a non-nil→non-nil swap compares equal
+    // and cancels nothing), and the action is what starts the replacement's socket.
+    guard let seat = detailRefill(state) else { return identityCleanup }
+    return .merge(identityCleanup, .send(.fillLiveChat(seat)))
   }
 
   /// The server-side half of a logout, in the ONE order that works — shared by all three

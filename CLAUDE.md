@@ -371,12 +371,16 @@ bullets below are the compressed rules.
   `SettingsView`, layered over the WHOLE split view in `AppView` (never inside a column — that
   nests stacks); state seeded on select, dropped on leave (`closeSettingsTab()`); every chat
   route (push tap, intent, open, new session) leaves the tab. Rows
-  push by reducer append, never `NavigationLink`.
+  push by reducer append, never `NavigationLink`. The Form keeps the device-wide rows; the
+  Servers section lists every server and pushes its page (`ServerPageFeature`: name, sign-in,
+  updater, profiles, push plugin). **Every action there uses the page's connection, never "the
+  current server"**; what must outlive the page goes up by delegate (profile rename / delete run in
+  `SessionListFeature`).
   App icons: every set is an alternate in `Project.swift` (primary included — it differs
   per build); `AppIconCatalog.parse` filters the primary, which is always `set(nil)`; iOS
   persists the choice, logout never touches it. `DiagnosticsReport` takes no `AuthSession`
   (no-secrets invariant). Gates, icon table, links: `docs/features/settings.md`.
-- **The agent updater (Settings → Server, under Agent) POSTs `/api/hermes/update` at most
+- **The agent updater (on a server's page, under Agent) POSTs `/api/hermes/update` at most
   once per confirmation and never retries it**; a send-side failure or 5xx is `.uncertain`. Only a
   finished receipt proven to be this phone's run (its action id) reports success; a
   reconnect never does. Contract: `docs/features/agent-update.md`.

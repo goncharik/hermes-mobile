@@ -1,10 +1,10 @@
 # Agent update from Settings
 
-Settings → Server shows, under the Agent version row, whether the connected Hermes agent
-can be updated and, for a git install with commits available, an **Update** button. After a
+A server's page in Settings (Settings → Servers) shows, under the Agent version row, whether that
+server's Hermes agent can be updated and, for a git install with commits available, an **Update** button. After a
 confirmation the phone asks the server to run `hermes update` (the same action as the
 dashboard's update button) and follows it to a verdict. Reducer: `AgentUpdateFeature`
-(scoped into `SettingsFeature.agentUpdate`); view: `AgentUpdateRows`; wire models:
+(scoped into `ServerPageFeature.agentUpdate`); view: `AgentUpdateRows`; wire models:
 `Models/AgentUpdate.swift`; tests: `AgentUpdateTests`.
 
 ## Server contract
@@ -14,14 +14,14 @@ normal dashboard credential (token header, session cookie or bearer).
 
 | Call | When | Notes |
 |---|---|---|
-| `GET /api/hermes/update/check?force=true` | every Settings appearance; "Check for updates" | `force` busts the 24 h cache. `can_apply` is true only for git installs; `message` carries guidance for the others. |
+| `GET /api/hermes/update/check?force=true` | every appearance of the server's page; "Check for updates" | `force` busts the 24 h cache. `can_apply` is true only for git installs; `message` carries guidance for the others. |
 | `POST /api/hermes/update` | once, after the confirmation | `{ok, pid, action_id}`; `{ok, already_running: true}` when another update holds the lock; a 2xx `{ok:false, message}` refusal for docker/nix/apt/managed installs. |
 | `GET /api/actions/hermes-update/status?lines=1` | recovery, polling, "Check update status" | `running`, `exit_code`, `action_id` (present only once that run logged its success marker) and `receipt`, a summary of this action's receipt or else the newest receipt of any run. Current agents put the writer's `action_id` in it. |
 
 A 404 (or 405 from an older agent's catch-all) on the check, or a 401/403, hides the whole
 feature silently. Token mode with an empty token has no dashboard credential and never
-probes. Saving a token in Settings re-runs the probe with it at once, so the updater can
-appear without reopening Settings. The recovery status read is sent only after the check
+probes. Saving a token on the page re-runs the probe with it at once, so the updater can
+appear without reopening the page. The recovery status read is sent only after the check
 proved the endpoints exist.
 
 **Authorization caveat:** the dashboard has no per-user admin role. Any credential the
@@ -45,8 +45,8 @@ confirmation, not an authorization layer.
   doesn't know settle as unknown.
 - **Ownership persists.** The POST's `action_id` and the POST time are saved
   (`PreferencesClient.saveOwnedAgentUpdate`, `OwnedAgentUpdate`) inside the effect, before
-  the result reaches the reducer, through an unstructured task so dismissing Settings
-  mid-request can't drop it. Reopening Settings or relaunching the app re-observes that run
+  the result reaches the reducer, through an unstructured task so leaving the page
+  mid-request can't drop it. Reopening the page or relaunching the app re-observes that run
   read-only instead of offering a new start. There is one slot per server; it holds no secret and is scoped to
   server origin plus account (`ServerConnection.agentUpdateScope`, a SHA-256, never the
   credential). A different scope drops it. Clearing is compare-and-clear by action id, so
@@ -59,7 +59,7 @@ confirmation, not an authorization layer.
 - **Not ours is never ours.** `already_running`, a running action we don't own, or a status
   naming another action id shows "An update started elsewhere is running", never a
   success. If the server has moved on to another action, ours is released as unknown.
-- **Bounded.** Polling runs every 5 s for at most 30 minutes while Settings is open, then
+- **Bounded.** Polling runs every 5 s for at most 30 minutes while the page is open, then
   shows unknown. Three idle reads with nothing to correlate release ownership as unknown, so
   a receipt that never arrives can't block the updater for good. While our success marker
   is logged but our receipt isn't finalized (restart and verify steps), the app keeps

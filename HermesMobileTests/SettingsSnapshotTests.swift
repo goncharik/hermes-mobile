@@ -9,30 +9,34 @@ import XCTest
 final class SettingsSnapshotTests: SnapshotTestCase {
   /// The six-group Form runs well past one phone screen; every Form fixture renders at this
   /// height so the whole Form — Sign out included — is in frame and the groups below the fold
-  /// (Feedback, About) are proven too, not just the Server block.
+  /// (Feedback, About) are proven too, not just the Servers block.
   private let formHeight: CGFloat = 1_800
+  /// The same for one server's page.
+  private let pageHeight: CGFloat = 1_100
 
-  /// A fully loaded token-regime Settings: the post-`.task` facts (bundle info, icon catalog,
-  /// agent version) are SEEDED, because the fixtures swallow `.task` (see `ignoring`).
+  /// Named, as after the user typed a name on its page.
+  private let homeServer = Server(
+    id: ServerID(rawValue: "server-1"), name: "Home", address: "http://mac.tailnet:9119"
+  )
+
+  private var homeConnection: ServerConnection {
+    ServerConnection(
+      serverID: homeServer.id, baseURL: connection.baseURL, auth: connection.auth
+    )
+  }
+
+  /// A fully loaded Settings with one server: the post-`.task` facts (bundle info, icon
+  /// catalog, agent version) are SEEDED, because the fixtures swallow `.task` (see `ignoring`).
   private func loadedState(
-    auth: AuthSession? = nil,
-    profileName: String? = nil,
-    pushAvailable: Bool = true,
+    servers: [Server]? = nil,
     notificationsEnabled: Bool = false,
-    testPushStatus: SettingsFeature.State.TestPushStatus = .idle,
-    pushPlugin: PushPluginInfo? = nil,
-    pluginUpdate: SettingsFeature.State.PluginUpdateStatus = .idle,
     deleteSupported: Bool = true
   ) -> SettingsFeature.State {
     SettingsFeature.State(
-      connection: auth.map { ServerConnection(baseURL: connection.baseURL, auth: $0) } ?? connection,
-      pushAvailable: pushAvailable,
+      connection: homeConnection,
+      servers: servers ?? [homeServer],
       notificationsEnabled: notificationsEnabled,
-      testPushStatus: testPushStatus,
-      pushPlugin: pushPlugin,
-      pluginUpdate: pluginUpdate,
       deleteSupported: deleteSupported,
-      profileName: profileName,
       agentVersion: "0.12.0",
       bundleInfo: .test,
       appIconCatalog: .testCatalog,
@@ -46,6 +50,41 @@ final class SettingsSnapshotTests: SnapshotTestCase {
     )
   }
 
+  /// One server's page, loaded the same way.
+  private func pageState(
+    auth: AuthSession? = nil,
+    problem: ServerProblem? = nil,
+    pushAvailable: Bool = true,
+    pushPlugin: PushPluginInfo? = PushPluginInfo(
+      status: .ready, version: PushSetup.minimumPluginVersion, canUpdateGit: true
+    ),
+    pluginUpdate: ServerPageFeature.State.PluginUpdateStatus = .idle,
+    testPushStatus: ServerPageFeature.State.TestPushStatus = .idle,
+    profiles: [Profile] = []
+  ) -> ServerPageFeature.State {
+    var connection = homeConnection
+    if let auth { connection.auth = auth }
+    return ServerPageFeature.State(
+      info: SettingsServer(
+        server: homeServer, connection: connection, problem: problem, agentVersion: "0.12.0",
+        pushVerdict: pushAvailable
+      ),
+      pushPlugin: pushPlugin,
+      pluginUpdate: pluginUpdate,
+      testPushStatus: testPushStatus,
+      profiles: IdentifiedArray(uniqueElements: profiles),
+      profilesSupported: !profiles.isEmpty
+    )
+  }
+
+  private func pageView(_ state: ServerPageFeature.State) -> some View {
+    NavigationStack {
+      ServerPageView(
+        store: Store(initialState: state) { ServerPageFeature().ignoring(\.task) }
+      )
+    }
+  }
+
   private let cookieAuth = AuthSession.cookie(
     CookieSession(cookies: [], username: "alice", provider: "basic")
   )
@@ -55,67 +94,131 @@ final class SettingsSnapshotTests: SnapshotTestCase {
     )
   )
 
-  // MARK: Auth regimes (#137)
+  // MARK: Servers (#63)
 
-  /// Token regime: Auth row reads "Token" and the re-paste field + Save button are present.
-  func testSettingsView() {
+  /// The main screen with one server: its name in the Servers section, no status under it.
+  func testServersSection_oneServer_dark() {
     assertSnapshot(of: settingsView(loadedState()), as: deviceImage(height: formHeight))
   }
 
-  func testSettingsView_light() {
+  func testServersSection_oneServer_light() {
     assertSnapshot(
-      of: settingsView(loadedState()),
-      as: deviceImage(appearance: .light, height: formHeight)
+      of: settingsView(loadedState()), as: deviceImage(appearance: .light, height: formHeight)
     )
   }
 
-  /// Password (cookie) regime: "Password · alice", and NO token field — a gated session has
-  /// no token to re-paste.
-  func testSettingsView_cookie() {
-    assertSnapshot(of: settingsView(loadedState(auth: cookieAuth)), as: deviceImage())
+  /// Two servers in list order: the second has no name, so its address stands there, and a
+  /// problem with its status below.
+  private var twoServersState: SettingsFeature.State {
+    let other = Server(id: ServerID(rawValue: "server-2"), address: "http://studio.tailnet:9119")
+    var state = loadedState(servers: [homeServer, other])
+    state.servers[id: other.id]?.problem = .needsSignIn
+    return state
   }
 
-  func testSettingsView_cookie_light() {
+  func testServersSection_twoServersProblem_dark() {
+    assertSnapshot(of: settingsView(twoServersState), as: deviceImage())
+  }
+
+  func testServersSection_twoServersProblem_light() {
+    assertSnapshot(of: settingsView(twoServersState), as: deviceImage(appearance: .light))
+  }
+
+  // MARK: The page of a server
+
+  /// Token regime: the re-paste field with its Save button, and no Profiles section on an
+  /// agent without the profiles API.
+  func testServerPage_token_dark() {
+    assertSnapshot(of: pageView(pageState()), as: deviceImage(height: pageHeight))
+  }
+
+  func testServerPage_token_light() {
     assertSnapshot(
-      of: settingsView(loadedState(auth: cookieAuth)),
-      as: deviceImage(appearance: .light)
+      of: pageView(pageState()), as: deviceImage(appearance: .light, height: pageHeight)
     )
   }
 
-  /// OAuth (bearer) regime: "nous · user-42", no token field.
-  func testSettingsView_bearer() {
-    assertSnapshot(of: settingsView(loadedState(auth: bearerAuth)), as: deviceImage())
-  }
-
-  func testSettingsView_bearer_light() {
-    assertSnapshot(
-      of: settingsView(loadedState(auth: bearerAuth)),
-      as: deviceImage(appearance: .light)
+  private var passwordProfilesState: ServerPageFeature.State {
+    pageState(
+      auth: cookieAuth,
+      profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")]
     )
   }
 
-  /// An agent with the profiles API: the Profile row appears between Auth and Agent.
-  func testSettingsView_profile() {
-    assertSnapshot(of: settingsView(loadedState(profileName: "work")), as: deviceImage())
+  /// Password (cookie) regime: "Password · alice" and NO token field. With the profiles API
+  /// the list is there; only the custom profile has the edit menu.
+  func testServerPage_passwordProfiles_dark() {
+    assertSnapshot(of: pageView(passwordProfilesState), as: deviceImage(height: pageHeight))
   }
 
-  func testSettingsView_profile_light() {
+  func testServerPage_passwordProfiles_light() {
     assertSnapshot(
-      of: settingsView(loadedState(profileName: "work")),
-      as: deviceImage(appearance: .light)
+      of: pageView(passwordProfilesState),
+      as: deviceImage(appearance: .light, height: pageHeight)
     )
   }
 
-  /// Nothing loaded yet (the first frame before `.task` lands, or a failed status probe):
-  /// the Agent row and the About version row are hidden, and the App Icon row has no value.
+  /// OAuth (bearer) regime whose sign-in was refused: "nous · user-42", no token field, and
+  /// Sign in in place of Reconnect.
+  func testServerPage_bearerNeedsSignIn() {
+    assertSnapshot(
+      of: pageView(pageState(auth: bearerAuth, problem: .needsSignIn)),
+      as: deviceImage(height: pageHeight)
+    )
+  }
+
+  /// Push not available on this server (plugin missing) → "not available" note, no test button.
+  func testServerPage_pushUnavailable() {
+    assertSnapshot(
+      of: pageView(pageState(pushAvailable: false, pushPlugin: nil)),
+      as: deviceImage(height: pageHeight)
+    )
+  }
+
+  /// Test notification just sent → confirmation label.
+  func testServerPage_testSent() {
+    assertSnapshot(
+      of: pageView(pageState(testPushStatus: .sent)), as: deviceImage(height: pageHeight)
+    )
+  }
+
+  /// An outdated, git-updatable plugin → the update row with the one-tap button.
+  func testServerPage_pluginUpdateAvailable() {
+    let state = pageState(
+      pushPlugin: PushPluginInfo(status: .ready, version: "0.1.0", canUpdateGit: true)
+    )
+    assertSnapshot(of: pageView(state), as: deviceImage(height: pageHeight))
+  }
+
+  /// After a successful pull — the RESTART notice, which is the whole point of that state.
+  func testServerPage_pluginUpdatedNeedsRestart() {
+    let state = pageState(
+      pushPlugin: PushPluginInfo(status: .ready, version: "0.1.0", canUpdateGit: true),
+      pluginUpdate: .updated
+    )
+    assertSnapshot(of: pageView(state), as: deviceImage(height: pageHeight))
+  }
+
+  /// Outdated but not a git checkout → no button, pointer to the guide instead.
+  func testServerPage_pluginUpdateNeedsManualSteps() {
+    let state = pageState(
+      pushPlugin: PushPluginInfo(status: .ready, version: "0.1.0", canUpdateGit: false)
+    )
+    assertSnapshot(of: pageView(state), as: deviceImage(height: pageHeight))
+  }
+
+  // MARK: The Form's other states
+
+  /// Nothing loaded yet (the first frame before `.task` lands): the About version row is
+  /// hidden, and the App Icon row has no value. The server has no name: its address shows.
   func testSettingsView_unloaded() {
     let state = SettingsFeature.State(connection: connection)
     assertSnapshot(of: settingsView(state), as: deviceImage())
   }
 
-  /// Older agent without `DELETE /api/sessions/{id}` — the "Default swipe action" picker
-  /// must be hidden entirely (Archive is the only destructive action, so the choice would be
-  /// meaningless). `testSettingsView` shows it.
+  /// No server with `DELETE /api/sessions/{id}` — the "Default swipe action" picker must be
+  /// hidden entirely (Archive is the only destructive action, so the choice would be
+  /// meaningless). `testServersSection_oneServer_dark` shows it.
   func testSettingsView_deleteUnsupported() {
     assertSnapshot(
       of: settingsView(loadedState(deleteSupported: false)),
@@ -123,58 +226,12 @@ final class SettingsSnapshotTests: SnapshotTestCase {
     )
   }
 
-  // MARK: Notifications
-
-  /// Notifications enabled: toggle on, push available, no test sent yet.
+  /// The permission toggle on.
   func testSettingsNotificationsEnabled() {
     assertSnapshot(
       of: settingsView(loadedState(notificationsEnabled: true)),
       as: deviceImage(height: formHeight)
     )
-  }
-
-  /// Push not available on this server (plugin missing) → "not available" note, no controls.
-  func testSettingsNotificationsUnavailable() {
-    assertSnapshot(
-      of: settingsView(loadedState(pushAvailable: false)),
-      as: deviceImage(height: formHeight)
-    )
-  }
-
-  /// Test notification just sent → confirmation label.
-  func testSettingsNotificationsTestSent() {
-    assertSnapshot(
-      of: settingsView(loadedState(notificationsEnabled: true, testPushStatus: .sent)),
-      as: deviceImage(height: formHeight)
-    )
-  }
-
-  /// An outdated, git-updatable plugin → the update row with the one-tap button.
-  func testSettingsPluginUpdateAvailable() {
-    let state = loadedState(
-      notificationsEnabled: true,
-      pushPlugin: PushPluginInfo(status: .ready, version: "0.1.0", canUpdateGit: true)
-    )
-    assertSnapshot(of: settingsView(state), as: deviceImage(height: formHeight))
-  }
-
-  /// After a successful pull — the RESTART notice, which is the whole point of that state.
-  func testSettingsPluginUpdatedNeedsRestart() {
-    let state = loadedState(
-      notificationsEnabled: true,
-      pushPlugin: PushPluginInfo(status: .ready, version: "0.1.0", canUpdateGit: true),
-      pluginUpdate: .updated
-    )
-    assertSnapshot(of: settingsView(state), as: deviceImage(height: formHeight))
-  }
-
-  /// Outdated but not a git checkout → no button, pointer to the guide instead.
-  func testSettingsPluginUpdateNeedsManualSteps() {
-    let state = loadedState(
-      notificationsEnabled: true,
-      pushPlugin: PushPluginInfo(status: .ready, version: "0.1.0", canUpdateGit: false)
-    )
-    assertSnapshot(of: settingsView(state), as: deviceImage(height: formHeight))
   }
 
   // MARK: Live Activity (#138)
@@ -196,9 +253,8 @@ final class SettingsSnapshotTests: SnapshotTestCase {
   }
 
   /// iOS has Live Activities turned off for the app: the footer says so (the toggles stay).
-  /// Shown with push unavailable too — the rows are local and don't depend on the plugin.
   func testSettingsLiveActivityDisabledByIOS() {
-    var state = loadedState(pushAvailable: false)
+    var state = loadedState()
     state.liveActivitiesAllowedBySystem = false
     assertSnapshot(of: settingsView(state), as: deviceImage(height: formHeight))
   }

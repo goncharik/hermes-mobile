@@ -40,11 +40,11 @@ hidden modifier does not reach the list's UIKit-backed rows — and toggling it 
 itself broke the tab switch on device) so the list's `.task` poll, its sheets and the live chat are not
 torn down per switch. `selectTab(.settings)` seeds `settings` fresh (the
 old `settingsButtonTapped` seeding); re-tapping keeps it; any other tab, a child `dismiss()`
-(Reconnect, Sign out, "Ask agent") and the disconnect / install delegates all go through
+(Sign out) and the disconnect / install delegates all go through
 `closeSettingsTab()` (state dropped → child effects cancelled, tab back to Sessions). While the
 tab is open, a trailing reducer (`syncSettingsSeed()`) mirrors the list-owned seed facts —
-`connection`, `pushAvailable`, `deleteSupported`, the scoped profile — so a long-lived tab
-never shows a stale capability or a deleted profile. `dismissPresentations()` (App Intents)
+`connection`, `pushAvailable`, `deleteSupported` — so a long-lived tab never shows a stale
+capability. `dismissPresentations()` (App Intents)
 deliberately leaves the tab alone: it runs in `AppFeature`, outside the list's `ifLet`, so a
 nil-out there would orphan Settings' effects. Instead `AppFeature` leaves the tab
 (`.home(.selectTab(.sessions))`, an action so the `ifLet` cancels) on every chat route —
@@ -412,8 +412,10 @@ could rebuild it after a failed delete. `sessionDeleteSucceeded` carries the pro
 sent with, because the draft is keyed by server + profile + session and the selected profile may have changed
 before the reply. When the deleted session is in the slot, its composer text is saved at
 initiation, since that teardown skips the flush. A failed delete and an archive keep the draft.
+A profile change can also come from a server's page in Settings (`reduceServerPage`); `server` in the
+replies says whose it is, and another server's touches only what is stored for it.
 A confirmed profile rename moves the profile's drafts and a confirmed profile delete removes them:
-`AppFeature` observes `renameProfileSucceeded(name:newName:)` and `deleteProfileSucceeded(name:)`
+`AppFeature` observes `renameProfileSucceeded(name:newName:server:)` and `deleteProfileSucceeded(name:server:)`
 (`docs/architecture.md`, `ChatSnapshotClient`). The profile rename is confirmed-first, unlike the
 optimistic session rename: `renameProfileSucceeded` is where `profiles`, `selectedProfileName` (only
 if it is still the old name) and the saved preference change; `renameProfileFailed(name:)` only shows

@@ -17,4 +17,10 @@ public enum ProfileName {
     let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
     return trimmed.range(of: pattern, options: .regularExpression) != nil
   }
+
+  /// The trimmed name to rename a profile to; `nil` when the draft is not a valid new name.
+  static func renameTarget(from name: String, draft: String) -> String? {
+    let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed != name && isValid(trimmed) ? trimmed : nil
+  }
 }

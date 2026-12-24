@@ -5,8 +5,12 @@ import SwiftUI
 /// Re-authentication sheet raised when a live (gated) session dies mid-use. The server URL
 /// is fixed and the username is prefilled — the user just re-enters their password (or a
 /// fresh token in token-mode) to resume. "Quit to start" performs a full logout.
+///
+/// A server's page in Settings shows it too, as a plain sign-in with a Cancel button
+/// (`onCancel`) instead of the way out of the app.
 struct ReauthView: View {
   @Bindable var store: StoreOf<ReauthFeature>
+  var onCancel: (() -> Void)?
 
   var body: some View {
     NavigationStack {
@@ -15,7 +19,10 @@ struct ReauthView: View {
           LabeledContent("Server", value: store.serverURL.absoluteString)
             .foregroundStyle(.secondary)
         } footer: {
-          Text("Your session expired. Sign in again to continue.")
+          Text(
+            onCancel == nil
+              ? "Your session expired. Sign in again to continue." : "Sign in to use this server."
+          )
         }
 
         Section {
@@ -53,15 +60,24 @@ struct ReauthView: View {
           statusFooter
         }
 
-        Section {
-          Button("Quit to start", role: .destructive) { store.send(.quitTapped) }
-        } footer: {
-          Text("Signs out completely and returns to the connection screen.")
+        if onCancel == nil {
+          Section {
+            Button("Quit to start", role: .destructive) { store.send(.quitTapped) }
+          } footer: {
+            Text("Signs out completely and returns to the connection screen.")
+          }
         }
       }
-      .navigationTitle("Session expired")
+      .navigationTitle(onCancel == nil ? "Session expired" : "Sign in")
       .navigationBarTitleDisplayMode(.inline)
       .interactiveDismissDisabled()
+      .toolbar {
+        if let onCancel {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("Cancel", action: onCancel)
+          }
+        }
+      }
     }
   }
 

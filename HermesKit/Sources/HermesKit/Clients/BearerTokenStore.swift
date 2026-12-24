@@ -139,14 +139,20 @@ public final class BearerTokenStore: Sendable {
   /// succeeds (`performNativeOAuthLogin` seeds hookless, then
   /// ``attachPersistence(_:claim:)``). A pair restored FROM the Keychain seeds with its hook
   /// straight away.
+  ///
+  /// `onlyIfEmpty` leaves a pair the store already holds alone (and returns `false`): it can be
+  /// a rotation newer than the caller's copy, and replaying a retired refresh token revokes the
+  /// session.
   @discardableResult
   public func seed(
     _ session: BearerSession,
     baseURL: URL,
     persist: PersistHook? = nil,
-    claim: BearerStoreClaim? = nil
+    claim: BearerStoreClaim? = nil,
+    onlyIfEmpty: Bool = false
   ) -> Bool {
     let (applied, discarded) = state.withValue { state -> (Bool, RefreshTask?) in
+      if onlyIfEmpty, state.session != nil { return (false, nil) }
       guard Self.adopt(&state, claim) else { return (false, nil) }
       let doomed = Self.supersedeInFlightRefresh(&state)
       state.session = session
@@ -456,6 +462,23 @@ public final class BearerTokenStores: Sendable {
       stores[server] = store
       return store
     }
+  }
+}
+
+extension BearerTokenStores {
+  /// Install a restored/refreshed bearer pair in its server's token store, with the Keychain
+  /// save as the persist hook so a rotation performed inside the store is written back. A no-op
+  /// for the other two regimes.
+  func restore(
+    _ connection: ServerConnection, keychain: KeychainClient, onlyIfEmpty: Bool = false
+  ) {
+    guard case let .bearer(bearer) = connection.auth else { return }
+    let server = connection.serverID
+    store(for: server).seed(
+      bearer, baseURL: connection.baseURL,
+      persist: { rotated in try keychain.saveSession(server, .bearer(rotated)) },
+      onlyIfEmpty: onlyIfEmpty
+    )
   }
 }
 

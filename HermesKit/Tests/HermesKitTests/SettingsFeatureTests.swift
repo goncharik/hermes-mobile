@@ -102,53 +102,42 @@ struct SettingsFeatureTests {
     #expect(chatSnapshot.turnAnchor("s1") == nil)
   }
 
-  @Test func reconnectEmitsReconnectDelegate() async {
+  // MARK: Servers
+
+  /// The row's status: the sign-in was refused, or the server didn't answer.
+  @Test(arguments: [
+    (RESTError.unauthorized, ServerProblem.needsSignIn), (.server(status: 403), .needsSignIn),
+    (.offline, .cannotConnect), (.server(status: 502), .cannotConnect),
+  ])
+  func aFailedCheckShowsTheProblem(error: RESTError, problem: ServerProblem) async {
     let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
       SettingsFeature()
     } withDependencies: {
-      $0.dismiss = DismissEffect {}
+      $0.hermesREST.status = { @Sendable _ in ServerStatus() }
+      $0.hermesREST.validateConnection = { @Sendable _ in
+        throw ConnectionFailure(error, step: .sessionsProbe)
+      }
+      $0.push = PushClient.inMemory(granted: false, status: .notDetermined).client
     }
+    store.exhaustivity = .off(showSkippedAssertions: false)
 
-    await store.send(.reconnectTapped)
-    await store.receive(\.delegate.reconnect)
+    await store.send(.task)
+    await store.receive(\.serverChecked) { $0.servers[id: .test]?.problem = problem }
   }
 
-  @Test func saveTokenPersistsAndEmitsTokenSaved() async {
-    let saved = LockIsolated<String?>(nil)
-    let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.keychain.saveSession = { @Sendable _, session in saved.setValue(session.token) }
-    }
-
-    // Edit the token so it differs from the stored one.
-    await store.send(\.binding.token, "newtok") {
-      $0.token = "newtok"
-      $0.savedConfirmation = false
-    }
-    await store.send(.saveTokenTapped) {
-      $0.connection.token = "newtok"
-      $0.savedConfirmation = true
-    }
-    await store.receive(\.delegate.tokenSaved)
-    // The updater re-probes with the new token (the default stub lacks the endpoint).
-    await store.receive(\.agentUpdate.task) {
-      $0.agentUpdate.phase = .checking
-    }
-    await store.receive(\.agentUpdate.checked) {
-      $0.agentUpdate.phase = .hidden
-    }
-    #expect(store.state.agentUpdate.connection.token == "newtok")
-    #expect(saved.value == "newtok")
-  }
-
-  @Test func saveTokenNoOpWhenUnchanged() async {
-    let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
-      SettingsFeature()
-    }
-    // token == connection.token → canSaveToken is false → no effect.
-    #expect(!store.state.canSaveToken)
-    await store.send(.saveTokenTapped)
+  /// The picker hides only when no added server can delete sessions.
+  @Test func swipePickerNeedsOneServerThatDeletes() {
+    var state = SettingsFeature.State(
+      connection: connection,
+      servers: [
+        Server(id: .test, address: "http://mac.tailnet:9119"),
+        Server(id: .other, address: "http://other.tailnet:9119"),
+      ],
+      deleteSupported: false
+    )
+    #expect(state.offersSwipeActionPicker)
+    state.servers[id: .other]?.deleteSupported = false
+    #expect(!state.offersSwipeActionPicker)
   }
 
   // MARK: Appearance seeding (#137)
@@ -165,7 +154,7 @@ struct SettingsFeatureTests {
         probedURL.setValue(url)
         return ServerStatus(version: "0.17.2")
       }
-      $0.hermesREST.pushPluginInfo = { @Sendable _ in PushPluginInfo(status: .unknown) }
+      $0.hermesREST.validateConnection = { @Sendable _ in }
       $0.push = PushClient.inMemory(granted: false, status: .notDetermined).client
     }
     // `.task` merges concurrent effects whose completion order isn't guaranteed.
@@ -175,8 +164,10 @@ struct SettingsFeatureTests {
       $0.bundleInfo = .test
       $0.appIconCatalog = .testCatalog
     }
-    await store.receive(\.agentStatusLoaded) { $0.agentVersion = "0.17.2" }
-    await store.receive(\.currentAppIconLoaded) { $0.selectedAppIcon = "AppIconHermesNeo" }
+    await store.finish()
+    await store.skipReceivedActions()
+    #expect(store.state.servers[id: .test]?.agentVersion == "0.17.2")
+    #expect(store.state.selectedAppIcon == "AppIconHermesNeo")
     #expect(probedURL.value == connection.baseURL)
     #expect(store.state.versionLabel == "Version 1.0 (79)")
     #expect(store.state.selectedAppIconLabel == "Hermes Neo")
@@ -192,14 +183,15 @@ struct SettingsFeatureTests {
     } withDependencies: {
       $0.debugLog = debugLog
       $0.hermesREST.status = { @Sendable _ in throw RESTError.unreachable }
-      $0.hermesREST.pushPluginInfo = { @Sendable _ in PushPluginInfo(status: .unknown) }
+      $0.hermesREST.validateConnection = { @Sendable _ in }
       $0.push = PushClient.inMemory(granted: false, status: .notDetermined).client
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
     await store.send(.task)
-    await store.receive(\.agentStatusLoaded, nil)
+    await store.receive(\.serverChecked)
     #expect(store.state.agentVersion == nil)
+    #expect(store.state.servers[id: .test]?.problem == nil)
     #expect(debugLog.snapshot().map(\.type) == ["api.status"])
     #expect(debugLog.snapshot().map(\.summary) == [RESTError.unreachable.message])
   }
@@ -212,54 +204,22 @@ struct SettingsFeatureTests {
       SettingsFeature()
     } withDependencies: {
       $0.hermesREST.status = { @Sendable _ in ServerStatus() }
-      $0.hermesREST.pushPluginInfo = { @Sendable _ in PushPluginInfo(status: .unknown) }
+      $0.hermesREST.validateConnection = { @Sendable _ in }
       $0.push = PushClient.inMemory(granted: false, status: .notDetermined).client
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
     await store.send(.task)
-    await store.receive(\.agentStatusLoaded) { $0.agentVersion = nil }
+    await store.receive(\.serverChecked) { $0.servers[id: .test]?.agentVersion = nil }
   }
 
   // MARK: Derived labels (#137)
-
-  @Test func authLabelAndTokenFieldFollowTheRegime() {
-    let base = connection.baseURL
-    let token = SettingsFeature.State(connection: connection)
-    #expect(token.authLabel == "Token")
-    #expect(token.showsTokenField)
-    #expect(token.authSession == .token("tok"))
-
-    let cookie = SettingsFeature.State(
-      connection: ServerConnection(
-        baseURL: base,
-        auth: .cookie(CookieSession(cookies: [], username: "alice", provider: "basic"))
-      )
-    )
-    #expect(cookie.authLabel == "Password · alice")
-    #expect(!cookie.showsTokenField)
-
-    let bearer = SettingsFeature.State(
-      connection: ServerConnection(
-        baseURL: base,
-        auth: .bearer(
-          BearerSession(
-            accessToken: "at", refreshToken: "rt", expiresAt: 1, provider: "nous",
-            userID: "user-42"
-          )
-        )
-      )
-    )
-    #expect(bearer.authLabel == "nous · user-42")
-    #expect(!bearer.showsTokenField)
-  }
 
   @Test func labelsAreNilUntilLoaded() {
     let state = SettingsFeature.State(connection: connection)
     #expect(state.versionLabel == nil)
     #expect(state.selectedAppIconLabel == nil)
     #expect(state.agentVersion == nil)
-    #expect(state.profileName == nil)
   }
 
   @Test func feedbackLinksCarryBundleInfoOnceLoaded() {
@@ -327,8 +287,8 @@ struct SettingsFeatureTests {
         )
       )
     }
-    await store.send(.agentStatusLoaded("0.17.2")) {
-      $0.agentVersion = "0.17.2"
+    await store.send(.serverChecked(.test, ServerCheck(agentVersion: "0.17.2"))) {
+      $0.servers[id: .test]?.agentVersion = "0.17.2"
       $0.path[id: 0, case: \.diagnostics]?.agentVersion = "0.17.2"
     }
   }
@@ -487,7 +447,7 @@ struct SettingsFeatureTests {
     } withDependencies: {
       $0.push = push.client
       $0.hermesREST.status = { @Sendable _ in ServerStatus() }
-      $0.hermesREST.pushPluginInfo = { @Sendable _ in PushPluginInfo(status: .unknown) }
+      $0.hermesREST.validateConnection = { @Sendable _ in }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
@@ -547,273 +507,6 @@ struct SettingsFeatureTests {
     }
   }
 
-  @Test func sendTestPushTransitionsToSent() async {
-    let sent = LockIsolated(false)
-    let push = PushClient.inMemory(granted: true, status: .authorized)
-    let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.push = push.client
-      $0.preferences = .inMemory()
-      $0.continuousClock = TestClock()
-      $0.hermesREST.registerPush = { @Sendable _, _, _, _ in }
-      $0.hermesREST.sendTestPush = { @Sendable _ in sent.setValue(true) }
-    }
-
-    await store.send(.sendTestPushTapped) {
-      $0.testPushStatus = .sending
-    }
-    // The register step subscribes to the token stream first.
-    push.emit(token: "tok-1")
-    await store.receive(\.testPushResult) {
-      $0.testPushStatus = .sent
-    }
-    #expect(sent.value)
-  }
-
-  @Test func sendTestPushFailureTransitionsToFailed() async {
-    let push = PushClient.inMemory(granted: true, status: .authorized)
-    let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.push = push.client
-      $0.preferences = .inMemory()
-      $0.continuousClock = TestClock()
-      $0.hermesREST.registerPush = { @Sendable _, _, _, _ in }
-      $0.hermesREST.sendTestPush = { @Sendable _ in throw RESTError.notFound }
-    }
-
-    await store.send(.sendTestPushTapped) {
-      $0.testPushStatus = .sending
-    }
-    push.emit(token: "tok-1")
-    await store.receive(\.testPushResult) {
-      $0.testPushStatus = .failed
-    }
-  }
-
-  @Test func sendTestPushTimesOutWhenNoTokenAndFailsFast() async {
-    // No token is ever emitted (no entitlement / offline / simulator) and nothing is persisted.
-    // The bounded wait must expire and the test-send must fail rather than hang on `.sending`.
-    let clock = TestClock()
-    let sent = LockIsolated(false)
-    let push = PushClient.inMemory(granted: true, status: .authorized)
-    let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.push = push.client
-      $0.preferences = .inMemory() // no persisted token to fall back to
-      $0.continuousClock = clock
-      $0.hermesREST.registerPush = { @Sendable _, _, _, _ in }
-      $0.hermesREST.sendTestPush = { @Sendable _ in sent.setValue(true) }
-    }
-
-    await store.send(.sendTestPushTapped) {
-      $0.testPushStatus = .sending
-    }
-    // Advance past the bounded wait → the timeout wins, no token, registration fails.
-    await clock.advance(by: .seconds(5))
-    await store.receive(\.testPushResult) {
-      $0.testPushStatus = .failed
-    }
-    #expect(sent.value == false) // never reached the test-send
-  }
-
-  @Test func sendTestPushFallsBackToPersistedTokenWhenNoneArrives() async {
-    // No live token arrives, but a token was persisted on a prior registration — fall back to it.
-    let clock = TestClock()
-    let sent = LockIsolated(false)
-    let registeredToken = LockIsolated<String?>(nil)
-    let push = PushClient.inMemory(granted: true, status: .authorized)
-    var prefs = PreferencesClient.inMemory()
-    prefs.savePushDeviceToken("persisted-tok")
-    let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.push = push.client
-      $0.preferences = prefs
-      $0.continuousClock = clock
-      $0.hermesREST.registerPush = { @Sendable _, token, _, _ in registeredToken.setValue(token) }
-      $0.hermesREST.sendTestPush = { @Sendable _ in sent.setValue(true) }
-    }
-
-    await store.send(.sendTestPushTapped) {
-      $0.testPushStatus = .sending
-    }
-    await clock.advance(by: .seconds(5))
-    await store.receive(\.testPushResult) {
-      $0.testPushStatus = .sent
-    }
-    #expect(registeredToken.value == "persisted-tok")
-    #expect(sent.value)
-  }
-
-  // MARK: - Plugin update (hermes-push 0.2.0 subagent filtering)
-
-  /// An outdated, git-updatable plugin offers the one-tap update.
-  @Test func outdatedGitPluginOffersTheUpdate() async {
-    let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.hermesREST.status = { @Sendable _ in ServerStatus() }
-      $0.hermesREST.pushPluginInfo = { @Sendable _ in
-        PushPluginInfo(status: .ready, version: "0.1.0", canUpdateGit: true)
-      }
-    }
-    store.exhaustivity = .off
-
-    await store.send(.task)
-    await store.receive(\.pushPluginInfoLoaded) {
-      $0.pushPlugin = PushPluginInfo(status: .ready, version: "0.1.0", canUpdateGit: true)
-    }
-    #expect(store.state.pluginUpdateAvailable)
-    #expect(!store.state.pluginUpdateNeedsManualSteps)
-  }
-
-  /// Outdated but NOT a git checkout → no button (it would only 400); route to the guide.
-  @Test func outdatedNonGitPluginAsksForManualSteps() async {
-    let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.hermesREST.status = { @Sendable _ in ServerStatus() }
-      $0.hermesREST.pushPluginInfo = { @Sendable _ in
-        PushPluginInfo(status: .ready, version: "0.1.0", canUpdateGit: false)
-      }
-    }
-    store.exhaustivity = .off
-
-    await store.send(.task)
-    await store.receive(\.pushPluginInfoLoaded)
-    #expect(!store.state.pluginUpdateAvailable)
-    #expect(store.state.pluginUpdateNeedsManualSteps)
-  }
-
-  /// A current plugin — and an agent that reports no version at all — offer nothing.
-  @Test func currentOrUnknownPluginOffersNoUpdate() async {
-    for info in [
-      PushPluginInfo(status: .ready, version: PushSetup.minimumPluginVersion, canUpdateGit: true),
-      PushPluginInfo(status: .ready, version: nil, canUpdateGit: true),
-      PushPluginInfo(status: .unknown),
-    ] {
-      let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
-        SettingsFeature()
-      } withDependencies: {
-        $0.hermesREST.status = { @Sendable _ in ServerStatus() }
-        $0.hermesREST.pushPluginInfo = { @Sendable _ in info }
-      }
-      store.exhaustivity = .off
-
-      await store.send(.task)
-      await store.receive(\.pushPluginInfoLoaded)
-      #expect(!store.state.pluginUpdateAvailable)
-      #expect(!store.state.pluginUpdateNeedsManualSteps)
-    }
-  }
-
-  /// A successful pull lands on `.updated` — the state the view renders the RESTART notice
-  /// from. It must not read as a plain success: the new code isn't running yet.
-  @Test func successfulUpdateRequiresARestart() async {
-    let called = LockIsolated(false)
-    let store = TestStore(
-      initialState: SettingsFeature.State(
-        connection: connection,
-        pushPlugin: PushPluginInfo(status: .ready, version: "0.1.0", canUpdateGit: true)
-      )
-    ) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.hermesREST.updatePushPlugin = { @Sendable _ in
-        called.setValue(true)
-        return PushPluginUpdateResult(unchanged: false)
-      }
-    }
-
-    await store.send(.updatePluginTapped) { $0.pluginUpdate = .updating }
-    await store.receive(\.pluginUpdateResult) { $0.pluginUpdate = .updated }
-    #expect(called.value)
-    // The offer is withdrawn once acted on — the outstanding action is a restart, and the hub
-    // would report the NEW version off disk while the old code is still loaded.
-    #expect(!store.state.pluginUpdateAvailable)
-  }
-
-  /// "Already up to date" is a distinct state — there is nothing to restart for.
-  @Test func unchangedPullDoesNotAskForARestart() async {
-    let store = TestStore(
-      initialState: SettingsFeature.State(
-        connection: connection,
-        pushPlugin: PushPluginInfo(status: .ready, version: "0.1.0", canUpdateGit: true)
-      )
-    ) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.hermesREST.updatePushPlugin = { @Sendable _ in PushPluginUpdateResult(unchanged: true) }
-    }
-
-    await store.send(.updatePluginTapped) { $0.pluginUpdate = .updating }
-    await store.receive(\.pluginUpdateResult) { $0.pluginUpdate = .alreadyCurrent }
-  }
-
-  /// The agent's own reason reaches the UI verbatim — the user has to act on it on their host.
-  @Test func failedUpdateSurfacesTheServerReason() async {
-    let detail = "Plugin 'hermes-push' is not a git checkout; cannot pull updates."
-    let store = TestStore(
-      initialState: SettingsFeature.State(
-        connection: connection,
-        pushPlugin: PushPluginInfo(status: .ready, version: "0.1.0", canUpdateGit: true)
-      )
-    ) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.hermesREST.updatePushPlugin = { @Sendable _ in
-        throw RESTError.server(status: 400, detail: detail)
-      }
-    }
-
-    await store.send(.updatePluginTapped) { $0.pluginUpdate = .updating }
-    await store.receive(\.pluginUpdateResult) { $0.pluginUpdate = .failed(detail) }
-  }
-
-  /// A non-`RESTError` failure still resolves the button rather than leaving it spinning.
-  @Test func unexpectedUpdateFailureStillResolves() async {
-    struct Boom: Error {}
-    let store = TestStore(
-      initialState: SettingsFeature.State(
-        connection: connection,
-        pushPlugin: PushPluginInfo(status: .ready, version: "0.1.0", canUpdateGit: true)
-      )
-    ) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.hermesREST.updatePushPlugin = { @Sendable _ in throw Boom() }
-    }
-
-    await store.send(.updatePluginTapped) { $0.pluginUpdate = .updating }
-    await store.receive(\.pluginUpdateResult) {
-      $0.pluginUpdate = .failed(RESTError.unreachable.message)
-    }
-  }
-
-  /// A second tap while a pull is in flight is a no-op — no duplicate request.
-  @Test func updateTapIsIgnoredWhileInFlight() async {
-    let calls = LockIsolated(0)
-    let store = TestStore(
-      initialState: SettingsFeature.State(
-        connection: connection,
-        pushPlugin: PushPluginInfo(status: .ready, version: "0.1.0", canUpdateGit: true),
-        pluginUpdate: .updating
-      )
-    ) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.hermesREST.updatePushPlugin = { @Sendable _ in
-        calls.withValue { $0 += 1 }
-        return PushPluginUpdateResult(unchanged: false)
-      }
-    }
-
-    await store.send(.updatePluginTapped) // already `.updating` → no state change, no effect
-    #expect(calls.value == 0)
-  }
 
   // MARK: Default swipe action (issue #73)
 
@@ -903,7 +596,7 @@ struct SettingsFeatureTests {
       } withDependencies: {
         $0.liveActivity.areActivitiesEnabled = { allowed }
         $0.hermesREST.status = { @Sendable _ in ServerStatus() }
-        $0.hermesREST.pushPluginInfo = { @Sendable _ in PushPluginInfo(status: .unknown) }
+        $0.hermesREST.validateConnection = { @Sendable _ in }
         $0.push = PushClient.inMemory(granted: false, status: .notDetermined).client
       }
       store.exhaustivity = .off(showSkippedAssertions: false)

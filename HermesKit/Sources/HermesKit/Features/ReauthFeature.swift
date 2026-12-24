@@ -68,6 +68,50 @@ public struct ReauthFeature {
       self.status = status
     }
 
+    /// Sign in again where `connection` expired: the same server and regime, and the identity
+    /// baseline the same-user vs user-switch decision reads: the prefilled username in cookie
+    /// mode, the dead pair's `user_id` in bearer mode (OAuth has no username to prefill; the
+    /// browser leg reports who signed in).
+    ///
+    /// `oauthProviders` is the last capability probe's list, used only to put the server's
+    /// human display name on the "Continue with …" button; an empty list (the common case
+    /// after a launch auto-restore, which never probes) falls back to the wire provider name
+    /// through `providerLabel`.
+    public init(expired connection: ServerConnection, oauthProviders: [AuthProvider] = []) {
+      let (serverID, serverURL) = (connection.serverID, connection.baseURL)
+      switch connection.auth {
+      case .token:
+        self.init(serverID: serverID, serverURL: serverURL, method: .token)
+      case let .cookie(session):
+        self.init(
+          serverID: serverID, serverURL: serverURL, method: .password,
+          provider: session.provider, previousUsername: session.username
+        )
+      case let .bearer(session):
+        self.init(
+          serverID: serverID, serverURL: serverURL, method: .oauth, provider: session.provider,
+          providerDisplayName: oauthProviders
+            .first { $0.name == session.provider }?.displayName ?? "",
+          previousUserID: session.userID
+        )
+      }
+    }
+
+    /// Sign in to a listed server with no stored sign-in, in the way it offers. Who used it
+    /// before is not known, so any user counts as another one.
+    init(serverID: ServerID, serverURL: URL, capability: ServerAuthCapability) {
+      if let provider = capability.passwordProviderName {
+        self.init(serverID: serverID, serverURL: serverURL, method: .password, provider: provider)
+      } else if capability.isOAuthAvailable, let provider = capability.oauthProviders.first {
+        self.init(
+          serverID: serverID, serverURL: serverURL, method: .oauth, provider: provider.name,
+          providerDisplayName: provider.displayName
+        )
+      } else {
+        self.init(serverID: serverID, serverURL: serverURL, method: .token)
+      }
+    }
+
     /// What to call the identity provider in the OAuth button ("Continue with …"). The
     /// server's display name when the probe supplied one, else the wire provider name.
     public var providerLabel: String {

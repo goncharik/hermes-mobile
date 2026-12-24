@@ -30,6 +30,12 @@ public struct Server: Codable, Equatable, Identifiable, Sendable {
     self.address = address
   }
 
+  /// What the app calls the server: its name, or its address while it has none.
+  public var displayName: String {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? address : trimmed
+  }
+
   /// Whether two addresses name the same server: scheme and host compare case-insensitively,
   /// the port and the path literally (a trailing slash does not count).
   public static func isSameAddress(_ lhs: String, _ rhs: String) -> Bool {

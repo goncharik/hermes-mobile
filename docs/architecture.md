@@ -61,7 +61,8 @@ AppFeature                 // root nav + launch auto-connect; onboarding until c
 │  │                       //   search / create; pin (client-side) + archive/rename/delete (server) +
 │  │                       //   working-glow auto-poll; profile pill/switcher (per-call scoped) +
 │  │                       //   the Settings tab + Archived + AddProfile sheets
-│  ├─ SettingsFeature      // six-group Form; SettingsPath stack → AppIconPickerFeature /
+│  ├─ SettingsFeature      // six-group Form; SettingsPath stack → ServerPageFeature (one server:
+│  │                       //   sign-in, updater, profiles, push plugin) / AppIconPickerFeature /
 │  │                       //   DiagnosticsFeature (live debug log + copy report) /
 │  │                       //   AcknowledgementsFeature (docs/features/settings.md)
 │  ├─ ArchivedSessionsFeature // archived list (?archived=only); restore + open delegate +

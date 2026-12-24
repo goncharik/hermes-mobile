@@ -1,49 +1,26 @@
 import ComposableArchitecture
 import Foundation
 
-/// The Settings tab, in six groups: Server, App, Notifications, Feedback, About, Sign out.
-/// The Server group's Agent row hosts the agent updater (`AgentUpdateFeature`). Three rows push sub-screens through `path` (`SettingsPath`: App Icon, Diagnostics,
-/// Acknowledgements). The live debug log lives in `DiagnosticsFeature`, subscribed only while
-/// that screen is on screen.
+/// The Settings tab, in six groups: Servers, App, Notifications, Feedback, About, Sign out.
+/// Everything about one server is on its page (`ServerPageFeature`); this screen keeps the
+/// device-wide rows. The rows push through `path` (`SettingsPath`: a server's page, App Icon,
+/// Diagnostics, Acknowledgements). The live debug log lives in `DiagnosticsFeature`, subscribed
+/// only while that screen is on screen.
 ///
-/// Sign out and reconnect are surfaced to the parent via delegates: signing out clears the
-/// stored session in whatever auth regime and returns the app to onboarding, reconnect
-/// reloads the session list.
+/// Sign out is surfaced to the parent via a delegate: it clears the stored sessions in whatever
+/// auth regime and returns the app to onboarding. A page's own delegates go up as `.server`,
+/// with the connection of that page.
 @Reducer
 public struct SettingsFeature {
   @ObservableState
   public struct State: Equatable {
+    /// The connection of the server the app runs, as the session list last gave it.
     public var connection: ServerConnection
-    public var token: String
-    /// Transient confirmation after saving the token.
-    public var savedConfirmation: Bool
+    /// The added servers, in list order. An open page is the source of its own row
+    /// (`mirrorOpenPages`).
+    public var servers: IdentifiedArrayOf<SettingsServer>
     /// The sub-screens pushed from the Form (rendered by `SettingsView`'s `NavigationStack`).
     public var path: StackState<SettingsPath.State>
-    /// The session list's wire profile (`scopedProfileName`); `nil` when the agent has no
-    /// profiles API, which hides the Profile row.
-    public var profileName: String?
-    /// The agent's `/api/status` version, read on appearance; `nil` until it lands (and left
-    /// `nil` on failure), which hides the Agent row.
-    public var agentVersion: String?
-    /// The agent updater beside the Agent row (`docs/features/agent-update.md`). Its
-    /// `connection` is derived from this state's on every read, so a saved token reaches it
-    /// without a hand-kept copy.
-    public var agentUpdate: AgentUpdateFeature.State {
-      get {
-        var child = agentUpdateStorage
-        child.connection = connection
-        return child
-      }
-      set {
-        // The stored copy's `connection` is never read (the getter overrides it); keeping it
-        // fixed means it can't drift into `State` equality.
-        var child = newValue
-        child.connection = agentUpdateStorage.connection
-        agentUpdateStorage = child
-      }
-    }
-    /// Everything of `agentUpdate` but its connection; read it only through `agentUpdate`.
-    var agentUpdateStorage: AgentUpdateFeature.State
     /// Build + device facts (version row, feedback links), read on appearance.
     public var bundleInfo: BundleInfo?
     /// The icons this build can switch between, read on appearance (labels the App Icon row
@@ -51,10 +28,6 @@ public struct SettingsFeature {
     public var appIconCatalog: AppIconCatalog
     /// The current `alternateIconName`; `nil` is the build's primary icon.
     public var selectedAppIcon: String?
-    /// Whether the connected agent exposes the `hermes-push` plugin (passed down from the
-    /// session list's capability probe). When false the notifications UI (C6) shows a
-    /// "not available on this server" note instead of the toggle.
-    public var pushAvailable: Bool
     /// The "Notify me about approvals" toggle, reflecting the OS authorization status:
     /// `true` when notifications are authorized (or provisional), `false` otherwise. Read
     /// on appearance from `PushClient.authorizationStatus()`; turning it ON triggers the
@@ -64,20 +37,9 @@ public struct SettingsFeature {
     /// enable them in iOS Settings (opening the URL is a thin view concern). Set when the
     /// authorization request is declined or status reads `.denied`.
     public var notificationsDenied: Bool
-    /// Drives the "Send test notification" button + result label.
-    public var testPushStatus: TestPushStatus
-    /// What the agent's plugin hub reports about `hermes-push` — read on appearance. `nil`
-    /// until the probe lands (and left `nil` if it fails), which reads as "offer nothing".
-    public var pushPlugin: PushPluginInfo?
-    /// Drives the plugin-update row: button state and the result label under it.
-    public var pluginUpdate: PluginUpdateStatus
     /// The session list's default trailing-swipe action, edited via the picker below and
     /// persisted immediately (seeded from the list's current value when presenting).
     public var defaultSwipeAction: SessionSwipeAction
-    /// Whether the connected agent supports `DELETE /api/sessions/{id}` (seeded from the
-    /// session list's capability flag). When false the swipe-action picker is hidden —
-    /// Delete isn't offered anywhere, so the choice would be meaningless.
-    public var deleteSupported: Bool
     /// The "Live Activity" toggle (#138), seeded from `PreferencesClient` when presenting;
     /// flipping it persists at once and tells `AppFeature` (off ends the activity).
     public var liveActivityEnabled: Bool
@@ -89,40 +51,19 @@ public struct SettingsFeature {
     /// Settings" note; the toggle stays usable (the pref is kept for when iOS allows them).
     public var liveActivitiesAllowedBySystem: Bool
 
-    /// The outcome of a "send test notification" attempt, surfaced in the view/snapshots.
-    public enum TestPushStatus: Equatable, Sendable {
-      case idle
-      case sending
-      case sent
-      case failed
-    }
-
-    /// State of the in-app "update the plugin" action.
-    public enum PluginUpdateStatus: Equatable, Sendable {
-      case idle
-      case updating
-      /// Pulled new commits — the agent MUST be restarted before the new code runs.
-      case updated
-      /// The pull succeeded but changed nothing ("Already up to date").
-      case alreadyCurrent
-      /// The agent refused or the request failed; carries the server's reason verbatim.
-      case failed(String)
-    }
-
+    /// `servers` is the stored list. `pushAvailable`, `deleteSupported` and `agentVersion` are
+    /// facts of the server the app runs, the one of `connection`.
     public init(
       connection: ServerConnection,
+      servers: [Server] = [],
       pushAvailable: Bool = true,
       notificationsEnabled: Bool = false,
       notificationsDenied: Bool = false,
-      testPushStatus: TestPushStatus = .idle,
-      pushPlugin: PushPluginInfo? = nil,
-      pluginUpdate: PluginUpdateStatus = .idle,
       defaultSwipeAction: SessionSwipeAction = .default,
       deleteSupported: Bool = true,
       liveActivityEnabled: Bool = true,
       liveActivityShowsTitles: Bool = true,
       liveActivitiesAllowedBySystem: Bool = true,
-      profileName: String? = nil,
       agentVersion: String? = nil,
       bundleInfo: BundleInfo? = nil,
       appIconCatalog: AppIconCatalog = .empty,
@@ -130,58 +71,45 @@ public struct SettingsFeature {
       path: StackState<SettingsPath.State> = .init()
     ) {
       self.connection = connection
-      self.token = connection.token ?? ""
-      self.savedConfirmation = false
+      var listed = servers
+      if !listed.contains(where: { $0.id == connection.serverID }) {
+        listed.insert(
+          Server(id: connection.serverID, address: connection.baseURL.absoluteString), at: 0
+        )
+      }
+      self.servers = IdentifiedArray(
+        listed.compactMap { server in
+          guard server.id != connection.serverID else {
+            return SettingsServer(
+              server: server, connection: connection, agentVersion: agentVersion,
+              deleteSupported: deleteSupported, pushVerdict: pushAvailable
+            )
+          }
+          // An address is parsed before it is listed, so this drops nothing.
+          guard let url = parseServerURL(server.address) else { return nil }
+          return SettingsServer(
+            server: server,
+            connection: ServerConnection(serverID: server.id, baseURL: url, auth: .token("")),
+            isRunning: false
+          )
+        },
+        uniquingIDsWith: { first, _ in first }
+      )
       self.path = path
-      self.profileName = profileName
-      self.agentVersion = agentVersion
-      self.agentUpdateStorage = AgentUpdateFeature.State(connection: connection)
       self.bundleInfo = bundleInfo
       self.appIconCatalog = appIconCatalog
       self.selectedAppIcon = selectedAppIcon
-      self.pushAvailable = pushAvailable
       self.notificationsEnabled = notificationsEnabled
       self.notificationsDenied = notificationsDenied
-      self.testPushStatus = testPushStatus
-      self.pushPlugin = pushPlugin
-      self.pluginUpdate = pluginUpdate
       self.defaultSwipeAction = defaultSwipeAction
-      self.deleteSupported = deleteSupported
       self.liveActivityEnabled = liveActivityEnabled
       self.liveActivityShowsTitles = liveActivityShowsTitles
       self.liveActivitiesAllowedBySystem = liveActivitiesAllowedBySystem
     }
 
-    /// The installed plugin is behind `PushSetup.minimumPluginVersion` AND the agent can pull
-    /// it in place → offer the one-tap update.
-    ///
-    /// Stays `false` once an update has been attempted: after a successful pull the hub reports
-    /// the NEW version off disk while the running agent still has the old code loaded, so
-    /// re-offering the button would be misleading — the outstanding action is a restart, which
-    /// only the user can do.
-    public var pluginUpdateAvailable: Bool {
-      guard pluginUpdate == .idle, let pushPlugin else { return false }
-      return pushPlugin.isOutdated && pushPlugin.canUpdateGit
-    }
-
-    /// The plugin is behind but the agent can't pull it (pip install, hand-copied directory,
-    /// or an agent too old to report `can_update_git`) → point the user at the chat prompt
-    /// instead of a button that would only 400.
-    public var pluginUpdateNeedsManualSteps: Bool {
-      guard pluginUpdate == .idle, let pushPlugin else { return false }
-      return pushPlugin.isOutdated && !pushPlugin.canUpdateGit
-    }
-
-    /// The connection's auth regime — read straight off `connection` (one source of truth:
-    /// `saveTokenTapped` rewrites `connection.token`, so a stored copy could drift).
-    public var authSession: AuthSession { connection.auth }
-
-    /// The Auth row value (`AuthSession.settingsLabel`) — identity only, never a secret.
-    public var authLabel: String { authSession.settingsLabel }
-
-    /// The token re-paste field exists only in the token regime; a gated (password / OAuth)
-    /// session has no token to edit.
-    public var showsTokenField: Bool { authSession.isToken }
+    /// The swipe-action picker is offered while an added server can delete sessions; otherwise
+    /// Archive is the only action and the choice would be meaningless.
+    public var offersSwipeActionPicker: Bool { servers.contains(where: \.deleteSupported) }
 
     /// The current icon for the App Icon row (label + preview thumbnail); `nil` until the
     /// catalog loads (or for an unknown name).
@@ -209,28 +137,68 @@ public struct SettingsFeature {
       bundleInfo.map(FeedbackLinks.requestFeature) ?? FeedbackLinks.allIssues
     }
 
-    public var serverURLString: String { connection.baseURL.absoluteString }
-    public var canSaveToken: Bool {
-      !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        && token != connection.token
+    /// Follow what the session list knows about its server while the tab stays open. The
+    /// connection is taken only when the list's own changed: a page's edit reaches the list a
+    /// step later, by delegate.
+    mutating func syncRunningServer(
+      connection: ServerConnection, pushAvailable: Bool, deleteSupported: Bool
+    ) {
+      let id = connection.serverID
+      if self.connection != connection {
+        self.connection = connection
+        servers[id: id]?.connection = connection
+        updatePages(of: id) { $0.adopt(connection) }
+      }
+      func follow(_ server: inout SettingsServer) {
+        server.pushVerdict = pushAvailable
+        server.deleteSupported = deleteSupported
+      }
+      guard var row = servers[id: id] else { return }
+      follow(&row)
+      guard row != servers[id: id] else { return }
+      servers[id: id] = row
+      updatePages(of: id) { follow(&$0.info) }
     }
 
-    /// The Agent row's version, from the `/api/status` probe or a finished update's receipt.
-    /// A Diagnostics screen pushed before it landed reports the version too.
-    mutating func applyAgentVersion(_ version: String?) {
-      agentVersion = version
+    /// Run `update` on the open page of a server. Returns whether there is one.
+    @discardableResult
+    mutating func updatePages(
+      of server: ServerID, _ update: (inout ServerPageFeature.State) -> Void
+    ) -> Bool {
+      var found = false
       for id in path.ids {
-        path[id: id, case: \.diagnostics]?.agentVersion = version
+        guard var page = path[id: id, case: \.server], page.info.id == server else { continue }
+        update(&page)
+        path[id: id, case: \.server] = page
+        found = true
+      }
+      return found
+    }
+
+    /// An open page changes its server's facts (name, sign-in, problem, version): copy them to
+    /// the row, and the version to a Diagnostics screen pushed before it landed.
+    mutating func mirrorOpenPages() {
+      for id in path.ids {
+        if let info = path[id: id, case: \.server]?.info, servers[id: info.id] != info {
+          servers[id: info.id] = info
+        }
+        let version = agentVersion
+        if let diagnostics = path[id: id, case: \.diagnostics], diagnostics.agentVersion != version {
+          path[id: id, case: \.diagnostics]?.agentVersion = version
+        }
       }
     }
+
+    /// The version of the agent the app runs, for the diagnostics report.
+    public var agentVersion: String? { servers[id: connection.serverID]?.agentVersion }
   }
 
-  public enum Action: BindableAction {
-    case binding(BindingAction<State>)
+  public enum Action {
     case task
-    /// `/api/status` answered on appearance; `nil` when the probe failed (hides the Agent row,
-    /// no banner — it's informational).
-    case agentStatusLoaded(String?)
+    /// One server answered on appearance: the status under its name, and its version.
+    case serverChecked(ServerID, ServerCheck)
+    /// A server's row — pushes its page.
+    case serverRowTapped(ServerID)
     /// The current `alternateIconName`, read on appearance; `nil` is the primary icon.
     case currentAppIconLoaded(String?)
     /// The "App Icon" row — pushes the picker.
@@ -240,29 +208,13 @@ public struct SettingsFeature {
     /// The "Acknowledgements" row — pushes the open-source list.
     case acknowledgementsRowTapped
     case path(StackActionOf<SettingsPath>)
-    case agentUpdate(AgentUpdateFeature.Action)
-    case saveTokenTapped
     case clearTokenTapped
-    case reconnectTapped
     /// The current OS authorization status, read on appearance (drives the toggle).
     case authorizationStatusLoaded(PushAuthorizationStatus)
     /// User flipped the "Notify me about approvals" toggle.
     case notificationsToggled(Bool)
     /// Result of the contextual permission prompt (`true` ⇒ granted).
     case authorizationResult(Bool)
-    /// User tapped "Send test notification".
-    case sendTestPushTapped
-    /// Result of the test-push request.
-    case testPushResult(Bool)
-    /// The push guide's "Ask agent to install" button — dismiss Settings and bubble up so the
-    /// app opens a new chat with the install prompt pre-filled.
-    case askAgentToInstallTapped
-    /// What the plugin hub reports about `hermes-push`, read on appearance.
-    case pushPluginInfoLoaded(PushPluginInfo)
-    /// User tapped "Update plugin" — asks the agent to `git pull` it in place.
-    case updatePluginTapped
-    /// Outcome of that pull.
-    case pluginUpdateResult(PluginUpdateOutcome)
     /// User picked a different default swipe action for session rows.
     case defaultSwipeActionChanged(SessionSwipeAction)
     /// User flipped the "Live Activity" toggle (#138).
@@ -271,25 +223,11 @@ public struct SettingsFeature {
     case liveActivityShowsTitlesToggled(Bool)
     case delegate(Delegate)
 
-    /// Result of the in-app plugin update, flattened to an `Equatable` shape (the failure
-    /// carries the server's message rather than the error value, matching `testPushResult`).
-    @CasePathable
-    public enum PluginUpdateOutcome: Equatable, Sendable {
-      /// Pulled new commits — restart required before the new code runs.
-      case updated
-      /// "Already up to date" — nothing changed, so nothing to restart for.
-      case alreadyCurrent
-      case failed(String)
-    }
-
     @CasePathable
     public enum Delegate {
       case disconnect             // token cleared → back to onboarding
-      case reconnect              // reload the session list
-      case tokenSaved(String)     // re-pasted token persisted
-      /// The push guide's "Ask agent to install" — dismiss Settings and open a new chat with
-      /// the install prompt pre-filled (handled up the chain by `AppFeature`).
-      case installPushPlugin
+      /// Something on a server's page, with that page's connection.
+      case server(ServerConnection, ServerPageFeature.Action.Delegate)
       /// The default swipe action changed — the session list mirrors it immediately so the
       /// rows are right the moment the tab is left.
       case defaultSwipeActionChanged(SessionSwipeAction)
@@ -318,10 +256,6 @@ public struct SettingsFeature {
   public init() {}
 
   public var body: some ReducerOf<Self> {
-    BindingReducer()
-    Scope(state: \.agentUpdate, action: \.agentUpdate) {
-      AgentUpdateFeature()
-    }
     Reduce { state, action in
       switch action {
       case .task:
@@ -329,59 +263,44 @@ public struct SettingsFeature {
         state.bundleInfo = bundleInfo.info()
         state.appIconCatalog = appIcon.catalog()
         state.liveActivitiesAllowedBySystem = liveActivity.areActivitiesEnabled()
+        // The app reads only its own server's sign-in at launch.
+        for id in state.servers.ids {
+          state.servers[id: id]?.readSignIn(keychain: keychain, bearerTokens: bearerTokens)
+        }
+        let checks = state.servers.filter { !$0.signInUnreadable }.map { server in
+          Effect<Action>.run { [rest, debugLog, connection = server.connection] send in
+            let check = await checkServer(connection, rest: rest, debugLog: debugLog)
+            await send(.serverChecked(connection.serverID, check))
+          }
+        }
         return .merge(
-          // The Agent row: informational only, so a failed probe deliberately maps to `nil`
-          // (row hidden, no banner) rather than surfacing an error — debug log only.
-          .run { [rest, debugLog, baseURL = state.connection.baseURL] send in
-            do {
-              await send(.agentStatusLoaded(try await rest.status(baseURL).version))
-            } catch {
-              if !Task.isCancelled { debugLog.note("api.status", asRESTError(error).message) }
-              await send(.agentStatusLoaded(nil))
-            }
-          },
+          .merge(checks),
           .run { [appIcon] send in
             await send(.currentAppIconLoaded(appIcon.current()))
           },
           // Reflect the real OS authorization status in the toggle on appearance.
           .run { [push] send in
             await send(.authorizationStatusLoaded(push.authorizationStatus()))
-          },
-          // Read the installed plugin's version so we can offer an update. Never throws —
-          // an unreachable/old agent maps to `.unknown`, which offers nothing.
-          .run { [rest, connection = state.connection] send in
-            await send(.pushPluginInfoLoaded(rest.pushPluginInfo(connection)))
-          },
-          // The updater probes the agent's own update endpoints (hidden when absent).
-          .send(.agentUpdate(.task))
+          }
         )
 
-      case let .pushPluginInfoLoaded(info):
-        state.pushPlugin = info
+      case let .serverChecked(id, check):
+        state.servers[id: id]?.problem = check.problem
+        state.servers[id: id]?.agentVersion = check.agentVersion
         return .none
 
-      case .updatePluginTapped:
-        guard state.pluginUpdate != .updating else { return .none }
-        state.pluginUpdate = .updating
-        return .run { [rest, connection = state.connection] send in
-          do {
-            let result = try await rest.updatePushPlugin(connection)
-            await send(.pluginUpdateResult(result.unchanged ? .alreadyCurrent : .updated))
-          } catch let error as RESTError {
-            // Surface the agent's own reason (not a git checkout, non-fast-forward, git
-            // missing) verbatim — the user has to act on it on their host.
-            await send(.pluginUpdateResult(.failed(error.message)))
-          } catch {
-            await send(.pluginUpdateResult(.failed(RESTError.unreachable.message)))
-          }
-        }
-
-      case let .pluginUpdateResult(outcome):
-        switch outcome {
-        case .updated: state.pluginUpdate = .updated
-        case .alreadyCurrent: state.pluginUpdate = .alreadyCurrent
-        case let .failed(reason): state.pluginUpdate = .failed(reason)
-        }
+      case let .serverRowTapped(id):
+        guard let server = state.servers[id: id] else { return .none }
+        state.path.append(
+          .server(
+            ServerPageFeature.State(
+              info: server,
+              profilesSupported: SessionListFeature.State.persistedProfilesSupported(
+                preferences, server: id
+              )
+            )
+          )
+        )
         return .none
 
       case let .authorizationStatusLoaded(status):
@@ -429,31 +348,6 @@ public struct SettingsFeature {
           return .none
         }
 
-      case .sendTestPushTapped:
-        state.testPushStatus = .sending
-        // Register if needed, then ask the plugin to deliver a sample push. The token wait is
-        // bounded inside `ensurePushRegistered` — if no token is ever obtained we fail fast
-        // rather than leaving `testPushStatus` stuck on `.sending`.
-        return .run { [rest, push, preferences, clock, connection = state.connection] send in
-          guard await ensurePushRegistered(
-            rest: rest, push: push, preferences: preferences,
-            connection: connection, clock: clock
-          ) else {
-            await send(.testPushResult(false))
-            return
-          }
-          do {
-            try await rest.sendTestPush(connection)
-            await send(.testPushResult(true))
-          } catch {
-            await send(.testPushResult(false))
-          }
-        }
-
-      case let .testPushResult(ok):
-        state.testPushStatus = ok ? .sent : .failed
-        return .none
-
       case let .defaultSwipeActionChanged(action):
         state.defaultSwipeAction = action
         preferences.saveDefaultSessionSwipeAction(action)
@@ -469,18 +363,6 @@ public struct SettingsFeature {
         state.liveActivityShowsTitles = shows
         preferences.saveLiveActivityShowsTitles(shows)
         return .send(.delegate(.liveActivityShowsTitlesToggled(shows)))
-
-      case .askAgentToInstallTapped:
-        // Dismiss Settings and bubble up — `AppFeature` opens a new chat with the install
-        // prompt pre-filled (the user reviews and sends).
-        return .merge(
-          .send(.delegate(.installPushPlugin)),
-          .run { [dismiss] _ in await dismiss() }
-        )
-
-      case let .agentStatusLoaded(version):
-        state.applyAgentVersion(version)
-        return .none
 
       case let .currentAppIconLoaded(name):
         state.selectedAppIcon = name
@@ -502,7 +384,7 @@ public struct SettingsFeature {
           .diagnostics(
             DiagnosticsFeature.State(
               serverURL: state.connection.baseURL,
-              authLabel: state.authLabel,
+              authLabel: state.connection.auth.settingsLabel,
               agentVersion: state.agentVersion
             )
           )
@@ -528,36 +410,12 @@ public struct SettingsFeature {
           await send(.currentAppIconLoaded(appIcon.current()))
         }
 
+      case let .path(.element(id: id, action: .server(.delegate(delegate)))):
+        guard let page = state.path[id: id, case: \.server] else { return .none }
+        return .send(.delegate(.server(page.info.connection, delegate)))
+
       case .path:
         return .none
-
-      case let .agentUpdate(.delegate(.updated(version))):
-        // Our update's receipt names the new version; the Agent row follows it.
-        if let version { state.applyAgentVersion(version) }
-        return .none
-
-      case .agentUpdate:
-        return .none
-
-      case .binding(\.token):
-        state.savedConfirmation = false
-        return .none
-
-      case .binding:
-        return .none
-
-      case .saveTokenTapped:
-        guard state.canSaveToken else { return .none }
-        let token = state.token
-        state.connection.token = token
-        state.savedConfirmation = true
-        try? keychain.saveSession(state.connection.serverID, .token(token))
-        // The updater probes with the dashboard credential: a token saved from empty (or a
-        // replaced one) can change its verdict, so re-run the probe now rather than on reopen.
-        return .merge(
-          .send(.delegate(.tokenSaved(token))),
-          .send(.agentUpdate(.task))
-        )
 
       case .clearTokenTapped:
         // A full sign-out: every server's session (token, cookies), prefs, chats and drafts.
@@ -574,18 +432,16 @@ public struct SettingsFeature {
           .run { [dismiss] _ in await dismiss() }
         )
 
-      case .reconnectTapped:
-        return .merge(
-          .send(.delegate(.reconnect)),
-          .run { [dismiss] _ in await dismiss() }
-        )
-
       case .delegate:
         return .none
       }
     }
     .forEach(\.path, action: \.path) {
       SettingsPath.body
+    }
+    Reduce { state, _ in
+      state.mirrorOpenPages()
+      return .none
     }
   }
 }
@@ -600,12 +456,12 @@ private let pushTokenWaitSeconds: UInt64 = 5
 /// compile-time APNs env + app version). The app never signs pushes (the plugin signs with a
 /// shared secret), so there is nothing to persist on success.
 ///
-/// Shared by the toggle-grant and "send test notification" paths. The wait for a device token
+/// Shared by the toggle-grant and a server page's "send test notification" paths. The wait for a device token
 /// is **bounded** (`pushTokenWaitSeconds`): the first emitted token wins, but if none arrives
 /// in time we fall back to the last persisted token. Returns `true` when registration
 /// succeeded so the caller can surface a failure instead of hanging.
 @Sendable
-private func ensurePushRegistered(
+func ensurePushRegistered(
   rest: HermesRESTClient,
   push: PushClient,
   preferences: PreferencesClient,

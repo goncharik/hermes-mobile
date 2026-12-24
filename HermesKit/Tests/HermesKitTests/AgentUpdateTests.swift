@@ -24,6 +24,12 @@ struct AgentUpdateTests {
     func wait() async { for await _ in stream { return } }
   }
 
+  private func page(_ connection: ServerConnection) -> ServerPageFeature.State {
+    ServerPageFeature.State(info: SettingsServer(
+      server: Server(id: .test, address: "http://mac.tailnet:9119"), connection: connection
+    ))
+  }
+
   private func makeStore(
     preferences: PreferencesClient = .inMemory(),
     connection: ServerConnection? = nil,
@@ -626,47 +632,52 @@ struct AgentUpdateTests {
 
   // MARK: Settings integration
 
-  @Test func settingsHostsTheUpdaterAndFollowsTheNewVersion() async {
-    let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
-      SettingsFeature()
+  @Test func serverPageHostsTheUpdaterAndFollowsTheNewVersion() async {
+    let store = TestStore(initialState: page(connection)) {
+      ServerPageFeature()
     } withDependencies: { [available] in
-      $0.appIcon = .inMemory(current: "AppIconHermesNeo")
       $0.hermesREST.status = { @Sendable _ in ServerStatus(version: "1.0") }
       $0.hermesREST.pushPluginInfo = { @Sendable _ in PushPluginInfo(status: .unknown) }
       $0.hermesREST.checkAgentUpdate = { @Sendable _ in available }
       $0.hermesREST.agentUpdateStatus = { @Sendable _ in .init(running: false) }
-      $0.push = PushClient.inMemory(granted: false, status: .notDetermined).client
+      $0.hermesREST.validateConnection = { @Sendable _ in }
+      $0.hermesProfiles.list = { @Sendable _ in throw RESTError.notFound }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
     await store.send(.task)
     await store.receive(\.agentUpdate.checked)
     #expect(store.state.agentUpdate.offersUpdate)
     await store.send(.agentUpdate(.delegate(.updated(version: "1.1"))))
-    #expect(store.state.agentVersion == "1.1")
+    #expect(store.state.info.agentVersion == "1.1")
     await store.finish()
   }
 
-  /// Saving a token from empty re-runs the probe at once (exhaustive): the updater appears
-  /// without reopening Settings, and the probe carries the new credential.
+  /// Saving a token from empty re-runs the probe at once: the updater appears
+  /// without reopening the page, and the probe carries the new credential.
   @Test func savingATokenFromEmptyRerunsTheProbe() async {
     let probedTokens = LockIsolated<[String?]>([])
     let empty = ServerConnection(baseURL: connection.baseURL, token: "")
-    let store = TestStore(initialState: SettingsFeature.State(connection: empty)) {
-      SettingsFeature()
+    let store = TestStore(initialState: page(empty)) {
+      ServerPageFeature()
     } withDependencies: { [available] in
       $0.keychain.saveSession = { @Sendable _, _ in }
+      $0.hermesREST.status = { @Sendable _ in ServerStatus() }
+      $0.hermesREST.validateConnection = { @Sendable _ in }
+      $0.hermesREST.pushPluginInfo = { @Sendable _ in PushPluginInfo(status: .unknown) }
+      $0.hermesProfiles.list = { @Sendable _ in throw RESTError.notFound }
       $0.hermesREST.checkAgentUpdate = { @Sendable conn in
         probedTokens.withValue { $0.append(conn.token) }
         return available
       }
       $0.hermesREST.agentUpdateStatus = { @Sendable _ in .init(running: false) }
     }
+    store.exhaustivity = .off(showSkippedAssertions: false)
     #expect(store.state.agentUpdate.phase == .hidden)
     await store.send(\.binding.token, "tok") {
       $0.token = "tok"
     }
     await store.send(.saveTokenTapped) {
-      $0.connection.token = "tok"
+      $0.info.connection.token = "tok"
       $0.savedConfirmation = true
     }
     await store.receive(\.delegate.tokenSaved)

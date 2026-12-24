@@ -1,3 +1,4 @@
+import HermesKit
 import SwiftUI
 
 /// A Form row that pushes a sub-screen. A `Button` rather than a `NavigationLink`: the push is
@@ -45,6 +46,51 @@ struct SettingsNavigationRow: View {
     // A Form button resolves `.primary` in its label to the TINT; re-tinting to `.primary`
     // keeps the row reading like a `NavigationLink` (label colour, secondary value).
     .tint(.primary)
+  }
+}
+
+/// One added server in the Servers section: its name (or address), a short status under it when
+/// it has a problem, and the same chevron as `SettingsNavigationRow`.
+struct ServerRow: View {
+  let server: SettingsServer
+  let action: () -> Void
+
+  var body: some View {
+    Button(action: action) {
+      HStack {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(server.server.displayName)
+            .foregroundStyle(.primary)
+            .lineLimit(1)
+            .truncationMode(.middle)
+          if let problem = server.problem {
+            ServerProblemLabel(problem: problem)
+          }
+        }
+        Spacer()
+        Image(systemName: "chevron.right")
+          .font(.footnote.weight(.semibold))
+          .foregroundStyle(.tertiary)
+      }
+      .contentShape(Rectangle())
+    }
+    .tint(.primary) // see `SettingsNavigationRow`
+  }
+}
+
+/// A server's problem status, in the Servers section and on the server's page.
+struct ServerProblemLabel: View {
+  let problem: ServerProblem
+
+  var body: some View {
+    // Not a `Label`: a Form gives its icon a wide column, which looks detached under a name.
+    HStack(spacing: 4) {
+      Image(systemName: "exclamationmark.triangle")
+        .accessibilityHidden(true)
+      Text(problem.label)
+    }
+    .font(.footnote)
+    .foregroundStyle(.orange)
   }
 }
 

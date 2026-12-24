@@ -4014,7 +4014,7 @@ struct SessionListFeatureTests {
     initial.settings = SettingsFeature.State(connection: connection)
     let store = TestStore(initialState: initial) { SessionListFeature() }
 
-    await store.send(.settings(.presented(.delegate(.installPushPlugin)))) {
+    await store.send(.settings(.presented(.delegate(.server(connection, .installPushPlugin))))) {
       $0.settings = nil
       $0.selectedTab = .sessions
     }
@@ -4050,7 +4050,7 @@ struct SessionListFeatureTests {
     #expect(store.state.effectiveTab == .cron)
   }
 
-  /// A child `dismiss()` (Reconnect, Sign out, "Ask agent") closes the tab back to Sessions.
+  /// A child `dismiss()` (Sign out) closes the tab back to Sessions.
   @Test func settingsChildDismissFallsBackToSessions() async {
     var initial = SessionListFeature.State(connection: connection, selectedTab: .settings)
     initial.settings = SettingsFeature.State(connection: connection)
@@ -4094,7 +4094,7 @@ struct SessionListFeatureTests {
         }
         return ServerStatus()
       }
-      $0.hermesREST.pushPluginInfo = { @Sendable _ in PushPluginInfo(status: .unknown) }
+      $0.hermesREST.validateConnection = { @Sendable _ in }
       $0.push = PushClient.inMemory(granted: false, status: .notDetermined).client
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -4108,42 +4108,19 @@ struct SessionListFeatureTests {
     #expect(probeCancelled.value)
   }
 
-  /// An open Settings tab follows the list's seed facts: a renamed (or re-homed) profile, a
-  /// delete-capability verdict and a push verdict all reach it.
+  /// An open Settings tab follows the list's seed facts: a delete-capability verdict and a
+  /// push verdict reach the running server's row and its open page.
   @Test func openSettingsTabMirrorsTheListsSeedFacts() async {
-    var initial = SessionListFeature.State(
-      connection: connection,
-      selectedTab: .settings,
-      profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-      selectedProfileName: "work",
-      profilesSupported: true
-    )
-    initial.settings = SettingsFeature.State(connection: connection, profileName: "work")
-    let store = TestStore(initialState: initial) {
-      SessionListFeature()
-    } withDependencies: {
-      $0.hermesProfiles.rename = { @Sendable _, _, _ in }
-    }
-
-    // The trailing sync runs in the SAME action that moved the list's scope.
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "job")) {
-      $0.pendingProfileRenames = [
-        SessionListFeature.PendingProfileRename(profile: Profile(name: "work"), index: 1)
-      ]
-    }
-    await store.receive(\.renameProfileSucceeded) {
-      $0.profiles = [Profile(name: "default", isDefault: true), Profile(name: "job")]
-      $0.pendingProfileRenames = []
-      $0.selectedProfileName = "job"
-      $0.settings?.profileName = "job"
-    }
-
-    var flipped = store.state
-    flipped.deleteSupported = false
-    flipped.pushAvailable = false
-    flipped.syncSettingsSeed()
-    #expect(flipped.settings?.deleteSupported == false)
-    #expect(flipped.settings?.pushAvailable == false)
+    var state = SessionListFeature.State(connection: connection, selectedTab: .settings)
+    var settings = SettingsFeature.State(connection: connection)
+    settings.path.append(.server(ServerPageFeature.State(info: settings.servers[0])))
+    state.settings = settings
+    state.deleteSupported = false
+    state.pushAvailable = false
+    state.syncSettingsSeed()
+    #expect(state.settings?.offersSwipeActionPicker == false)
+    #expect(state.settings?.servers[id: .test]?.pushVerdict == false)
+    #expect(state.settings?.path.first?[case: \.server]?.pushAvailable == false)
 
     // Closed tab: nothing to mirror.
     var closed = SessionListFeature.State(connection: connection)
@@ -4186,34 +4163,8 @@ struct SessionListFeatureTests {
     }
   }
 
-  /// With the profiles API, Settings gets the literal wire profile (`scopedProfileName`) for
-  /// its Profile row; without it the row is hidden (`nil`).
-  @Test func settingsPresentationThreadsScopedProfileName() async {
-    var initial = SessionListFeature.State(connection: connection)
-    initial.profilesSupported = true
-    initial.selectedProfileName = "work"
-    let store = TestStore(initialState: initial) { SessionListFeature() }
-
-    await store.send(.selectTab(.settings)) {
-      $0.selectedTab = .settings
-      $0.settings = SettingsFeature.State(connection: self.connection, profileName: "work")
-    }
-
-    // Profiles unsupported → no Profile row, whatever the stored selection says.
-    var unsupported = SessionListFeature.State(connection: connection)
-    unsupported.profilesSupported = false
-    unsupported.selectedProfileName = "work"
-    let unsupportedStore = TestStore(initialState: unsupported) { SessionListFeature() }
-
-    await unsupportedStore.send(.selectTab(.settings)) {
-      $0.selectedTab = .settings
-      $0.settings = SettingsFeature.State(connection: self.connection)
-    }
-    #expect(unsupportedStore.state.settings?.profileName == nil)
-  }
-
-  /// A gated session reaches Settings through `connection` — the Auth row and token-field
-  /// gate read it there.
+  /// A gated session reaches the server's page through its row — the sign-in row and the
+  /// token-field gate read it there.
   @Test func settingsPresentationCarriesTheAuthSession() async {
     let cookieConnection = ServerConnection(
       baseURL: connection.baseURL,
@@ -4227,8 +4178,10 @@ struct SessionListFeatureTests {
       $0.selectedTab = .settings
       $0.settings = SettingsFeature.State(connection: cookieConnection)
     }
-    #expect(store.state.settings?.authLabel == "Password · alice")
-    #expect(store.state.settings?.showsTokenField == false)
+    let row = store.state.settings?.servers.first
+    let page = row.map { ServerPageFeature.State(info: $0) }
+    #expect(page?.authLabel == "Password · alice")
+    #expect(page?.showsTokenField == false)
   }
 
   @Test func settingsSwipeActionDelegateUpdatesTheList() async {
@@ -4405,7 +4358,7 @@ struct SessionListFeatureTests {
       $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in [Session(id: "s1")] }
     }
 
-    await store.send(.settings(.presented(.delegate(.reconnect))))
+    await store.send(.settings(.presented(.delegate(.server(connection, .reconnect)))))
     await store.receive(\.pulledToRefresh) {
       $0.now = self.now
       $0.isLoading = true
@@ -4425,10 +4378,14 @@ struct SessionListFeatureTests {
     var initial = SessionListFeature.State(connection: connection)
     initial.settings = SettingsFeature.State(connection: connection)
     let store = TestStore(initialState: initial) { SessionListFeature() }
+    var saved = connection
+    saved.token = "newtok"
 
-    await store.send(.settings(.presented(.delegate(.tokenSaved("newtok"))))) {
+    await store.send(.settings(.presented(.delegate(.server(saved, .tokenSaved))))) {
       $0.connection.token = "newtok"
-      $0.settings?.connection.token = "newtok" // the open tab mirrors the list's connection
+      // The open tab mirrors the list's connection.
+      $0.settings?.connection.token = "newtok"
+      $0.settings?.servers[id: .test]?.connection.token = "newtok"
     }
   }
 

@@ -2,8 +2,7 @@ import ComposableArchitecture
 import HermesKit
 import SwiftUI
 
-/// The agent updater's rows inside the Settings Server section, directly under the Agent
-/// version row. Renders nothing while the updater is hidden (unchecked, unsupported server,
+/// The agent updater's rows on a server's page, directly under the Agent version row. Renders nothing while the updater is hidden (unchecked, unsupported server,
 /// no dashboard credential). Behavior lives in `AgentUpdateFeature`.
 struct AgentUpdateRows: View {
   @Bindable var store: StoreOf<AgentUpdateFeature>

@@ -21,7 +21,8 @@ struct PushSetupGuideView: View {
   /// people who needed an update with no way to ask for one.
   let pluginInstalled: Bool
   /// Open a new chat with the install/update prompt pre-filled (the caller dismisses + routes).
-  let onAskAgent: () -> Void
+  /// `nil` hides the button: no chat can be opened on this server.
+  let onAskAgent: (() -> Void)?
 
   private static let pluginURL = URL(string: PushSetup.pluginURLString)!
 
@@ -43,18 +44,18 @@ struct PushSetupGuideView: View {
             text: "Notifications come from a small plugin on your own Hermes agent, relayed to Apple. Only a generic alert (e.g. “Approval needed”) leaves your server — your messages and data never do."
           )
 
-          Button {
-            onAskAgent()
-          } label: {
-            Label(
-              pluginInstalled ? "Ask agent to update plugin" : "Ask agent to install plugin",
-              systemImage: "sparkles"
-            )
-            .frame(maxWidth: .infinity)
+          if let onAskAgent {
+            Button(action: onAskAgent) {
+              Label(
+                pluginInstalled ? "Ask agent to update plugin" : "Ask agent to install plugin",
+                systemImage: "sparkles"
+              )
+              .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
+            .padding(.top, 4)
           }
-          .buttonStyle(.borderedProminent)
-          .controlSize(.large)
-          .padding(.top, 4)
 
           Link("View the plugin on GitHub", destination: Self.pluginURL)
             .font(.footnote)

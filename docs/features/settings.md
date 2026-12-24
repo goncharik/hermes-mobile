@@ -1,19 +1,22 @@
-# Settings: groups, app icon picker, feedback, diagnostics (#137, #135)
+# Settings: servers, groups, app icon picker, feedback, diagnostics (#137, #135, #63)
 
 The short rules live in `CLAUDE.md` → "UI idioms"; this doc is the full contract. Design
 history: `docs/plans/completed/` (settings overhaul + app icons).
 
-## Shape: one Form, a three-row stack
+## Shape: one Form and a stack
 
-Settings is ONE `Form` on the home screen's Settings TAB, in six groups. Inline groups have no child reducers; only
-three rows push a sub-screen, and they push through a TCA stack:
+Settings is ONE `Form` on the home screen's Settings TAB, in six groups. It keeps the device-wide
+rows; everything about one server is on that server's page. Inline groups have no child reducers;
+the server rows and three others push a sub-screen, through a TCA stack:
 
 - **`SettingsPath`** is a top-level `@Reducer enum` (not nested in `SettingsFeature`) with
-  `appIcon(AppIconPickerFeature)`, `diagnostics(DiagnosticsFeature)` and
-  `acknowledgements(AcknowledgementsFeature)`. `SettingsFeature.State.path` is a
+  `server(ServerPageFeature)`, `appIcon(AppIconPickerFeature)`,
+  `diagnostics(DiagnosticsFeature)` and `acknowledgements(AcknowledgementsFeature)`.
+  `SettingsFeature.State.path` is a
   `StackState<SettingsPath.State>`; the body ends with `.forEach(\.path, action: \.path)`.
-- **Rows push by appending in the reducer** (`appIconRowTapped`, `diagnosticsRowTapped`,
-  `acknowledgementsRowTapped`), so every push is a `TestStore` assertion with its seed. The
+- **Rows push by appending in the reducer** (`serverRowTapped`, `appIconRowTapped`,
+  `diagnosticsRowTapped`, `acknowledgementsRowTapped`), so every push is a `TestStore`
+  assertion with its seed. The
   rows are a `SettingsNavigationRow` (`SettingsRows.swift`; a `Button` with a drawn chevron and
   `.tint(.primary)`, since a Form button resolves `.primary` to the tint), never a
   `NavigationLink`.
@@ -23,44 +26,84 @@ three rows push a sub-screen, and they push through a TCA stack:
   passes the `HomeTabBar` as `bottomBar`, inset on the Form root only so a pushed sub-screen
   covers it. There is no Done button; tab lifecycle rules are in
   `docs/features/session-list.md` ("The Settings tab").
-- **`.task` and the push-guide `.sheet` sit on the `NavigationStack`, not the Form root.** A
-  root `.task` re-fires on every pop back from a sub-screen and would re-probe `/api/status`.
+- **`.task` sits on the `NavigationStack`, not the Form root.** A root `.task` re-fires on every
+  pop back from a sub-screen and would ask every server again.
 
 ## Seeding and `.task`
 
 `SessionListFeature.selectTab(.settings)` (`seedSettings`, fresh on every visit — the state is
-dropped when the tab is left) seeds `connection`, `pushAvailable`,
-`defaultSwipeAction`, `deleteSupported`, `profileName: scopedProfileName`, and the two Live
-Activity prefs (`liveActivityEnabled`, `liveActivityShowsTitles`, read synchronously from
-`PreferencesClient`). The auth session
-is not copied: `State.authSession` is computed from `connection.auth`, because
-`saveTokenTapped` rewrites `connection.token` and a stored copy would drift.
+dropped when the tab is left) seeds `connection` (the server the app runs), the stored server list,
+`pushAvailable`, `defaultSwipeAction`, `deleteSupported`, and the two Live Activity prefs
+(`liveActivityEnabled`, `liveActivityShowsTitles`, read synchronously from `PreferencesClient`).
+
+`State.servers` holds one `SettingsServer` per listed server: its entry, its connection, whether
+the app runs it, its problem, the agent version and the capability verdicts. The running server's
+row takes the seeded facts and `syncRunningServer` keeps them current while the tab is open. An open
+page is the source of its own row (`mirrorOpenPages`, a trailing reducer).
 
 `.task` assigns the two synchronous facts directly, `bundleInfo.info()` and
 `appIcon.catalog()` (so there is no `bundleInfoLoaded` action), plus
 `liveActivity.areActivitiesEnabled()` → `liveActivitiesAllowedBySystem` (default `true`, so a
-fixture that skips `.task` shows the normal footer; not re-read on foreground), then merges four effects:
-`rest.status(baseURL)` → `agentStatusLoaded`, `appIcon.current()` → `currentAppIconLoaded`,
-the push authorization status, and the push plugin info.
+fixture that skips `.task` shows the normal footer; not re-read on foreground). It reads the stored
+sign-in of the servers the app does not run (`readSignIn`), then merges: one `checkServer` per
+server → `serverChecked`, `appIcon.current()` → `currentAppIconLoaded`, and the push authorization
+status.
+
+`checkServer` asks `rest.status` for the version and `rest.validateConnection` for the problem. The
+problem follows the launch routing (`ConnectionFailedFeature.isRetryable`): 401/403 is "Needs
+sign-in", everything else "Can't connect". The version is informational: a failed `/api/status`
+hides the Agent row with **no banner**, only an `api.status` debug-log note. An unreadable Keychain
+item is "Can't connect", is not asked with an empty token, and is read again on the page's next
+look; it is never a sign-out.
+
+## A server's page
+
+`ServerPageFeature` / `ServerPageView`. **Every action uses the page's server**
+(`State.info.connection`), never the one the app runs. Leaving the page cancels its effects, so what
+must outlive it does not run there (profiles and the update, below).
+
+- **Server.** Name: saved on every edit with `PreferencesClient.renameServer` (trimmed; empty is
+  allowed, then the address stands in for it: `Server.displayName`). Address. Agent: shown once the
+  version lands. Under it `AgentUpdateRows` hosts the updater (`docs/features/agent-update.md`).
+- **Sign-in.** `authLabel` (`AuthSession.settingsLabel`): `Token`, `Password · <username>`, or
+  `<provider> · <userID>`. `BearerSession` has no username, so the bearer label uses the WIRE
+  provider name (e.g. `nous`) and the user id, the same fallback as
+  `ReauthFeature.State.providerLabel`. An empty identity drops the `· …` suffix, and an empty bearer
+  provider reads `OAuth`. The token field + "Save token" show only when `showsTokenField`
+  (`AuthSession.isToken`): a password or OAuth session has no token to re-paste. Then Reconnect,
+  which looks at the server again and, for the running server, refetches the list; or Sign in when
+  the problem is "Needs sign-in".
+- **Sign in** opens the re-login sheet (`ReauthFeature`) with a Cancel button, for the stored
+  regime. With nothing stored it asks the server for its sign-in method first. The outcome goes up
+  as `.signedIn(sameUser:)` to `AppFeature.applySignIn`, which the re-login sheet shares: another
+  user drops the old user's data of that server only. A live chat whose socket still works keeps it.
+- **Profiles.** Only with the profiles API: the last verdict stored for that server until the
+  page's own `list` answers. "Add profile" opens `AddProfileFeature` for that server. A custom
+  profile has Rename and Delete (confirmed); the default has neither. **The requests run in
+  `SessionListFeature`** (`renameProfile`, `deleteProfile`), with the page's connection, so leaving
+  the page can't lose the reply. They are confirmed-first with the draft rules of
+  `docs/features/session-list.md` ("The unsent composer draft"); the replies carry
+  the server, and a server the app does not run changes only its stored data. A refusal shows on the page while it is open, else on
+  the list.
+- **Notifications.** Plugin version, plugin update, test notification and the push guide
+  (`docs/features/push-notifications.md`). The guide's "Ask agent" shows only on the running
+  server's page: a new chat opens on that server.
+
+What the rest of the app must follow goes up as `SettingsFeature`'s `.server(connection, delegate)`,
+the connection being the page's; `SessionListFeature.reduceServerPage` decides by
+`isOwnServer`.
 
 ## The six groups and their gates
 
-1. **Server.** URL; Auth = `authLabel` (`AuthSession.settingsLabel`): `Token`,
-   `Password · <username>`, or `<provider> · <userID>`. `BearerSession` has no username, so
-   the bearer label uses the WIRE provider name (e.g. `nous`) and the user id, the same
-   fallback as `ReauthFeature.State.providerLabel`. An empty identity drops the `· …` suffix,
-   and an empty bearer provider reads `OAuth`. Profile shows only when `profileName != nil`
-   (nil when the agent has no profiles API). Agent shows only once `agentVersion` lands: the
-   `/api/status` probe is informational, so a failure maps to `nil` with **no banner** (the
-   row stays hidden), only an `api.status` debug-log note. Under it, `AgentUpdateRows` hosts
-   the agent updater (hidden unless the agent has the update endpoints and accepts this
-   credential; contract in `docs/features/agent-update.md`). The token `SecureField` + "Save token" show only when `showsTokenField`
-   (`AuthSession.isToken`): a password or OAuth session has no token to re-paste. Reconnect.
+1. **Servers.** One button per server in list order: its name, or its address without one, and
+   under it the status of a server with a problem. It pushes that server's page.
 2. **App.** "App Icon" (value `selectedAppIconLabel`, plus a small thumbnail of
    `selectedAppIconOption`'s preview) pushes the picker. "Default swipe
-   action" stays gated on `deleteSupported` (`docs/features/session-list.md`).
-3. **Notifications.** The push block, unchanged (`docs/features/push-notifications.md`),
-   then a second, headerless `Section` with the Live Activity rows (#138,
+   action" shows while any added server can delete sessions (`offersSwipeActionPicker`;
+   `docs/features/session-list.md`).
+3. **Notifications.** The permission toggle, with the way to iOS Settings when it was denied;
+   the plugin rows are on each server's page. Then a second, headerless `Section` with the
+   Live Activity rows (#138,
    `docs/features/widgets.md`). It is a separate section so it has its own footer, and it shows
    whether or not push is available (the Live Activity is local; no plugin). "Live Activity"
    (default on) with "Show session titles" (default on) nested under it, hidden while Live
@@ -185,7 +228,8 @@ winning on a simulator (which would otherwise report `arm64`). `testValue` is `B
 
 ## Diagnostics
 
-`DiagnosticsFeature` is seeded by the parent with `serverURL`, `authLabel` and `agentVersion`;
+`DiagnosticsFeature` is seeded by the parent with the `serverURL`, `authLabel` and `agentVersion`
+of the server the app runs;
 a version that lands after the push is forwarded into the open screen. Build facts come from
 `bundleInfo.info()` at copy time. It owns the live gateway log: `.task` subscribes to
 `debugLog.stream()` (cancellable `logStream`); popping the screen ends it, because the stack
@@ -234,11 +278,13 @@ the license text) and takes no store.
 
 - HermesKit: `AppIconCatalogTests`, `AcknowledgementTests`, `FeedbackLinksTests`, `BundleInfoClientTests`,
   `AuthSessionTests` (labels), `DiagnosticsReportTests`, `AppIconPickerFeatureTests`,
-  `DiagnosticsFeatureTests`, `SettingsFeatureTests` (seeding, pushes, gates, sign out never
+  `DiagnosticsFeatureTests`, `ServerPageFeatureTests` (the Servers rows, the page, two servers side
+  by side), `SettingsFeatureTests` (seeding, pushes, gates, sign out never
   touching the icon, the Live Activity toggles and the iOS-permission read),
-  `SessionListFeatureTests` (`profileName` and Live Activity seeding, delegate forwarding),
+  `SessionListFeatureTests` (Live Activity seeding, delegate forwarding),
   `AgentUpdateTests` (the updater; see `agent-update.md`).
-- Snapshots: `SettingsSnapshotTests` (per-regime auth, profile, unloaded, Acknowledgements,
+- Snapshots: `SettingsSnapshotTests` (the Servers section, a server's page per regime and per
+  plugin state at `pageHeight`, unloaded, Acknowledgements,
   the Live Activity rows with titles off, off, and disabled by iOS;
   whole-Form fixtures at `deviceImage(height: formHeight)`, 1 800 pt, so Feedback, About and
   Sign out are in frame), `AppIconPickerSnapshotTests`,

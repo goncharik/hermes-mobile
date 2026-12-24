@@ -113,7 +113,7 @@ public struct SessionListFeature {
     /// The editable text bound to the profile-rename alert's `TextField`.
     public var profileRenameDraft: String
     /// Profile renames in flight, by old name. The server can leave the old name out of a list it
-    /// answers meanwhile, so a reload puts these entries back (`setProfiles`). They hold the entry
+    /// answers meanwhile, so a reload puts these entries back. They hold the entry
     /// itself because a failed reload empties `profiles`.
     public var pendingProfileRenames: IdentifiedArrayOf<PendingProfileRename> = []
     /// Whether the connected agent exposes the `hermes-push` plugin (push registration
@@ -163,7 +163,7 @@ public struct SessionListFeature {
     /// The Settings TAB's state: seeded fresh when the tab is selected and dropped when it is
     /// left (`closeSettingsTab()`), so it carries the old sheet's open/close semantics — a
     /// re-seed on every visit, child effects cancelled on leave. `@Presents` so a child
-    /// `dismiss()` (Sign out, Reconnect, "Ask agent") still closes it.
+    /// `dismiss()` (Sign out) still closes it.
     @Presents public var settings: SettingsFeature.State?
     @Presents public var archived: ArchivedSessionsFeature.State?
     /// Monotonic count of `archived` sheet presentations, bumped each time the sheet is
@@ -380,11 +380,15 @@ public struct SessionListFeature {
     /// own (it writes them and tells the list).
     mutating func syncSettingsSeed() {
       guard var seeded = settings else { return }
-      seeded.connection = connection
-      seeded.pushAvailable = pushAvailable
-      seeded.deleteSupported = deleteSupported
-      seeded.profileName = scopedProfileName
+      seeded.syncRunningServer(
+        connection: connection, pushAvailable: pushAvailable, deleteSupported: deleteSupported
+      )
       if seeded != settings { settings = seeded }
+    }
+
+    /// Whether a profile change is about this list's own server (`nil`: asked for here).
+    func isOwnServer(_ server: ServerID?) -> Bool {
+      server == nil || server == connection.serverID
     }
 
     /// Leave the Settings tab: drop its state and fall back to Sessions. Every path that
@@ -677,17 +681,19 @@ public struct SessionListFeature {
     case renameProfileButtonTapped(name: String, newName: String)
     /// Rename PATCH succeeded — only now does the profile change its name here. `AppFeature`
     /// observes it to move the profile's unsent drafts and a live chat to the new name (#183).
-    case renameProfileSucceeded(name: String, newName: String)
+    /// `server` is the server asked, a page of Settings can be about another one than this
+    /// list's; `nil` = this list's. The same for the three replies below.
+    case renameProfileSucceeded(name: String, newName: String, server: ServerID? = nil)
     /// Rename PATCH failed — surface the error; nothing was changed before the reply.
-    case renameProfileFailed(name: String)
+    case renameProfileFailed(name: String, server: ServerID? = nil)
     /// Ask to delete a custom profile (presents the confirmation dialog).
     case deleteProfileButtonTapped(name: String)
     /// Delete PATCH succeeded — remove the profile locally and, if it was active, re-home to
     /// default and refetch sessions. `AppFeature` observes it to drop the profile's unsent
     /// drafts (#183).
-    case deleteProfileSucceeded(name: String)
+    case deleteProfileSucceeded(name: String, server: ServerID? = nil)
     /// Delete failed — surface the error (no local state was changed yet).
-    case deleteProfileFailed
+    case deleteProfileFailed(server: ServerID? = nil)
     /// Event-driven working-glow patch from the open chat (routed by `AppFeature` from
     /// `ChatFeature.Delegate.runningChanged`): set the row's `isActive` INSTANTLY so the glow
     /// clears/lights the moment the agent stops/starts, rather than waiting for the next poll.
@@ -808,6 +814,9 @@ public struct SessionListFeature {
       case liveActivityToggled(Bool)
       /// The Settings "Show session titles" toggle changed (Settings persisted it).
       case liveActivityShowsTitlesToggled(Bool)
+      /// The user signed in again on a server's page (the credentials are stored). `AppFeature`
+      /// routes it like the re-login sheet: another user drops the old user's data.
+      case serverSignedIn(ServerConnection, sameUser: Bool)
     }
   }
 
@@ -1490,14 +1499,7 @@ public struct SessionListFeature {
 
       case let .confirmationDialog(.presented(.confirmDeleteProfile(name))):
         guard let profile = state.profiles[id: name], !profile.isDefault else { return .none }
-        return .run { [profiles, connection = state.connection] send in
-          do {
-            try await profiles.delete(connection, name)
-            await send(.deleteProfileSucceeded(name: name))
-          } catch {
-            await send(.deleteProfileFailed)
-          }
-        }
+        return deleteProfile(name, on: state.connection)
 
       case .confirmationDialog:
         return .none
@@ -1686,9 +1688,9 @@ public struct SessionListFeature {
 
       case let .profilesResponse(.success(result)):
         state.profilesSupported = true
-        Self.setProfiles(result, &state)
+        state.profiles = .profiles(result, keeping: state.pendingProfileRenames)
         // If the persisted selection no longer exists on the server, re-home to default. A
-        // selection whose rename is still pending is in the list (`setProfiles`), so it stays.
+        // selection whose rename is still pending is kept in the list, so it stays.
         if state.profiles[id: state.selectedProfileName] == nil {
           state.selectedProfileName = Self.State.defaultProfileName
         }
@@ -1708,7 +1710,7 @@ public struct SessionListFeature {
 
       case let .profilesRefreshed(result):
         state.profilesSupported = true
-        Self.setProfiles(result, &state)
+        state.profiles = .profiles(result, keeping: state.pendingProfileRenames)
         return .none
 
       case let .selectProfile(name):
@@ -1765,67 +1767,48 @@ public struct SessionListFeature {
 
       case let .renameProfileButtonTapped(name, newName):
         // The default profile is never renamable — guard even if the view slips up.
-        guard let index = state.profiles.index(id: name), !state.profiles[index].isDefault
+        guard let profile = state.profiles[id: name], !profile.isDefault,
+          let target = ProfileName.renameTarget(from: name, draft: newName)
         else { return .none }
-        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != name, ProfileName.isValid(trimmed) else { return .none }
-        // Confirmed-first, NOT optimistic like the session rename: a session opened before the
-        // reply takes its profile name, and so its draft's key, from here (#183). After a failed
-        // rename that draft would be out of reach under a name another profile may own.
-        state.pendingProfileRenames.updateOrAppend(
-          PendingProfileRename(profile: state.profiles[index], index: index)
-        )
-        return .run { [profiles, connection = state.connection] send in
-          do {
-            try await profiles.rename(connection, name, trimmed)
-            await send(.renameProfileSucceeded(name: name, newName: trimmed))
-          } catch {
-            await send(.renameProfileFailed(name: name))
-          }
-        }
+        return renameProfile(&state, name, to: target, on: state.connection)
 
-      case let .renameProfileSucceeded(name, newName):
+      case let .renameProfileSucceeded(name, newName, server):
+        let server = server ?? state.connection.serverID
+        renameStoredProfile(&state, from: name, to: newName, on: server)
+        state.settings?.updatePages(of: server) { $0.profileRenamed(name, to: newName) }
+        guard state.isOwnServer(server) else { return .none }
         state.pendingProfileRenames.remove(id: name)
-        if let index = state.profiles.index(id: name) {
-          var renamed = state.profiles.remove(at: index)
-          renamed.name = newName
-          // A refresh during the request may have brought the new name already: keep that entry.
-          if state.profiles[id: newName] == nil { state.profiles.insert(renamed, at: index) }
-        }
+        state.profiles.renameProfile(name, to: newName)
         // Another profile may have been selected during the request: that choice stands.
         if state.selectedProfileName == name {
           state.selectedProfileName = newName
-          preferences.saveSelectedProfileID(state.connection.serverID, newName)
+          preferences.saveSelectedProfileID(server, newName)
         }
-        renameStoredProfile(&state, from: name, to: newName)
         // An Archived sheet opened during the request took the old name: its Restore and Delete
         // must go out with the new one.
         if state.archived?.profileName == name { state.archived?.profileName = newName }
         return .none
 
-      case let .renameProfileFailed(name):
-        state.pendingProfileRenames.remove(id: name)
-        state.loadError = "Couldn’t rename the profile."
+      case let .renameProfileFailed(name, server):
+        if state.isOwnServer(server) { state.pendingProfileRenames.remove(id: name) }
+        showProfileChangeFailure(&state, "Couldn’t rename the profile.", name, server)
         return .none
 
       case let .deleteProfileButtonTapped(name):
         // The default profile is never deletable — guard even if the view slips up.
         guard let profile = state.profiles[id: name], !profile.isDefault else { return .none }
-        state.confirmationDialog = ConfirmationDialogState {
-          TextState("Delete profile?")
-        } actions: {
-          ButtonState(role: .destructive, action: .confirmDeleteProfile(name: name)) {
-            TextState("Delete")
-          }
-          ButtonState(role: .cancel) {
-            TextState("Cancel")
-          }
-        } message: {
-          TextState("This permanently deletes the profile and its sessions on the server.")
-        }
+        state.confirmationDialog = .deleteProfile(confirm: .confirmDeleteProfile(name: name))
         return .none
 
-      case let .deleteProfileSucceeded(name):
+      case let .deleteProfileSucceeded(name, server):
+        let server = server ?? state.connection.serverID
+        state.settings?.updatePages(of: server) { $0.profileDeleted(name) }
+        guard state.isOwnServer(server) else {
+          if preferences.loadSelectedProfileID(server) == name {
+            preferences.saveSelectedProfileID(server, Self.State.defaultProfileName)
+          }
+          return .none
+        }
         state.profiles[id: name] = nil
         state.pendingProfileRenames.remove(id: name)
         // If the deleted profile was active, re-home to default and refetch its sessions.
@@ -1841,21 +1824,16 @@ public struct SessionListFeature {
         }
         return .none
 
-      case .deleteProfileFailed:
-        state.loadError = "Couldn’t delete the profile."
+      case let .deleteProfileFailed(server):
+        showProfileChangeFailure(&state, "Couldn’t delete the profile.", nil, server)
         return .none
 
-      case let .settings(.presented(.delegate(.tokenSaved(token)))):
-        state.connection.token = token
-        return .none
+      case let .settings(.presented(.delegate(.server(connection, delegate)))):
+        return reduceServerPage(delegate, on: connection, &state)
 
       case .settings(.presented(.delegate(.disconnect))):
         state.closeSettingsTab()
         return .send(.delegate(.disconnect))
-
-      case .settings(.presented(.delegate(.reconnect))):
-        // Manual reconnect = re-fetch the list over REST.
-        return .send(.pulledToRefresh)
 
       case let .settings(.presented(.delegate(.defaultSwipeActionChanged(action)))):
         // Mirror the new default immediately (Settings already persisted it) so the swipe
@@ -1869,14 +1847,8 @@ public struct SessionListFeature {
       case let .settings(.presented(.delegate(.liveActivityShowsTitlesToggled(shows)))):
         return .send(.delegate(.liveActivityShowsTitlesToggled(shows)))
 
-      case .settings(.presented(.delegate(.installPushPlugin))):
-        // The Settings push guide's "Ask agent" → dismiss Settings (Settings already requested
-        // its own dismissal) and open a new chat with the install prompt pre-filled.
-        state.closeSettingsTab()
-        return .send(.delegate(.createSession(initialComposerText: PushSetup.installPrompt)))
-
       case .settings(.dismiss):
-        // A child `dismiss()` (Reconnect, Sign out, "Ask agent") closes the tab: the
+        // A child `dismiss()` (Sign out) closes the tab: the
         // presentation reducer nils `settings` after this runs, so fall back to Sessions here.
         state.closeSettingsTab()
         return .none
@@ -1930,13 +1902,126 @@ public struct SessionListFeature {
     preferences.savePinMigration(server, migration)
   }
 
-  /// A confirmed profile rename: move the list's keys and the stored pins, seen counts and
-  /// pin migration to the new name. `AppFeature` moves the chat store.
-  private func renameStoredProfile(_ state: inout State, from old: String, to new: String) {
-    state.renameProfileKeys(from: old, to: new)
-    let server = state.connection.serverID
-    preferences.savePinnedIDs(server, state.pinnedIDs)
-    preferences.saveSeenCounts(server, state.seenCounts)
+  /// What a server's page in Settings asks for, with the connection of that page. Only what is
+  /// about this list's own server touches the list.
+  private func reduceServerPage(
+    _ delegate: ServerPageFeature.Action.Delegate, on connection: ServerConnection,
+    _ state: inout State
+  ) -> Effect<Action> {
+    let isOwn = state.isOwnServer(connection.serverID)
+    switch delegate {
+    case .tokenSaved:
+      if isOwn { state.connection = connection }
+      return .none
+
+    case .reconnect:
+      // Manual reconnect = re-fetch the list over REST.
+      return isOwn ? .send(.pulledToRefresh) : .none
+
+    case let .signedIn(sameUser):
+      let routed = Effect<Action>.send(.delegate(.serverSignedIn(connection, sameUser: sameUser)))
+      guard isOwn else { return routed }
+      guard sameUser else {
+        // `AppFeature` builds a fresh list for the new user: drop Settings here first, so its
+        // effects end with it.
+        state.closeSettingsTab()
+        return routed
+      }
+      state.connection = connection
+      return .merge(routed, .send(.pulledToRefresh))
+
+    case .installPushPlugin:
+      // The push guide's "Ask agent" → leave Settings and open a new chat with the install
+      // prompt pre-filled. A chat opens on this list's server only.
+      guard isOwn else { return .none }
+      state.closeSettingsTab()
+      return .send(.delegate(.createSession(initialComposerText: PushSetup.installPrompt)))
+
+    case .profileCreated:
+      guard isOwn else { return .none }
+      return .run { [profiles] send in
+        if let result = try? await profiles.list(connection) {
+          await send(.profilesRefreshed(result))
+        }
+      }
+
+    case let .renameProfile(name, newName):
+      return renameProfile(&state, name, to: newName, on: connection)
+
+    case let .deleteProfile(name):
+      return deleteProfile(name, on: connection)
+    }
+  }
+
+  /// Rename a profile. Confirmed-first, NOT optimistic like the session rename: a session opened
+  /// before the reply takes its profile name, and so its draft's key, from here (#183). After a
+  /// failed rename that draft would be out of reach under a name another profile may own.
+  private func renameProfile(
+    _ state: inout State, _ name: String, to newName: String, on connection: ServerConnection
+  ) -> Effect<Action> {
+    if state.isOwnServer(connection.serverID), let index = state.profiles.index(id: name) {
+      state.pendingProfileRenames.updateOrAppend(
+        PendingProfileRename(profile: state.profiles[index], index: index)
+      )
+    }
+    return .run { [profiles] send in
+      let server = connection.serverID
+      do {
+        try await profiles.rename(connection, name, newName)
+        await send(.renameProfileSucceeded(name: name, newName: newName, server: server))
+      } catch {
+        await send(.renameProfileFailed(name: name, server: server))
+      }
+    }
+  }
+
+  private func deleteProfile(_ name: String, on connection: ServerConnection) -> Effect<Action> {
+    .run { [profiles] send in
+      let server = connection.serverID
+      do {
+        try await profiles.delete(connection, name)
+        await send(.deleteProfileSucceeded(name: name, server: server))
+      } catch {
+        await send(.deleteProfileFailed(server: server))
+      }
+    }
+  }
+
+  /// A refused profile change is shown on the server's open page, else on the list.
+  private func showProfileChangeFailure(
+    _ state: inout State, _ message: String, _ name: String?, _ server: ServerID?
+  ) {
+    let server = server ?? state.connection.serverID
+    let shown = state.settings?.updatePages(of: server) {
+      $0.profileChangeFailed(name, message: message)
+    }
+    if shown != true { state.loadError = message }
+  }
+
+  /// A confirmed profile rename: move the stored pins, seen counts, pin migration of `server`
+  /// to the new name, and the list's keys when it is this list's server.
+  /// `AppFeature` moves the chat store.
+  private func renameStoredProfile(
+    _ state: inout State, from old: String, to new: String, on server: ServerID
+  ) {
+    if state.isOwnServer(server) {
+      state.renameProfileKeys(from: old, to: new)
+      preferences.savePinnedIDs(server, state.pinnedIDs)
+      preferences.saveSeenCounts(server, state.seenCounts)
+    } else {
+      preferences.savePinnedIDs(server, preferences.loadPinnedIDs(server).map {
+        $0.renamingProfile(old, to: new, on: server)
+      })
+      preferences.saveSeenCounts(server, Dictionary(
+        preferences.loadSeenCounts(server).map {
+          ($0.key.renamingProfile(old, to: new, on: server), $0.value)
+        },
+        uniquingKeysWith: max
+      ))
+      if preferences.loadSelectedProfileID(server) == old {
+        preferences.saveSelectedProfileID(server, new)
+      }
+    }
     if var migration = preferences.loadPinMigration(server) {
       migration.pendingIDs = migration.pendingIDs.map {
         $0.renamingProfile(old, to: new, on: server)
@@ -2172,17 +2257,16 @@ public struct SessionListFeature {
 
   /// Seed the Settings tab from the list's current facts. Fresh on every visit (the tab's
   /// state is dropped on leave), so a profile switch, capability flip or pref change since
-  /// the last visit is always reflected. `connection` carries the auth session (the Auth row
-  /// / token-field gate read it).
+  /// the last visit is always reflected.
   private func seedSettings(_ state: inout State) {
     state.settings = SettingsFeature.State(
       connection: state.connection,
+      servers: preferences.loadServers(),
       pushAvailable: state.pushAvailable,
       defaultSwipeAction: state.defaultSwipeAction,
       deleteSupported: state.deleteSupported,
       liveActivityEnabled: preferences.loadLiveActivityEnabled(),
-      liveActivityShowsTitles: preferences.loadLiveActivityShowsTitles(),
-      profileName: state.scopedProfileName
+      liveActivityShowsTitles: preferences.loadLiveActivityShowsTitles()
     )
   }
 
@@ -2259,20 +2343,6 @@ public struct SessionListFeature {
     }
   }
 
-  /// Build the profile array tolerating a duplicate `name` in the server response (keep
-  /// the first occurrence) — `IdentifiedArray(uniqueElements:)` traps on duplicates (#78).
-  private static func dedupedProfiles(_ profiles: [Profile]) -> IdentifiedArrayOf<Profile> {
-    IdentifiedArray(profiles, uniquingIDsWith: { first, _ in first })
-  }
-
-  /// Take the server's profile list, but keep every profile whose rename is still pending under
-  /// its old name. The new name in the list proves nothing: it can be another profile's.
-  private static func setProfiles(_ result: [Profile], _ state: inout State) {
-    state.profiles = dedupedProfiles(result)
-    for pending in state.pendingProfileRenames where state.profiles[id: pending.id] == nil {
-      state.profiles.insert(pending.profile, at: min(pending.index, state.profiles.count))
-    }
-  }
 }
 
 private enum SessionListCalendarKey: DependencyKey {

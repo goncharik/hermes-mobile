@@ -175,6 +175,14 @@ public extension PreferencesClient {
     saveServers([entry] + servers)
   }
 
+  /// Name a listed server; an empty name is allowed. Surrounding spaces are not saved.
+  func renameServer(_ id: ServerID, to name: String) {
+    var servers = loadServers()
+    guard let index = servers.firstIndex(where: { $0.id == id }) else { return }
+    servers[index].name = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    saveServers(servers)
+  }
+
   func removeServer(_ id: ServerID) {
     saveServers(loadServers().filter { $0.id != id })
   }

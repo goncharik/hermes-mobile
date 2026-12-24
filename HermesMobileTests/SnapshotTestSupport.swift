@@ -39,7 +39,7 @@ class SnapshotTestCase: XCTestCase {
   /// processes** — each process renders one of two states, so a baseline recorded in the
   /// other state fails at full strictness even though nothing changed. Measured cross-mode
   /// drift: 0.82% of pixels (Δ ≤ 10/255, the `Done` capsule alone,
-  /// `testSettingsPluginUpdate*`) up to 1.66% (capsule + scroll-edge pocket,
+  /// `testServerPage_pluginUpdate*`) up to 1.66% (capsule + scroll-edge pocket,
   /// `testSettingsNotifications*`) — the 2% budget absorbs exactly that class of drift and
   /// nothing bigger. Lower it further ONLY for a genuinely non-deterministic region —
   /// an indeterminate `ProgressView` spinner is captured at whatever rotation the render

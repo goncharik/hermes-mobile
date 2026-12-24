@@ -1,7 +1,8 @@
 # Servers (#63)
 
 Everything the app stores or sends belongs to one server of an ordered list. Today the app still
-runs one server, the first entry, and no screen shows the list. This doc covers the storage and
+runs one server, the first entry; there is no Add or Remove yet. Settings lists the servers and has a
+page for each (`docs/features/settings.md`, "A server's page"). This doc covers the storage and
 transport under it: the list, the identity of a chat, what is per server, the migration of an
 install that had one server, and clearing one server.
 
@@ -18,6 +19,8 @@ every request says which server it is for.
 - **Attempts to a new address share one id.** `newServerID(address)` keeps the id it gave until
   the server is listed. "The newest sign-in owns the credentials" (`BearerStoreClaim`) holds
   within one token store and one Keychain item, so two attempts under two ids could both land.
+- **A name is edited on the server's page** (`renameServer`). Screens show `Server.displayName`: the
+  name, or the address without one.
 - **`ServerID.migrated`** is the fixed id of the server an install had before the list.
 
 ## Identity
@@ -67,7 +70,9 @@ favorites and collapsed providers, push token, push card snooze.
 A read has three answers (`KeychainRead`): `.found`, `.notFound`, `.unreadable(status)`. Only
 `.notFound` means signed out. `.unreadable` raises the connection-failed screen; its Retry sends
 `signInReadRequested`, which reads the Keychain again. It never lands on Welcome and deletes
-nothing.
+nothing. The app reads only its own server's item at launch; Settings reads the others' when it opens.
+It fills their token store only while that is empty (`restore(…onlyIfEmpty:)`), because the store may
+already hold a newer pair than the Keychain.
 
 ### Transport
 
@@ -134,6 +139,7 @@ compares `wipeCount(server)`, which a wipe of that server and `wipeAll` both rai
   Keychain, the read back.
 - `ServerStorageTests`: two servers side by side (cookies, token refresh, keys, guards, limits,
   clearing, unknown profiles).
+- `ServerPageFeatureTests`: a page of one server while the app runs another.
 - `ServerTestSupport.swift` (both test targets): one-server shorthands. There a bare string is a
   chat on the server `.test` in the `default` profile; spell the server or profile out when a test
   is about them.
