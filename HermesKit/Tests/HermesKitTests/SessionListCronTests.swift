@@ -303,6 +303,53 @@ struct SessionListCronTests {
     #expect(store.state.cronJobsSupported)
   }
 
+  /// A profile rename in progress: the server 404s the old name for a moment.
+  @Test func unknownProfileKeepsPreviousJobsAndNextRefreshAsksAgain() async {
+    let fetchCount = LockIsolated(0)
+    let store = TestStore(
+      initialState: SessionListFeature.State(
+        connection: connection,
+        cronJobs: [CronJob(id: "job1", name: "Digest")]
+      )
+    ) {
+      SessionListFeature()
+    } withDependencies: {
+      $0.date = .constant(now)
+      $0.continuousClock = TestClock()
+      $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in [] }
+      $0.hermesREST.cronJobs = { @Sendable _, _ in
+        let count = fetchCount.withValue { $0 += 1; return $0 }
+        guard count > 1 else {
+          throw RESTError.server(status: 404, detail: "Profile 'work' does not exist.")
+        }
+        return [CronJob(id: "job1", name: "Digest"), CronJob(id: "job2", name: "Backup")]
+      }
+    }
+
+    await store.send(.pulledToRefresh) {
+      $0.now = self.now
+      $0.isLoading = true
+    }
+    await store.receive(\.sessionsResponse.success) {
+      $0.isLoading = false
+      $0.statusSessions = []
+    }
+    await store.receive(\.cronJobsResponse.failure)
+    #expect(store.state.cronJobs == [CronJob(id: "job1", name: "Digest")])
+    #expect(store.state.cronJobsSupported)
+
+    await store.send(.pulledToRefresh) {
+      $0.isLoading = true
+    }
+    await store.receive(\.sessionsResponse.success) {
+      $0.isLoading = false
+    }
+    await store.receive(\.cronJobsResponse.success) {
+      $0.cronJobs = [CronJob(id: "job1", name: "Digest"), CronJob(id: "job2", name: "Backup")]
+    }
+    #expect(fetchCount.value == 2)
+  }
+
   @Test func unscopedAgentFetchesCronJobsWithNilProfile() async {
     let requestedProfile = LockIsolated<String?>("unset")
     let store = TestStore(initialState: SessionListFeature.State(connection: connection)) {

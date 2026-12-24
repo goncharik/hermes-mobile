@@ -191,10 +191,12 @@ failure there settles on the placeholder.
 run first, no-next-run last, then title). `GET /api/cron/jobs` is fetched sequentially INSIDE
 the session-load effect (after `.sessionsResponse`, same CancelID — deterministic TestStore
 order, no racy merge), with the LITERAL selected profile name when `profilesSupported`,
-unscoped otherwise. **Capability-gated**: a jobs 404 flips `cronJobsSupported` off → the flat
-run list (`cronSessions` via the compact `cronRunRow(_:)`), fetch skipped thereafter; transient
-failures keep the previous jobs (no flapping). Agents without the jobs API therefore keep the
-flat list exactly as before.
+unscoped otherwise. **Capability-gated**: only a missing-route 404 (FastAPI's "Not Found", or no
+JSON detail — `notFoundMeansNoRoute`) flips `cronJobsSupported` off → the flat run list
+(`cronSessions` via the compact `cronRunRow(_:)`), fetch skipped thereafter; transient failures
+keep the previous jobs (no flapping). A 404 for an unknown profile ("Profile 'x' does not
+exist.", seen while a rename runs) is transient: the next refresh asks again. Agents without
+the jobs API therefore keep the flat list exactly as before.
 
 **Never group cron runs by session id.** The old client bound a run session to its job via the
 id-embedded prefix (`cron_{job_id}_{ts}`); upstream hermes-agent `e2042c84` (2026-10-15) moved

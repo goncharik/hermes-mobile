@@ -1673,6 +1673,22 @@ struct HermesRESTClientTests {
     }
   }
 
+  @Test func cronJobsUnmatchedRouteThrowsNotFound() async throws {
+    MockURLProtocol.set(status: 404, json: #"{"detail":"Not Found"}"#)
+    await #expect(throws: RESTError.notFound) {
+      _ = try await makeClient().cronJobs(connection, "work")
+    }
+  }
+
+  @Test func cronJobsUnknownProfileIsNotAMissingRoute() async throws {
+    MockURLProtocol.set(status: 404, json: #"{"detail":"Profile 'work' does not exist."}"#)
+    await #expect(
+      throws: RESTError.server(status: 404, detail: "Profile 'work' does not exist.")
+    ) {
+      _ = try await makeClient().cronJobs(connection, "work")
+    }
+  }
+
   @Test func cronJobsServerErrorThrows() async throws {
     MockURLProtocol.set(status: 500)
     await #expect(throws: RESTError.server(status: 500)) {

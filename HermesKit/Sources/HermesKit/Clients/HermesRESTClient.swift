@@ -606,7 +606,11 @@ public extension HermesRESTClient {
         // (its default `all`), matching how the unscoped session list behaves.
         let query = profile.map { [URLQueryItem(name: "profile", value: $0)] } ?? []
         let url = try makeURL(conn.baseURL, "/api/cron/jobs", query: query)
-        return try await get(url, auth: authFor(conn), session: session)
+        // The caller reads `.notFound` as "no cron API", so an unknown `?profile=` (a rename
+        // in progress) must not look like one.
+        return try await get(
+          url, auth: authFor(conn), session: session, notFoundMeansNoRoute: true
+        )
       },
       triggerCronJob: { conn, id, profile in
         try await cronJobAction(
@@ -911,7 +915,10 @@ func makeURL(_ base: URL, _ path: String, query: [URLQueryItem] = []) throws -> 
   return url
 }
 
-func get<T: Decodable>(_ url: URL, auth: RequestAuth, session: URLSession) async throws -> T {
+/// GET and decode a JSON response. `notFoundMeansNoRoute`: see `validate`.
+func get<T: Decodable>(
+  _ url: URL, auth: RequestAuth, session: URLSession, notFoundMeansNoRoute: Bool = false
+) async throws -> T {
   var request = URLRequest(url: url)
   auth.apply(to: &request)
 
@@ -923,7 +930,7 @@ func get<T: Decodable>(_ url: URL, auth: RequestAuth, session: URLSession) async
     throw RESTError(transport: error)
   }
 
-  try validate(response, data: data)
+  try validate(response, data: data, notFoundMeansNoRoute: notFoundMeansNoRoute)
 
   do {
     return try JSONDecoder().decode(T.self, from: data)

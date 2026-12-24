@@ -30,7 +30,9 @@ let project = Project(
     .local(path: "HermesKit"),
     .remote(
       url: "https://github.com/pointfreeco/swift-snapshot-testing",
-      requirement: .upToNextMajor(from: "1.17.0")
+      // Exact: `swift build`/`swift test` in HermesKit drop this pin from its Package.resolved
+      // (only the app test target uses the package), so the version must be fixed here.
+      requirement: .exact("1.19.4")
     ),
   ],
   targets: [
