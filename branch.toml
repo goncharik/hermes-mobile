@@ -3,9 +3,10 @@ name = "task-4ee6b1b3af94cd60de68483bc7e228a3"
 author = "anonymous"
 created = "2026-12-24T16:50:12Z"
 base = "8dff7a88639261e6037d23fc54c3dd4b0354b101"
-status = "open"
-head = "8dff7a88639261e6037d23fc54c3dd4b0354b101"
+status = "merged"
+head = "86351825aac042687d3428723a3da8b625c65d08"
 ready_head = "86351825aac042687d3428723a3da8b625c65d08"
+merged_as = "649d3c33788cb798a7765bf209d0368b07a05a6a"
 
 [[revisions]]
 n = 1
