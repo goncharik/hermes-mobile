@@ -175,9 +175,13 @@ a `testValue`/`.inMemory()` variant):
   **Drafts follow a profile rename or delete made in the app**, once the server confirms it.
   Rename: `moveDrafts` gives them the new name (both names hold a draft for one session → the newer
   stays), and in the same reduction a live slot's `profileName` changes, so its next save can't go
-  under the old name. A session opened under the new name before the reply has an empty composer; it
-  takes in the moved draft. Delete: `deleteDrafts` removes that profile's drafts, and a live slot of
-  it saves none from then on (`isProfileDeleted`). A failed rename or delete changes nothing.
+  under the old name. The rename itself is confirmed-first, not optimistic: the list, the selection
+  and the saved preference keep the old name until the reply, so a session opened meanwhile saves
+  under the old name and a failed rename leaves its text in reach. Nothing is ever moved back: the
+  new name can belong to another profile. (A profile refresh can bring the new name before the
+  reply; a blank composer opened under it takes in the moved draft.) Delete: `deleteDrafts` removes
+  that profile's drafts, and a live slot of it saves none from then on (`isProfileDeleted`). A
+  failed rename or delete changes nothing.
 - **`PreferencesClient`** — non-secret prefs: server URL (for auto-login), per-session
   seen counts, client-side pinned session ids, the default swipe action, the read-aloud
   toggle (`hermes.auto-speak-replies`, #74), the selected profile name

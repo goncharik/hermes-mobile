@@ -797,19 +797,81 @@ struct ComposerDraftTests {
     #expect(snapshots.loadDraft("s1", "work") == nil)
   }
 
-  /// The list shows the new name before the server answers. A session opened under it in the
-  /// meantime found no draft; its next save must not erase the one that moves in.
-  @Test func aChatOpenedBeforeTheRenameIsConfirmedGetsItsDraft() async {
-    seed("half a thought", profile: "work")
-    let (reply, answer) = AsyncStream<Void>.makeStream()
+  /// A store on "work" whose rename request waits for `answer`: `nil` confirms it, an error
+  /// refuses it.
+  private func heldRenameStore() -> (
+    store: StoreOf<AppFeature>, answer: AsyncStream<RESTError?>.Continuation
+  ) {
+    let (reply, answer) = AsyncStream<RESTError?>.makeStream()
     let store = appStore(AppFeature.State(home: profilesHome())) {
-      $0.hermesProfiles.rename = { @Sendable _, _, _ in for await _ in reply { break } }
+      $0.hermesProfiles.rename = { @Sendable _, _, _ in
+        for await error in reply {
+          if let error { throw error }
+          return
+        }
+      }
     }
+    return (store, answer)
+  }
+
+  /// The new name can belong to another profile (that is why the server refuses it), so a draft
+  /// already stored under it must not change.
+  @Test(arguments: [nil, "of the real office"])
+  func textTypedDuringARenameThatFailsIsStillThere(officeDraft: String?) async {
+    seed("older", profile: "work")
+    if let officeDraft { seed(officeDraft, profile: "office") }
+    let (store, answer) = heldRenameStore()
     rename(in: store)
+    store.send(.home(.delegate(.openSession(Session(id: "s1")))))
+    #expect(store.liveChat?.profileName == "work")
+    #expect(store.liveChat?.composerText == "older")
+    type("older, and a new thought", in: store)
+
+    answer.yield(.server(status: 409))
+    await waitUntil { store.home?.loadError != nil }
+    store.send(.path(.popFrom(id: store.path.ids[0])))
+    store.send(.chatViewDisappeared)
+    #expect(store.liveChat == nil)
+    store.send(.home(.delegate(.openSession(Session(id: "s1")))))
+    #expect(store.liveChat?.profileName == "work")
+    #expect(store.liveChat?.composerText == "older, and a new thought")
+    #expect(snapshots.loadDraft("s1", "work") == "older, and a new thought")
+    #expect(snapshots.loadDraft("s1", "office") == officeDraft)
+  }
+
+  @Test func textTypedDuringARenameThatSucceedsMovesToTheNewName() async {
+    seed("older", profile: "work")
+    let (store, answer) = heldRenameStore()
+    rename(in: store)
+    store.send(.home(.delegate(.openSession(Session(id: "s1")))))
+    type("older, and a new thought", in: store)
+
+    answer.yield(nil)
+    await waitUntil { store.liveChat?.profileName == "office" }
+    store.send(.path(.popFrom(id: store.path.ids[0])))
+    store.send(.chatViewDisappeared)
+    #expect(store.liveChat == nil)
+    store.send(.home(.delegate(.openSession(Session(id: "s1")))))
+    #expect(store.liveChat?.profileName == "office")
+    #expect(store.liveChat?.composerText == "older, and a new thought")
+    #expect(snapshots.loadDraft("s1", "office") == "older, and a new thought")
+    #expect(snapshots.loadDraft("s1", "work") == nil)
+  }
+
+  /// A profile refresh can bring the new name before the rename's own reply. A session opened
+  /// under it found no draft; its next save must not erase the one that moves in.
+  @Test func aChatOpenedUnderTheNewNameBeforeTheReplyGetsItsDraft() async {
+    seed("half a thought", profile: "work")
+    let (store, answer) = heldRenameStore()
+    rename(in: store)
+    store.send(.home(.profilesRefreshed([
+      Profile(name: "default", isDefault: true), Profile(name: "office"), Profile(name: "home"),
+    ])))
+    store.send(.home(.selectProfile(name: "office")))
     store.send(.home(.delegate(.openSession(Session(id: "s1")))))
     #expect(store.liveChat?.profileName == "office")
     #expect(store.liveChat?.composerText == "")
-    answer.yield()
+    answer.yield(nil)
     await waitUntil { store.liveChat?.composerText == "half a thought" }
     store.send(.liveChat(.persistNow))
     #expect(snapshots.loadDraft("s1", "office") == "half a thought")

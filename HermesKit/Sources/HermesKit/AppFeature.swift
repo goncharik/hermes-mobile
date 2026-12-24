@@ -2124,9 +2124,11 @@ public struct AppFeature {
   /// A profile rename was server-CONFIRMED: its unsent drafts go under the new name, and a live
   /// slot of the profile follows, or its next save would write under the old one again (#183).
   ///
-  /// The list shows the new name before the server answers, so the slot may hold a session opened
-  /// under it meanwhile, with a composer that found no draft. A blank composer takes in the draft
-  /// that just moved; the next save would erase it otherwise (as in `ChatFeature.moveDraft`).
+  /// The list changes the name only on this same action, so a session opened during the request is
+  /// normally still under the old one. A profile refresh can bring the new name before the reply,
+  /// though, and a session opened under it found no draft. A blank composer takes in the draft
+  /// now stored under the new name; the next save would erase it otherwise (as in
+  /// `ChatFeature.moveDraft`).
   private func moveDrafts(of name: String, to newName: String, _ state: inout State) {
     chatSnapshot.moveDrafts(name, newName)
     guard var chat = state.liveChat else { return }

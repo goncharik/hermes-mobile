@@ -412,7 +412,11 @@ before the reply. When the deleted session is in the slot, its composer text is 
 initiation, since that teardown skips the flush. A failed delete and an archive keep the draft.
 A confirmed profile rename moves the profile's drafts and a confirmed profile delete removes them:
 `AppFeature` observes `renameProfileSucceeded(name:newName:)` and `deleteProfileSucceeded(name:)`
-(`docs/architecture.md`, `ChatSnapshotClient`).
+(`docs/architecture.md`, `ChatSnapshotClient`). The profile rename is confirmed-first, unlike the
+optimistic session rename: `renameProfileSucceeded` is where `profiles`, `selectedProfileName` (only
+if it is still the old name) and the saved preference change; `renameProfileFailed` only shows the
+error. A session opened during the request therefore never saves its draft under a name the server
+may refuse, and a profile switch made meanwhile stays.
 
 **Archived-sheet delete is immediate — no confirmation (deliberate)**: those sessions are
 already tucked away and the sheet is the bulk-cleanup surface. Same optimistic shape as

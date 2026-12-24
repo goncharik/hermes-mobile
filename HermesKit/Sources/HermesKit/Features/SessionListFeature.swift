@@ -611,11 +611,11 @@ public struct SessionListFeature {
     case cancelRenameProfile
     /// Begin renaming a custom profile (opens the inline rename via the dialog/menu path).
     case renameProfileButtonTapped(name: String, newName: String)
-    /// Rename PATCH succeeded — the optimistic profile name stands. `AppFeature` observes it to
-    /// move the profile's unsent drafts and a live chat to the new name (#183).
+    /// Rename PATCH succeeded — only now does the profile change its name here. `AppFeature`
+    /// observes it to move the profile's unsent drafts and a live chat to the new name (#183).
     case renameProfileSucceeded(name: String, newName: String)
-    /// Rename PATCH failed — restore `previousProfiles` and surface the error.
-    case renameProfileFailed(previousProfiles: IdentifiedArrayOf<Profile>, previousSelected: String)
+    /// Rename PATCH failed — surface the error; nothing was changed before the reply.
+    case renameProfileFailed
     /// Ask to delete a custom profile (presents the confirmation dialog).
     case deleteProfileButtonTapped(name: String)
     /// Delete PATCH succeeded — remove the profile locally and, if it was active, re-home to
@@ -1702,35 +1702,33 @@ public struct SessionListFeature {
         guard let profile = state.profiles[id: name], !profile.isDefault else { return .none }
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != name, ProfileName.isValid(trimmed) else { return .none }
-        // Optimistic rename with rollback (mirrors session rename).
-        let previousProfiles = state.profiles
-        let previousSelected = state.selectedProfileName
-        var renamed = profile
-        renamed.name = trimmed
-        state.profiles[id: name] = nil
-        state.profiles.append(renamed)
-        if state.selectedProfileName == name {
-          state.selectedProfileName = trimmed
-          preferences.saveSelectedProfileID(trimmed)
-        }
+        // Confirmed-first, NOT optimistic like the session rename: a session opened before the
+        // reply takes its profile name, and so its draft's key, from here (#183). After a failed
+        // rename that draft would be out of reach under a name another profile may own.
         return .run { [profiles, connection = state.connection] send in
           do {
             try await profiles.rename(connection, name, trimmed)
             await send(.renameProfileSucceeded(name: name, newName: trimmed))
           } catch {
-            await send(.renameProfileFailed(
-              previousProfiles: previousProfiles, previousSelected: previousSelected
-            ))
+            await send(.renameProfileFailed)
           }
         }
 
-      case .renameProfileSucceeded:
+      case let .renameProfileSucceeded(name, newName):
+        if let index = state.profiles.index(id: name) {
+          var renamed = state.profiles.remove(at: index)
+          renamed.name = newName
+          // A refresh during the request may have brought the new name already: keep that entry.
+          if state.profiles[id: newName] == nil { state.profiles.insert(renamed, at: index) }
+        }
+        // Another profile may have been selected during the request: that choice stands.
+        if state.selectedProfileName == name {
+          state.selectedProfileName = newName
+          preferences.saveSelectedProfileID(newName)
+        }
         return .none
 
-      case let .renameProfileFailed(previousProfiles, previousSelected):
-        state.profiles = previousProfiles
-        state.selectedProfileName = previousSelected
-        preferences.saveSelectedProfileID(previousSelected)
+      case .renameProfileFailed:
         state.loadError = "Couldn’t rename the profile."
         return .none
 
@@ -1824,12 +1822,12 @@ public struct SessionListFeature {
     // A profile switch (a selection, a deleted active profile re-homing to default, the probe
     // re-homing or withdrawing the scope) makes the old unfiltered rows another profile's:
     // drop them so the widgets hold ("unknown") until the scoped refetch lands, instead of
-    // projecting the previous profile's sessions. A rename (and its rollback) keeps the same
-    // sessions under a new name, so it keeps them.
+    // projecting the previous profile's sessions. A rename keeps the same sessions under a new
+    // name, so it keeps them.
     .onChange(of: \.scopedProfileName) { _, _ in
       Reduce { state, action in
         switch action {
-        case .renameProfileButtonTapped, .renameProfileFailed:
+        case .renameProfileSucceeded:
           break
         default:
           state.statusSessions = nil
