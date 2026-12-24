@@ -97,6 +97,9 @@ struct AppFeatureTests {
     await store.receive(\.autoConnectFailed) {
       $0.autoConnecting = false
       $0.onboarding = recoveringOnboarding(token: "bad")
+      $0.rejectedConnection = ServerConnection(
+        baseURL: URL(string: "http://mac.tailnet:9119")!, auth: .token("bad")
+      )
     }
     // #62 guard: an AUTH rejection must never raise the retry screen — retrying can't fix
     // dead credentials, so this path stays byte-identical to pre-#62 behavior.
@@ -135,6 +138,9 @@ struct AppFeatureTests {
     await store.receive(\.autoConnectFailed) {
       $0.autoConnecting = false
       $0.onboarding = recoveringOnboarding(token: nil)
+      $0.rejectedConnection = ServerConnection(
+        baseURL: URL(string: "http://mac.tailnet:9119")!, auth: .cookie(cookieSession)
+      )
     }
   }
 
@@ -3903,10 +3909,12 @@ struct AppFeatureTests {
         recovering: self.connection.baseURL,
         token: self.connection.auth.token
       )
+      $0.rejectedConnection = self.connection
     }
     await store.send(.onboarding(.delegate(.connected(connection)))) {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingLaunchIntent = nil
+      $0.rejectedConnection = nil
       $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
       $0.path = StackState([ChatScreen.State(sessionKey: nil)])
     }
@@ -4422,6 +4430,9 @@ struct AppFeatureTests {
     await store.receive(\.autoConnectFailed) {
       $0.autoConnecting = false
       $0.onboarding = recoveringOnboarding(token: "tok")
+      $0.rejectedConnection = ServerConnection(
+        baseURL: URL(string: "http://mac.tailnet:9119")!, auth: .token("tok")
+      )
     }
     #expect(store.state.connectionFailed == nil)
   }
@@ -4662,6 +4673,7 @@ struct AppFeatureTests {
     await store.send(.connectionFailed(.delegate(.credentialsRejected(connection)))) {
       $0.connectionFailed = nil
       $0.onboarding = recoveringOnboarding(token: "tok")
+      $0.rejectedConnection = connection
     }
   }
 
@@ -7236,6 +7248,9 @@ struct AppFeatureTests {
       $0.autoConnecting = false
       // URL only — a browser leg is not prefillable, exactly like the cookie regime.
       $0.onboarding = recoveringOnboarding(token: nil)
+      $0.rejectedConnection = ServerConnection(
+        baseURL: URL(string: "http://mac.tailnet:9119")!, auth: .bearer(session)
+      )
     }
     #expect(store.state.connectionFailed == nil) // #62: an auth verdict never raises Retry
     await store.finish()

@@ -326,6 +326,40 @@ struct ChatSnapshotStore {
     }
   }
 
+  /// Move every draft of `old` to `new` (a confirmed profile rename). When both names hold a
+  /// draft for one session, the newer one stays; on a tie, the renamed profile's.
+  func moveDrafts(from old: String?, to new: String?) throws {
+    let old = Self.draftProfile(old)
+    let new = Self.draftProfile(new)
+    guard old != new else { return }
+    try queue.write { db in
+      try db.execute(
+        sql: """
+          DELETE FROM "drafts" WHERE "profile" = ? AND EXISTS (
+            SELECT 1 FROM "drafts" AS "kept"
+            WHERE "kept"."profile" = ? AND "kept"."session_id" = "drafts"."session_id"
+              AND "kept"."updated_at" > "drafts"."updated_at"
+          )
+          """,
+        arguments: [old, new]
+      )
+      try db.execute(
+        sql: #"UPDATE OR REPLACE "drafts" SET "profile" = ? WHERE "profile" = ?"#,
+        arguments: [new, old]
+      )
+    }
+  }
+
+  /// Remove every draft of one profile (a confirmed profile delete).
+  func deleteDrafts(profile: String?) throws {
+    try queue.write { db in
+      try db.execute(
+        sql: #"DELETE FROM "drafts" WHERE "profile" = ?"#,
+        arguments: [Self.draftProfile(profile)]
+      )
+    }
+  }
+
   // MARK: - Wipe
 
   /// Drop ONE session's cached snapshot, rows, and turn anchor (permanent session

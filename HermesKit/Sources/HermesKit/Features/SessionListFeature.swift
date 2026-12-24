@@ -611,14 +611,16 @@ public struct SessionListFeature {
     case cancelRenameProfile
     /// Begin renaming a custom profile (opens the inline rename via the dialog/menu path).
     case renameProfileButtonTapped(name: String, newName: String)
-    /// Rename PATCH succeeded — the optimistic profile name stands.
-    case renameProfileSucceeded
+    /// Rename PATCH succeeded — the optimistic profile name stands. `AppFeature` observes it to
+    /// move the profile's unsent drafts and a live chat to the new name (#183).
+    case renameProfileSucceeded(name: String, newName: String)
     /// Rename PATCH failed — restore `previousProfiles` and surface the error.
     case renameProfileFailed(previousProfiles: IdentifiedArrayOf<Profile>, previousSelected: String)
     /// Ask to delete a custom profile (presents the confirmation dialog).
     case deleteProfileButtonTapped(name: String)
     /// Delete PATCH succeeded — remove the profile locally and, if it was active, re-home to
-    /// default and refetch sessions.
+    /// default and refetch sessions. `AppFeature` observes it to drop the profile's unsent
+    /// drafts (#183).
     case deleteProfileSucceeded(name: String)
     /// Delete failed — surface the error (no local state was changed yet).
     case deleteProfileFailed
@@ -1714,7 +1716,7 @@ public struct SessionListFeature {
         return .run { [profiles, connection = state.connection] send in
           do {
             try await profiles.rename(connection, name, trimmed)
-            await send(.renameProfileSucceeded)
+            await send(.renameProfileSucceeded(name: name, newName: trimmed))
           } catch {
             await send(.renameProfileFailed(
               previousProfiles: previousProfiles, previousSelected: previousSelected

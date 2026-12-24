@@ -6,8 +6,8 @@ import Testing
 @testable import HermesKit
 
 /// Unsent composer text is kept per profile + session (#183): restored when the session is
-/// reopened, gone once it is sent or emptied, moved with the session id, removed on the
-/// confirmed delete and on every sign-out. Every test runs over a real `ChatSnapshotClient`
+/// reopened, gone once it is sent or emptied, moved with the session id and the profile name,
+/// removed on the confirmed delete, on every sign-out and when another user signs in. Every test runs over a real `ChatSnapshotClient`
 /// store and, for the flows, a real `Store`.
 @MainActor
 struct ComposerDraftTests {
@@ -590,6 +590,308 @@ struct ComposerDraftTests {
     snapshots.wipeAll()
     snapshots.unlessWiped(before) { [snapshots] in snapshots.saveSnapshot("s1", ChatSnapshot()) }
     #expect(snapshots.loadSnapshot("s1") == nil)
+  }
+
+  // MARK: - 8a. Sign-in after rejected credentials
+
+  /// Who signs in after the server turned the stored credentials away.
+  enum NextSignIn: CaseIterable, Sendable {
+    case samePassword, otherPassword
+    case sameOAuth, otherOAuth, unknownOAuth
+    case changedToken, passwordAfterToken, tokenAfterOAuth
+    case otherServer
+
+    private static let server = URL(string: "http://mac.tailnet:9119")!
+
+    private static func cookie(_ user: String) -> AuthSession {
+      .cookie(CookieSession(cookies: [], username: user, provider: "basic"))
+    }
+
+    private static func bearer(_ user: String) -> AuthSession {
+      .bearer(BearerSession(
+        accessToken: "at", refreshToken: "rt", expiresAt: 1, provider: "nous", userID: user
+      ))
+    }
+
+    var rejected: ServerConnection {
+      switch self {
+      case .samePassword, .otherPassword:
+        ServerConnection(baseURL: Self.server, auth: Self.cookie("alice"))
+      case .sameOAuth, .otherOAuth, .tokenAfterOAuth:
+        ServerConnection(baseURL: Self.server, auth: Self.bearer("alice"))
+      case .unknownOAuth:
+        ServerConnection(baseURL: Self.server, auth: Self.bearer(""))
+      case .changedToken, .passwordAfterToken, .otherServer:
+        ServerConnection(baseURL: Self.server, token: "old")
+      }
+    }
+
+    var next: ServerConnection {
+      switch self {
+      case .samePassword:
+        // A typed name: case and spaces don't make another user (`isSameUser`).
+        ServerConnection(baseURL: Self.server, auth: Self.cookie(" Alice"))
+      case .otherPassword: ServerConnection(baseURL: Self.server, auth: Self.cookie("bob"))
+      case .sameOAuth: ServerConnection(baseURL: Self.server, auth: Self.bearer("alice"))
+      // An OAuth id is opaque: another case IS another user (`isSameBearerUser`).
+      case .otherOAuth: ServerConnection(baseURL: Self.server, auth: Self.bearer("ALICE"))
+      case .unknownOAuth: ServerConnection(baseURL: Self.server, auth: Self.bearer(""))
+      case .changedToken, .tokenAfterOAuth: ServerConnection(baseURL: Self.server, token: "new")
+      case .passwordAfterToken:
+        ServerConnection(baseURL: Self.server, auth: Self.cookie("alice"))
+      case .otherServer:
+        ServerConnection(baseURL: URL(string: "http://other.tailnet:9119")!, token: "old")
+      }
+    }
+
+    var keepsTheStore: Bool {
+      switch self {
+      case .samePassword, .sameOAuth, .changedToken: true
+      default: false
+      }
+    }
+  }
+
+  enum Rejection: CaseIterable, Sendable { case launch, retry }
+
+  /// An app over a store with a draft and a cached chat, whose stored credentials the server
+  /// has just rejected: it is on onboarding, and nothing is cleared yet (#62).
+  private func rejectedStore(
+    _ rejected: ServerConnection, at rejection: Rejection
+  ) async -> StoreOf<AppFeature> {
+    seed("secret plans")
+    seed("in a profile", "s2", profile: "work")
+    snapshots.saveSnapshot("s1", ChatSnapshot(model: "cached"))
+    var state = AppFeature.State()
+    if rejection == .retry {
+      state.connectionFailed = ConnectionFailedFeature.State(
+        connection: rejected, reason: .offline
+      )
+    }
+    let store = appStore(state) {
+      $0.keychain.loadSession = { @Sendable _ in rejected.auth }
+      $0.preferences.saveServerURL(rejected.baseURL.absoluteString)
+      $0.hermesREST.validateConnection = { @Sendable _ in throw RESTError.unauthorized }
+    }
+    switch rejection {
+    case .launch: store.send(.task)
+    case .retry: store.send(.connectionFailed(.retryTapped))
+    }
+    await waitUntil { store.rejectedConnection != nil }
+    #expect(store.rootScreen == .onboarding)
+    #expect(snapshots.loadDraft("s1", nil) == "secret plans")
+    #expect(snapshots.loadSnapshot("s1") != nil)
+    return store
+  }
+
+  @Test(arguments: Rejection.allCases, NextSignIn.allCases)
+  func onlyTheSameUserFindsTheStoreAfterARejection(
+    rejection: Rejection, signIn: NextSignIn
+  ) async {
+    let store = await rejectedStore(signIn.rejected, at: rejection)
+    store.send(.onboarding(.delegate(.connected(signIn.next))))
+    #expect(store.rejectedConnection == nil)
+
+    let keeps = signIn.keepsTheStore
+    #expect(snapshots.loadDraft("s1", nil) == (keeps ? "secret plans" : nil))
+    #expect(snapshots.loadDraft("s2", "work") == (keeps ? "in a profile" : nil))
+    #expect(snapshots.loadSnapshot("s1")?.model == (keeps ? "cached" : nil))
+    store.send(.home(.delegate(.openSession(Session(id: "s1")))))
+    #expect(store.liveChat?.composerText == (keeps ? "secret plans" : ""))
+    #expect(store.liveChat?.model == (keeps ? "cached" : nil))
+  }
+
+  /// A tap that arrived during the launch opens its session within the landing itself: the wipe
+  /// has to come before it.
+  @Test func aReplayedTapOpensAnEmptyChatForTheNextUser() async {
+    let signIn = NextSignIn.otherPassword
+    let store = await rejectedStore(signIn.rejected, at: .launch)
+    store.send(.pushTapped(PushTap(sessionID: "s1")))
+    store.send(.onboarding(.delegate(.connected(signIn.next))))
+    await waitUntil { store.liveChat != nil }
+    #expect(store.liveChat?.sessionKey == "s1")
+    #expect(store.liveChat?.composerText == "")
+    #expect(store.liveChat?.model == nil)
+  }
+
+  /// The remembered connection is for the next sign-in only: a sign-out drops it, whatever
+  /// left it there.
+  @Test(arguments: [SignOut.settings, .retryScreen, .reauthQuit])
+  func aSignOutForgetsTheRejectedConnection(path: SignOut) {
+    var state = AppFeature.State(home: home())
+    state.rejectedConnection = connection
+    switch path {
+    case .retryScreen:
+      state.connectionFailed = ConnectionFailedFeature.State(
+        connection: connection, reason: .offline
+      )
+    default:
+      state.reauth = ReauthFeature.State(serverURL: connection.baseURL, method: .token)
+    }
+    let store = appStore(state)
+    switch path {
+    case .settings: store.send(.home(.delegate(.disconnect)))
+    case .retryScreen: store.send(.connectionFailed(.delegate(.logoutConfirmed)))
+    default: store.send(.reauth(.presented(.delegate(.quit))))
+    }
+    #expect(store.rejectedConnection == nil)
+  }
+
+  // MARK: - 8b. A profile is renamed or deleted
+
+  /// The list on the custom profile "work", next to "home".
+  private func profilesHome() -> SessionListFeature.State {
+    var home = home(profile: "work")
+    home.profiles = [
+      Profile(name: "default", isDefault: true), Profile(name: "work"), Profile(name: "home"),
+    ]
+    return home
+  }
+
+  private func rename(in store: StoreOf<AppFeature>) {
+    store.send(.home(.renameProfileButtonTapped(name: "work", newName: "office")))
+  }
+
+  private func deleteWork(in store: StoreOf<AppFeature>) {
+    store.send(.home(.deleteProfileButtonTapped(name: "work")))
+    store.send(.home(.confirmationDialog(.presented(.confirmDeleteProfile(name: "work")))))
+  }
+
+  @Test func aRenamedProfileKeepsItsDrafts() async {
+    seed("another session", "s2", profile: "work")
+    seed("another profile", "s2", profile: "home")
+    let store = appStore(AppFeature.State(home: profilesHome())) {
+      $0.hermesProfiles.rename = { @Sendable _, _, _ in }
+    }
+    store.send(.home(.delegate(.openSession(Session(id: "s1")))))
+    type("half a thought", in: store)
+    store.send(.path(.popFrom(id: store.path.ids[0])))
+    store.send(.chatViewDisappeared)
+    #expect(snapshots.loadDraft("s1", "work") == "half a thought")
+
+    rename(in: store)
+    await waitUntil { snapshots.loadDraft("s1", "office") != nil }
+    store.send(.home(.delegate(.openSession(Session(id: "s1")))))
+    #expect(store.liveChat?.profileName == "office")
+    #expect(store.liveChat?.composerText == "half a thought")
+    #expect(snapshots.loadDraft("s2", "office") == "another session")
+    for id in ["s1", "s2"] { #expect(snapshots.loadDraft(id, "work") == nil) }
+    #expect(snapshots.loadDraft("s2", "home") == "another profile")
+  }
+
+  @Test func aLiveChatSavesUnderTheNewProfileName() async {
+    let chat = readyChat(profile: "work")
+    let store = appStore(
+      AppFeature.State(home: profilesHome(), liveChat: chat, layout: .regular)
+    ) {
+      $0.hermesProfiles.rename = { @Sendable _, _, _ in }
+    }
+    type("before", in: store)
+    store.send(.liveChat(.persistNow))
+    rename(in: store)
+    await waitUntil { store.liveChat?.profileName == "office" }
+    #expect(store.liveChat?.composerText == "before")
+    type("before and after", in: store)
+    store.send(.liveChat(.persistNow))
+    #expect(snapshots.loadDraft("s1", "office") == "before and after")
+    #expect(snapshots.loadDraft("s1", "work") == nil)
+  }
+
+  /// The list shows the new name before the server answers. A session opened under it in the
+  /// meantime found no draft; its next save must not erase the one that moves in.
+  @Test func aChatOpenedBeforeTheRenameIsConfirmedGetsItsDraft() async {
+    seed("half a thought", profile: "work")
+    let (reply, answer) = AsyncStream<Void>.makeStream()
+    let store = appStore(AppFeature.State(home: profilesHome())) {
+      $0.hermesProfiles.rename = { @Sendable _, _, _ in for await _ in reply { break } }
+    }
+    rename(in: store)
+    store.send(.home(.delegate(.openSession(Session(id: "s1")))))
+    #expect(store.liveChat?.profileName == "office")
+    #expect(store.liveChat?.composerText == "")
+    answer.yield()
+    await waitUntil { store.liveChat?.composerText == "half a thought" }
+    store.send(.liveChat(.persistNow))
+    #expect(snapshots.loadDraft("s1", "office") == "half a thought")
+    #expect(snapshots.loadDraft("s1", "work") == nil)
+  }
+
+  @Test func aFailedRenameLeavesTheDraftsUnderTheOldName() async {
+    seed("another session", "s2", profile: "work")
+    let store = appStore(
+      AppFeature.State(home: profilesHome(), liveChat: readyChat(profile: "work"))
+    ) {
+      $0.hermesProfiles.rename = { @Sendable _, _, _ in throw RESTError.unreachable }
+    }
+    type("half a thought", in: store)
+    rename(in: store)
+    await waitUntil { store.home?.loadError != nil }
+    store.send(.liveChat(.persistNow))
+    #expect(snapshots.loadDraft("s1", "work") == "half a thought")
+    #expect(snapshots.loadDraft("s2", "work") == "another session")
+    for id in ["s1", "s2"] { #expect(snapshots.loadDraft(id, "office") == nil) }
+  }
+
+  @Test func movingDraftsKeepsTheNewerOfTwo() {
+    let t1 = t0.addingTimeInterval(1)
+    snapshots.saveDraft("s1", "work", "newer, work", t1)
+    snapshots.saveDraft("s1", "office", "older, office", t0)
+    snapshots.saveDraft("s2", "work", "older, work", t0)
+    snapshots.saveDraft("s2", "office", "newer, office", t1)
+    snapshots.saveDraft("s3", "office", "only office", t0)
+    snapshots.moveDrafts("work", "office")
+    #expect(snapshots.loadDraft("s1", "office") == "newer, work")
+    #expect(snapshots.loadDraft("s2", "office") == "newer, office")
+    #expect(snapshots.loadDraft("s3", "office") == "only office")
+    for id in ["s1", "s2"] { #expect(snapshots.loadDraft(id, "work") == nil) }
+
+    snapshots.moveDrafts("office", "office") // the same name moves nothing
+    #expect(snapshots.loadDraft("s1", "office") == "newer, work")
+  }
+
+  /// The live chat of the deleted profile stays on screen in regular width, with its text.
+  @Test func aConfirmedProfileDeleteRemovesOnlyItsDrafts() async {
+    seed("another session", "s2", profile: "work")
+    seed("another profile", profile: "home")
+    seed("the default one", "s3")
+    let store = appStore(AppFeature.State(
+      home: profilesHome(), liveChat: readyChat(profile: "work"), layout: .regular
+    )) {
+      $0.hermesProfiles.delete = { @Sendable _, _ in }
+    }
+    type("half a thought", in: store)
+    store.send(.liveChat(.persistNow))
+    #expect(snapshots.loadDraft("s1", "work") == "half a thought")
+
+    deleteWork(in: store)
+    await waitUntil { snapshots.loadDraft("s2", "work") == nil }
+    type("still typing", in: store)
+    store.send(.liveChat(.persistNow))
+    store.send(.home(.delegate(.openSession(Session(id: "s3"))))) // the teardown saves too
+    #expect(store.liveChat?.profileName == "default")
+    #expect(store.liveChat?.composerText == "the default one")
+    #expect(snapshots.loadDraft("s1", "work") == nil)
+    #expect(snapshots.loadDraft("s1", "home") == "another profile")
+
+    // The next chat is another profile's: it saves as usual.
+    type("the default one, longer", in: store)
+    store.send(.liveChat(.persistNow))
+    #expect(snapshots.loadDraft("s3", nil) == "the default one, longer")
+  }
+
+  @Test func aFailedProfileDeleteRemovesNothing() async {
+    seed("another session", "s2", profile: "work")
+    let store = appStore(
+      AppFeature.State(home: profilesHome(), liveChat: readyChat(profile: "work"))
+    ) {
+      $0.hermesProfiles.delete = { @Sendable _, _ in throw RESTError.unreachable }
+    }
+    type("half a thought", in: store)
+    deleteWork(in: store)
+    await waitUntil { store.home?.loadError != nil }
+    store.send(.liveChat(.persistNow))
+    #expect(snapshots.loadDraft("s1", "work") == "half a thought")
+    #expect(snapshots.loadDraft("s2", "work") == "another session")
   }
 
   // MARK: - 9. Caps

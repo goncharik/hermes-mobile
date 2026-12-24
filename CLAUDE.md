@@ -293,9 +293,11 @@ bullets below are the compressed rules.
 
 - **Working glow is event-driven** (`ChatFeature.Delegate.runningChanged`); the poll is
   only a backstop, and a cached running-guess must never start a glow on its own.
-- **`ChatSnapshotClient` (GRDB) is a NON-AUTHORITATIVE cache** — instant paint + turn
-  anchor only; server wins on hydrate, persistence debounced (flushed on
-  `.background`), wiped on logout; behind the client boundary (no reactive `@FetchAll`).
+- **`ChatSnapshotClient` (GRDB)**: snapshots + turn anchors are a NON-AUTHORITATIVE cache
+  (server wins on hydrate), but its `drafts` table is the ONLY copy of unsent composer text
+  (#183) — never drop or rebuild the store as a plain cache. Persistence debounced (flushed on
+  `.background`), wiped on logout and when another user signs in; behind the client boundary (no
+  reactive `@FetchAll`). Details: `docs/architecture.md`.
 - **Persistence**: secrets → `KeychainClient`; non-secret prefs (URL, seen counts, pins,
   swipe default, read-aloud toggle, profile, model-picker favorites/collapsed providers,
   push-card snooze, tips dismissal) → `PreferencesClient`. Clients over `@Shared` for test

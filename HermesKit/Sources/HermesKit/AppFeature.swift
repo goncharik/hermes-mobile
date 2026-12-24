@@ -58,6 +58,11 @@ public struct AppFeature {
     /// (a re-created `AppView`) must never restart it, which would flip the root back to the
     /// "Connecting…" spinner over the retry screen the user is standing on.
     var didRunLaunchProbe = false
+    /// The stored connection whose credentials the server rejected at launch or on Retry (#183).
+    /// The fallback to onboarding clears nothing (#62), so the cached chats and unsent drafts
+    /// still belong to this user: the next sign-in is compared with it and wipes them for anyone
+    /// else. Cleared by every landing and every logout.
+    var rejectedConnection: ServerConnection?
     /// A push tap that arrived before the session list existed (cold launch — #46): the
     /// routing in `.pushTapped` can't open anything without `home`, so the tap is stashed
     /// here (single stash, last-wins) and replayed once `.autoConnectSucceeded` / a manual
@@ -624,6 +629,7 @@ public struct AppFeature {
         state.liveChat = nil
         state.home = nil
         state.onboarding = .init()
+        state.rejectedConnection = nil
         state.pendingPushTap = nil
         state.pendingPushTapServerURL = nil
         state.pendingLaunchIntent = nil
@@ -800,6 +806,11 @@ public struct AppFeature {
         // never coexist. `AppView` would render `home` while the `ifLet` child stayed alive,
         // re-probing on every foreground for the process lifetime.
         state.connectionFailed = nil
+        // The credentials rejected before this sign-in may have been someone else's (#183).
+        // Before the list exists: a replayed tap opens a chat, which reads the store.
+        if let rejected = state.rejectedConnection, !Self.isSameAccount(rejected, connection) {
+          chatSnapshot.wipeAll() // cached chats + unsent drafts
+        }
         state.home = makeHomeState(connection: connection)
         // Auto-connect failure falls back to onboarding, so a manual login must also replay
         // a stashed cold-launch tap (#46).
@@ -905,6 +916,21 @@ public struct AppFeature {
         // wipe/teardown asymmetry above, the badge waits for confirmation.
         return finishConfirmedDelete(&state, id: id, profileName: profileName)
 
+      case let .home(.renameProfileSucceeded(name, newName)):
+        // The server CONFIRMED the rename. The drafts and the live slot change names in this one
+        // reduction, so no save can land under the old name in between (#183).
+        moveDrafts(of: name, to: newName, &state)
+        return .none
+
+      case let .home(.deleteProfileSucceeded(name)):
+        // The server CONFIRMED the delete: the profile's sessions are gone, and so are their
+        // drafts (#183). A live slot of that profile stops saving its own.
+        chatSnapshot.deleteDrafts(name)
+        if let chat = state.liveChat, Self.isSameProfile(chat.profileName, name) {
+          state.liveChat?.isProfileDeleted = true
+        }
+        return .none
+
       case .home(.delegate(.disconnect)):
         // Token cleared in Settings → tear down and return to onboarding. Nil-ing the slot
         // auto-cancels its effects (socket included); the mic and the idle timer outlive
@@ -919,6 +945,7 @@ public struct AppFeature {
         state.liveChat = nil
         state.home = nil
         state.onboarding = .init()
+        state.rejectedConnection = nil
         state.pendingPushTap = nil
         state.pendingPushTapServerURL = nil
         state.pendingLaunchIntent = nil
@@ -1016,6 +1043,7 @@ public struct AppFeature {
         state.liveChat = nil
         state.home = nil
         state.onboarding = .init()
+        state.rejectedConnection = nil
         state.pendingPushTap = nil
         state.pendingPushTapServerURL = nil
         state.pendingLaunchIntent = nil
@@ -1971,6 +1999,7 @@ public struct AppFeature {
   /// one the fetch starts. The sweep ends the activities listed when it runs, and the start
   /// waits on that network fetch.
   private func landOnHome(_ state: inout State, replaysLaunchAction: Bool) -> Effect<Action> {
+    state.rejectedConnection = nil // compared (manual login) or moot (the stored session worked)
     // The Live Activity prefs (#138): device-local, reset to on by a logout.
     state.liveActivityEnabled = preferences.loadLiveActivityEnabled()
     state.liveActivityShowsTitles = preferences.loadLiveActivityShowsTitles()
@@ -2092,6 +2121,23 @@ public struct AppFeature {
     return setBadge(state)
   }
 
+  /// A profile rename was server-CONFIRMED: its unsent drafts go under the new name, and a live
+  /// slot of the profile follows, or its next save would write under the old one again (#183).
+  ///
+  /// The list shows the new name before the server answers, so the slot may hold a session opened
+  /// under it meanwhile, with a composer that found no draft. A blank composer takes in the draft
+  /// that just moved; the next save would erase it otherwise (as in `ChatFeature.moveDraft`).
+  private func moveDrafts(of name: String, to newName: String, _ state: inout State) {
+    chatSnapshot.moveDrafts(name, newName)
+    guard var chat = state.liveChat else { return }
+    if Self.isSameProfile(chat.profileName, name) { chat.profileName = newName }
+    if Self.isSameProfile(chat.profileName, newName), chat.isComposerBlank,
+       let id = chat.draftSessionID, let draft = chatSnapshot.loadDraft(id, newName) {
+      chat.composerText = draft
+    }
+    state.liveChat = chat
+  }
+
   /// Whether a chat-menu removal's reply belongs to the server the app is signed in to now.
   /// The removal effect is cancelled on logout; this guard covers a reply already queued.
   private func isCurrentServer(_ connection: ServerConnection, _ state: State) -> Bool {
@@ -2118,6 +2164,23 @@ public struct AppFeature {
     a.scheme?.lowercased() == b.scheme?.lowercased()
       && a.host?.lowercased() == b.host?.lowercased()
       && a.port == b.port
+  }
+
+  /// Whether a sign-in through onboarding is the person whose stored credentials were rejected
+  /// (#183): the same server, and the same user by the rules of `ReauthFeature`. Token mode has no
+  /// identity, so it always counts as the same user; another auth regime never does.
+  private static func isSameAccount(_ old: ServerConnection, _ new: ServerConnection) -> Bool {
+    guard isSameServer(old.baseURL, new.baseURL) else { return false }
+    switch (old.auth, new.auth) {
+    case (.token, .token):
+      return true
+    case let (.cookie(old), .cookie(new)):
+      return isSameUser(old.username, new.username)
+    case let (.bearer(old), .bearer(new)):
+      return isSameBearerUser(previous: old.userID, fresh: new.userID)
+    case (.token, _), (.cookie, _), (.bearer, _):
+      return false
+    }
   }
 
   /// Fill the live-chat slot and (re)set the navigation path to that chat's single marker.
@@ -2156,9 +2219,12 @@ public struct AppFeature {
   /// the token store is drained — leaving it seeded would authenticate the next request with
   /// credentials the server just rejected. The Keychain entry is deliberately left alone (the
   /// "nothing cleared" rule of #62); a re-login through onboarding re-seeds and overwrites it.
+  /// So are the cached chats and unsent drafts: `rejectedConnection` remembers whose they are,
+  /// and the next sign-in wipes them for a different user (#183).
   private func fallBackToOnboarding(
     _ state: inout State, connection: ServerConnection
   ) -> Effect<Action> {
+    state.rejectedConnection = connection
     state.onboarding = ConnectionFeature.State(
       recovering: connection.baseURL,
       token: connection.auth.token

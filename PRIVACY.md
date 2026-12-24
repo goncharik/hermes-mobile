@@ -62,14 +62,18 @@ developer.
   cache is refreshed from it.
 - **Unsent text:** what you typed in a session but have not sent, for up to 200 sessions, in
   the same local database, so it is still there when you reopen the session. It stays on your
-  device until you send it, and it is removed when you send it, clear it or delete the session.
+  device until you send it, and it is removed when you send it, clear it, or delete the
+  session or its profile.
 
 Signing out deletes your credentials, the chat cache and all unsent text, resets the
 preferences that belong to that server, replaces the widget data with a signed-out state and
 ends the Live Activity. This applies to every way of signing out: Settings → Sign out, Log Out
 on the connection-failed screen, and Quit on the screen that asks you to sign in again.
 If a different user signs in on that last screen, the previous user's chat cache and unsent text
-are deleted too. The app icon you choose is remembered by iOS itself.
+are deleted too. The same happens when your agent rejects your saved sign-in and you then sign in
+as a different user or on a different server; if you sign in again as the same user, both are kept.
+With an access token the app cannot tell users apart, so a new token for the same server counts as
+the same user. The app icon you choose is remembered by iOS itself.
 
 ## Push notifications
 

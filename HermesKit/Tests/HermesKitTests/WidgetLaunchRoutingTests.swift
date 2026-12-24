@@ -447,10 +447,12 @@ struct WidgetLaunchRoutingTests {
         recovering: self.connection.baseURL,
         token: self.connection.auth.token
       )
+      $0.rejectedConnection = self.connection
     }
     await store.send(.onboarding(.delegate(.connected(connection)))) {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingLaunchIntent = nil
+      $0.rejectedConnection = nil
       $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
       $0.path = StackState([ChatScreen.State(sessionKey: nil)])
     }

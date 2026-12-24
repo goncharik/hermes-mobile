@@ -29,7 +29,7 @@ public struct ChatSnapshotClient: Sendable {
   /// delete starts, before the server confirms it.
   public var deleteSnapshot: @Sendable (_ sessionID: String) -> Void
   /// Read a session's unsent draft, if any. A `nil` profile is the `default` one, here and in
-  /// the two endpoints below.
+  /// the draft endpoints below.
   public var loadDraft: @Sendable (_ sessionID: String, _ profile: String?) -> String?
   /// Save a session's unsent text exactly as typed; blank text removes the draft.
   public var saveDraft: @Sendable (
@@ -37,7 +37,12 @@ public struct ChatSnapshotClient: Sendable {
   ) -> Void
   /// Remove a session's draft.
   public var deleteDraft: @Sendable (_ sessionID: String, _ profile: String?) -> Void
-  /// Wipe every snapshot, anchor and draft (every sign-out).
+  /// Move every draft of one profile to another name (a confirmed rename). If both names hold
+  /// a draft for one session, the newer one stays.
+  public var moveDrafts: @Sendable (_ fromProfile: String?, _ toProfile: String?) -> Void
+  /// Remove every draft of one profile (a confirmed profile delete).
+  public var deleteDrafts: @Sendable (_ profile: String?) -> Void
+  /// Wipe every snapshot, anchor and draft (every sign-out, and a landing as another user).
   public var wipeAll: @Sendable () -> Void
   /// Counts the wipes. Read it when an asynchronous write is SCHEDULED and pass it to
   /// `unlessWiped`.
@@ -74,6 +79,8 @@ public extension ChatSnapshotClient {
       loadDraft: { _, _ in nil },
       saveDraft: { _, _, _, _ in },
       deleteDraft: { _, _ in },
+      moveDrafts: { _, _ in },
+      deleteDrafts: { _ in },
       wipeAll: {},
       wipeCount: { 0 },
       unlessWiped: { _, write in write() }
@@ -93,6 +100,8 @@ public extension ChatSnapshotClient {
       loadDraft: { try? store.loadDraft($0, profile: $1) ?? nil },
       saveDraft: { try? store.saveDraft($0, profile: $1, text: $2, updatedAt: $3) },
       deleteDraft: { try? store.deleteDraft($0, profile: $1) },
+      moveDrafts: { try? store.moveDrafts(from: $0, to: $1) },
+      deleteDrafts: { try? store.deleteDrafts(profile: $0) },
       wipeAll: {
         wipes.withValue { count in
           count += 1

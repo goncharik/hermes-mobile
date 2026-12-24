@@ -585,8 +585,15 @@ public struct ChatFeature {
 
     /// The session the composer text is saved under as a draft (#183), with the slot's
     /// `profileName`. `nil` = no draft: a new chat with no saved session could never be
-    /// reopened to show it.
-    var draftSessionID: String? { isNewChatWithoutRows ? nil : sessionKey }
+    /// reopened to show it. Nor is one kept once the slot's profile was deleted.
+    var draftSessionID: String? {
+      isNewChatWithoutRows || isProfileDeleted ? nil : sessionKey
+    }
+
+    /// The server confirmed the delete of this slot's profile while the chat was live. Its
+    /// sessions are gone, so the slot must not save a draft under that name again (#183). Set by
+    /// `AppFeature`.
+    var isProfileDeleted = false
 
     /// Whitespace only counts as blank — such text is never sent and never saved as a draft.
     var isComposerBlank: Bool { composerText.trimmedNonEmpty == nil }
@@ -6499,6 +6506,7 @@ public struct ChatFeature {
   /// new one and the old key is dropped. A blank composer has nothing to move, so a draft the
   /// new session already has comes into it — the next save would erase it otherwise. A `nil`
   /// side (a new chat's first create, an id dropped before a recreate) moves nothing.
+  /// `AppFeature.moveDrafts(of:to:_:)` follows the same rule for a profile rename.
   private func moveDraft(from oldKey: String?, to newKey: String?, _ state: inout State) {
     guard let oldKey, let newKey else { return }
     if !state.isComposerBlank {

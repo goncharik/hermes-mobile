@@ -148,7 +148,8 @@ a `testValue`/`.inMemory()` variant):
   server responds. The cache can only make the UI appear *faster*, never *differ* from the
   server: on hydrate the server wins, cached rows are replaced wholesale (no merge/dedup), and
   the whole store is wiped on every sign-out (Settings → Sign out, Log Out on the retry screen,
-  Quit on the re-login sheet, re-login as a different user). A snapshot write runs in an effect,
+  Quit on the re-login sheet, re-login as a different user) and when another user signs in after
+  rejected credentials (below). A snapshot write runs in an effect,
   so it goes through `unlessWiped`: one still in flight at the wipe is dropped, never written back.
   `.inMemory()` test variant.
 
@@ -161,6 +162,22 @@ a `testValue`/`.inMemory()` variant):
   back. A new chat with no saved session stores none. The 50-session eviction and
   `deleteSnapshot` leave drafts alone; they have their own cap (the 200 newest) and go on the
   server-confirmed delete (`docs/features/session-list.md`).
+
+  **Rejected credentials (401/403 at launch or on Retry) wipe nothing** (#62): the same person
+  often comes back with a new password or token. `AppFeature.fallBackToOnboarding` remembers the
+  connection in `rejectedConnection`, and the next onboarding sign-in is compared with it before
+  the list is built (a replayed push tap opens a chat, and so reads the store, during the landing).
+  Anything but the same server and the same user calls `wipeAll`: cookie → username, bearer →
+  `user_id` (an unknown id is another user), token → always the same user (token mode has no
+  identity, as in `ReauthFeature`), another auth regime → another user. Every landing and every
+  logout forgets it.
+
+  **Drafts follow a profile rename or delete made in the app**, once the server confirms it.
+  Rename: `moveDrafts` gives them the new name (both names hold a draft for one session → the newer
+  stays), and in the same reduction a live slot's `profileName` changes, so its next save can't go
+  under the old name. A session opened under the new name before the reply has an empty composer; it
+  takes in the moved draft. Delete: `deleteDrafts` removes that profile's drafts, and a live slot of
+  it saves none from then on (`isProfileDeleted`). A failed rename or delete changes nothing.
 - **`PreferencesClient`** — non-secret prefs: server URL (for auto-login), per-session
   seen counts, client-side pinned session ids, the default swipe action, the read-aloud
   toggle (`hermes.auto-speak-replies`, #74), the selected profile name
