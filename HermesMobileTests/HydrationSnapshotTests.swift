@@ -51,7 +51,7 @@ final class HydrationSnapshotTests: SnapshotTestCase {
         ) {
           ChatFeature()
         } withDependencies: {
-          $0.hermesGateway.connect = { _, _ in AsyncStream { _ in } }
+          $0.hermesGateway.connect = { _ in AsyncStream { _ in } }
           $0.continuousClock = ImmediateClock()
         }
       )
@@ -125,7 +125,7 @@ final class HydrationSnapshotTests: SnapshotTestCase {
         ) {
           ChatFeature()
         } withDependencies: {
-          $0.hermesGateway.connect = { _, _ in AsyncStream { _ in } }
+          $0.hermesGateway.connect = { _ in AsyncStream { _ in } }
           $0.continuousClock = ImmediateClock()
           $0.chatSnapshot.loadSnapshot = { _ in cached }
         }

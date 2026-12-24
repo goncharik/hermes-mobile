@@ -551,7 +551,7 @@ public struct SettingsFeature {
         let token = state.token
         state.connection.token = token
         state.savedConfirmation = true
-        try? keychain.saveToken(token)
+        try? keychain.saveSession(state.connection.serverID, .token(token))
         // The updater probes with the dashboard credential: a token saved from empty (or a
         // replaced one) can change its verdict, so re-run the probe now rather than on reopen.
         return .merge(
@@ -560,25 +560,14 @@ public struct SettingsFeature {
         )
 
       case .clearTokenTapped:
-        // Clear the full session (token + any gated cookies in the shared jar), not just the
-        // token — a gated logout must leave no cookie behind. In the bearer regime the token
-        // store has to stop writing BEFORE the entry goes (see `detachPersistence`); the
-        // server-side half of this logout is `AppFeature.serverSideLogout`, reached through
-        // the `.disconnect` delegate below.
-        bearerTokens.detachPersistence()
-        try? keychain.deleteSession()
-        preferences.clearServerURL()
-        preferences.savePinnedIDs([]) // pins are per-server; drop them on logout
-        preferences.saveSeenCounts([:]) // unread state is per-server; drop it too
-        preferences.saveDefaultSessionSwipeAction(.default) // reset the swipe-action pref on logout
-        preferences.clearSelectedProfileID() // selected profile is per-server — clear on logout
-        preferences.clearPinMigrations()
-        preferences.clearAutoSpeakReplies() // read-aloud toggle back to off on logout
-        preferences.clearModelPickerPrefs() // model picker collapse + favorites (#130)
-        preferences.clearLiveActivityPrefs() // Live Activity toggles back to on (#138)
-        preferences.clearOwnedAgentUpdate(nil) // the updater's owned run is per-server
-        preferences.clearOnboardingTipsDismissed() // session-list tips show again (#136)
-        chatSnapshot.wipeAll() // snapshots + turn anchors are per-server — wipe on logout
+        // A full sign-out: every server's session (token, cookies), prefs, chats and drafts.
+        // The server-side half of this logout is `AppFeature.serverSideLogout`, reached
+        // through the `.disconnect` delegate below; it still needs this server's tokens.
+        ServerDataCleaner(
+          bearerTokens: bearerTokens, chatSnapshot: chatSnapshot, keychain: keychain,
+          preferences: preferences
+        )
+        .clearAll(signingOutOf: state.connection)
         debugLog.clear() // the gateway event log is per-server too (diagnostics report)
         return .merge(
           .send(.delegate(.disconnect)),

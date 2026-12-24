@@ -22,7 +22,7 @@ final class ToolBodySnapshotTests: SnapshotTestCase {
     return Store(initialState: state) {
       ChatFeature()
     } withDependencies: {
-      $0.hermesGateway.connect = { _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { _ in AsyncStream { _ in } }
       $0.continuousClock = ImmediateClock()
     }
   }

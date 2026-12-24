@@ -8,49 +8,55 @@ import Foundation
 /// `@FetchAll`; the reducer reads once and the server always wins on hydrate. Mirrors the
 /// `PreferencesClient` shape with a `live` + `.inMemory()` test variant.
 ///
-/// It also keeps the unsent composer drafts (#183), one per profile + session. A draft is the
-/// user's own text and never goes to the server, so unlike the snapshot nothing rebuilds it.
-/// Reducers write drafts SYNCHRONOUSLY, not from an effect: a save still queued behind a clear
-/// would bring a sent draft back.
+/// It also keeps the unsent composer drafts (#183), one per chat. A draft is the user's own
+/// text and never goes to the server, so unlike the snapshot nothing rebuilds it. Reducers
+/// write drafts SYNCHRONOUSLY, not from an effect: a save still queued behind a clear would
+/// bring a sent draft back.
+///
+/// Everything is keyed by `ChatID` (server + profile + session id). Snapshots and anchors from
+/// before that key exist without a profile; they answer for their chat until a write under the
+/// exact key replaces them.
 @DependencyClient
 public struct ChatSnapshotClient: Sendable {
-  /// Read the cached snapshot for a session (or `nil` if none) — used for instant paint.
-  public var loadSnapshot: @Sendable (_ sessionID: String) -> ChatSnapshot?
-  /// Persist (replace) the cached snapshot for a session.
-  public var saveSnapshot: @Sendable (_ sessionID: String, _ snapshot: ChatSnapshot) -> Void
+  /// Read the cached snapshot for a chat (or `nil` if none) — used for instant paint.
+  public var loadSnapshot: @Sendable (_ id: ChatID) -> ChatSnapshot?
+  /// Persist (replace) the cached snapshot for a chat.
+  public var saveSnapshot: @Sendable (_ id: ChatID, _ snapshot: ChatSnapshot) -> Void
   /// Record the client-side turn-start instant (the elapsed-timer anchor).
-  public var setTurnAnchor: @Sendable (_ sessionID: String, _ startedAt: Date) -> Void
+  public var setTurnAnchor: @Sendable (_ id: ChatID, _ startedAt: Date) -> Void
   /// Drop the turn-start anchor (turn completed/errored/interrupted).
-  public var clearTurnAnchor: @Sendable (_ sessionID: String) -> Void
-  /// Read the persisted turn-start anchor for a session, if any.
-  public var turnAnchor: @Sendable (_ sessionID: String) -> Date?
-  /// Wipe ONE session's snapshot + turn anchor (permanent server-side deletion — a
+  public var clearTurnAnchor: @Sendable (_ id: ChatID) -> Void
+  /// Read the persisted turn-start anchor for a chat, if any.
+  public var turnAnchor: @Sendable (_ id: ChatID) -> Date?
+  /// Wipe ONE chat's snapshot + turn anchor (permanent server-side deletion — a
   /// deleted session must never repaint from the cache). Keeps the draft: it runs when the
   /// delete starts, before the server confirms it.
-  public var deleteSnapshot: @Sendable (_ sessionID: String) -> Void
-  /// Read a session's unsent draft, if any. A `nil` profile is the `default` one, here and in
-  /// the draft endpoints below.
-  public var loadDraft: @Sendable (_ sessionID: String, _ profile: String?) -> String?
-  /// Save a session's unsent text exactly as typed; blank text removes the draft.
-  public var saveDraft: @Sendable (
-    _ sessionID: String, _ profile: String?, _ text: String, _ updatedAt: Date
-  ) -> Void
-  /// Remove a session's draft.
-  public var deleteDraft: @Sendable (_ sessionID: String, _ profile: String?) -> Void
-  /// Move every draft of one profile to another name (a confirmed rename). If both names hold
-  /// a draft for one session, the newer one stays.
-  public var moveDrafts: @Sendable (_ fromProfile: String?, _ toProfile: String?) -> Void
-  /// Remove every draft of one profile (a confirmed profile delete).
-  public var deleteDrafts: @Sendable (_ profile: String?) -> Void
-  /// Wipe every snapshot, anchor and draft (every sign-out, and a landing as another user).
+  public var deleteSnapshot: @Sendable (_ id: ChatID) -> Void
+  /// Read a chat's unsent draft, if any.
+  public var loadDraft: @Sendable (_ id: ChatID) -> String?
+  /// Save a chat's unsent text exactly as typed; blank text removes the draft.
+  public var saveDraft: @Sendable (_ id: ChatID, _ text: String, _ updatedAt: Date) -> Void
+  /// Remove a chat's draft.
+  public var deleteDraft: @Sendable (_ id: ChatID) -> Void
+  /// Move the snapshots, anchors and drafts of one server's profile to another name (a
+  /// confirmed rename). If both names hold a draft for one session, the newer one stays. A
+  /// `nil` profile is the `default` one, here and in `deleteDrafts`.
+  public var moveProfile:
+    @Sendable (_ server: ServerID, _ fromProfile: String?, _ toProfile: String?) -> Void
+  /// Remove every draft of one server's profile (a confirmed profile delete).
+  public var deleteDrafts: @Sendable (_ server: ServerID, _ profile: String?) -> Void
+  /// Wipe every snapshot, anchor and draft of one server (`ServerDataCleaner`).
+  public var wipeServer: @Sendable (_ server: ServerID) -> Void
+  /// Wipe every snapshot, anchor and draft of every server (a full sign-out).
   public var wipeAll: @Sendable () -> Void
-  /// Counts the wipes. Read it when an asynchronous write is SCHEDULED and pass it to
-  /// `unlessWiped`.
-  public var wipeCount: @Sendable () -> Int = { 0 }
-  /// Run `write` only if no wipe happened since `wipeCount` was read, atomically against
-  /// `wipeAll`. Cancelling a write effect is not enough: one that already started would still
-  /// put the signed-out user's chat back.
-  public var unlessWiped: @Sendable (_ since: Int, _ write: @Sendable () -> Void) -> Void
+  /// Counts the wipes that touched a server: its own and the full ones. Read it when an
+  /// asynchronous write is SCHEDULED and pass it to `unlessWiped`.
+  public var wipeCount: @Sendable (_ server: ServerID) -> Int = { _ in 0 }
+  /// Run `write` only if the server was not wiped since `wipeCount` was read, atomically
+  /// against both wipes. Cancelling a write effect is not enough: one that already started
+  /// would still put the signed-out user's chat back.
+  public var unlessWiped:
+    @Sendable (_ server: ServerID, _ since: Int, _ write: @Sendable () -> Void) -> Void
 }
 
 public extension ChatSnapshotClient {
@@ -76,20 +82,21 @@ public extension ChatSnapshotClient {
       clearTurnAnchor: { _ in },
       turnAnchor: { _ in nil },
       deleteSnapshot: { _ in },
-      loadDraft: { _, _ in nil },
-      saveDraft: { _, _, _, _ in },
-      deleteDraft: { _, _ in },
-      moveDrafts: { _, _ in },
-      deleteDrafts: { _ in },
+      loadDraft: { _ in nil },
+      saveDraft: { _, _, _ in },
+      deleteDraft: { _ in },
+      moveProfile: { _, _, _ in },
+      deleteDrafts: { _, _ in },
+      wipeServer: { _ in },
       wipeAll: {},
-      wipeCount: { 0 },
-      unlessWiped: { _, write in write() }
+      wipeCount: { _ in 0 },
+      unlessWiped: { _, _, write in write() }
     )
   }
 
   /// Internal (not private) so tests can back a client with a store file of their own.
   internal static func backed(by store: ChatSnapshotStore) -> ChatSnapshotClient {
-    let wipes = LockIsolated(0)
+    let wipes = LockIsolated(WipeCounts())
     return ChatSnapshotClient(
       loadSnapshot: { try? store.loadSnapshot($0) ?? nil },
       saveSnapshot: { try? store.saveSnapshot($0, $1) },
@@ -97,25 +104,38 @@ public extension ChatSnapshotClient {
       clearTurnAnchor: { try? store.clearTurnAnchor($0) },
       turnAnchor: { try? store.turnAnchor($0) ?? nil },
       deleteSnapshot: { try? store.deleteSnapshot($0) },
-      loadDraft: { try? store.loadDraft($0, profile: $1) ?? nil },
-      saveDraft: { try? store.saveDraft($0, profile: $1, text: $2, updatedAt: $3) },
-      deleteDraft: { try? store.deleteDraft($0, profile: $1) },
-      moveDrafts: { try? store.moveDrafts(from: $0, to: $1) },
-      deleteDrafts: { try? store.deleteDrafts(profile: $0) },
+      loadDraft: { try? store.loadDraft($0) ?? nil },
+      saveDraft: { try? store.saveDraft($0, text: $1, updatedAt: $2) },
+      deleteDraft: { try? store.deleteDraft($0) },
+      moveProfile: { try? store.moveProfile(on: $0, from: $1, to: $2) },
+      deleteDrafts: { try? store.deleteDrafts(on: $0, profile: $1) },
+      wipeServer: { server in
+        wipes.withValue { counts in
+          counts.servers[server, default: 0] += 1
+          try? store.wipe(server)
+        }
+      },
       wipeAll: {
-        wipes.withValue { count in
-          count += 1
+        wipes.withValue { counts in
+          counts.all += 1
           try? store.wipeAll()
         }
       },
-      wipeCount: { wipes.value },
-      unlessWiped: { since, write in
-        wipes.withValue { count in
-          if count == since { write() }
+      wipeCount: { wipes.value.count(for: $0) },
+      unlessWiped: { server, since, write in
+        wipes.withValue { counts in
+          if counts.count(for: server) == since { write() }
         }
       }
     )
   }
+}
+
+private struct WipeCounts: Sendable {
+  var all = 0
+  var servers: [ServerID: Int] = [:]
+
+  func count(for server: ServerID) -> Int { all + servers[server, default: 0] }
 }
 
 extension ChatSnapshotClient: DependencyKey {

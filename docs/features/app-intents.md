@@ -89,14 +89,14 @@ a smaller payload:
   photos intent as a plain new chat: the mic or a picker never opens hours after the request.
 - **Last-wins across both stashes.** Stashing an intent clears `pendingPushTap`; stashing a
   push tap clears `pendingLaunchIntent`. `landOnHome` replays only the most recent request.
-  Approval badge entries are inserted independently and stay, but the tap's server URL is
+  Approval badge entries are inserted independently and stay, but the tap's server id is
   kept, so a login to a different server still scrubs them (the #46 cross-server guard).
 - **No server-origin guard for a new chat.** Unlike a push tap, a new chat belongs to no
   session, so it is valid on whatever server the user signs into.
 - **`.openSession` does carry its origin.** It names a session on one server, so stashing it
-  records `pendingLaunchIntentServerURL` (the persisted server URL at stash time), and
+  records `pendingLaunchIntentServerID` (the first listed server at stash time), and
   `landOnHome` drops it on a login to a different server, the same guard as
-  `pendingPushTapServerURL`. A push tap superseding the stash clears it too.
+  `pendingPushTapServerID`. A push tap superseding the stash clears it too.
 - **Cleared on every logout path**, at each site that clears `pendingPushTap`: Settings → Sign
   out, the retry screen's Log Out, the re-auth sheet's "Quit to start", and a different-user
   re-auth. The stash is process-lifetime only (never persisted).

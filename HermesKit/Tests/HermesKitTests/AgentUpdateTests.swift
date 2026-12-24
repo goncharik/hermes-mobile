@@ -654,7 +654,7 @@ struct AgentUpdateTests {
     let store = TestStore(initialState: SettingsFeature.State(connection: empty)) {
       SettingsFeature()
     } withDependencies: { [available] in
-      $0.keychain.saveToken = { @Sendable _ in }
+      $0.keychain.saveSession = { @Sendable _, _ in }
       $0.hermesREST.checkAgentUpdate = { @Sendable conn in
         probedTokens.withValue { $0.append(conn.token) }
         return available
@@ -690,7 +690,7 @@ struct AgentUpdateTests {
       SettingsFeature()
     } withDependencies: {
       $0.preferences = preferences
-      $0.keychain.deleteSession = { @Sendable in }
+      $0.keychain.deleteSession = { @Sendable _ in }
       $0.dismiss = DismissEffect {}
     }
     store.exhaustivity = .off(showSkippedAssertions: false)

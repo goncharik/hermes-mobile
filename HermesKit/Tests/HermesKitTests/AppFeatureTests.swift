@@ -384,7 +384,7 @@ struct AppFeatureTests {
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.uuid = .incrementing
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { $0.yield(GatewayFrame(.ready)) } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { $0.yield(GatewayFrame(.ready)) } }
       $0.hermesGateway.send = { @Sendable method, params in
         calls.withValue { $0.append((method, params)) }
         return .object([
@@ -422,7 +422,7 @@ struct AppFeatureTests {
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.uuid = .incrementing
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesGateway.send = { @Sendable _, _ in .object([:]) }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -1103,7 +1103,7 @@ struct AppFeatureTests {
       $0.continuousClock = TestClock()
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         connectCount.withValue { $0 += 1 }
         return AsyncStream { continuation in
           continuation.onTermination = { _ in cancelCount.withValue { $0 += 1 } }
@@ -1151,7 +1151,7 @@ struct AppFeatureTests {
       $0.continuousClock = TestClock()
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         connectCount.withValue { $0 += 1 }
         return AsyncStream { continuation in
           continuation.onTermination = { _ in cancelCount.withValue { $0 += 1 } }
@@ -1654,7 +1654,7 @@ struct AppFeatureTests {
       $0.continuousClock = TestClock()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         connectCalls.withValue { $0 += 1 }
         return AsyncStream { _ in }
       }
@@ -1783,7 +1783,7 @@ struct AppFeatureTests {
     } withDependencies: {
       // A never-finishing socket so the resume's `connect` effect stays alive (no trailing
       // `gatewayClosed`/reconnect churn); we cancel it via `.teardown` at the end.
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
     store.exhaustivity = .off
 
@@ -1825,7 +1825,7 @@ struct AppFeatureTests {
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
       $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
@@ -1870,9 +1870,9 @@ struct AppFeatureTests {
     ) {
       AppFeature()
     } withDependencies: {
-      $0.preferences.savePinnedIDs = { @Sendable ids in if ids.isEmpty { pinsCleared.setValue(true) } }
-      $0.preferences.saveSeenCounts = { @Sendable c in if c.isEmpty { seenCleared.setValue(true) } }
-      $0.preferences.clearSelectedProfileID = { @Sendable in profileCleared.setValue(true) }
+      $0.preferences.savePinnedIDs = { @Sendable _, ids in if ids.isEmpty { pinsCleared.setValue(true) } }
+      $0.preferences.saveSeenCounts = { @Sendable _, c in if c.isEmpty { seenCleared.setValue(true) } }
+      $0.preferences.clearSelectedProfileID = { @Sendable _ in profileCleared.setValue(true) }
       $0.preferences.loadCollapsedModelProviders = pickerPrefs.loadCollapsedModelProviders
       $0.preferences.saveCollapsedModelProviders = pickerPrefs.saveCollapsedModelProviders
       $0.preferences.loadFavoriteModels = pickerPrefs.loadFavoriteModels
@@ -1920,8 +1920,8 @@ struct AppFeatureTests {
     ) {
       AppFeature()
     } withDependencies: {
-      $0.keychain.deleteSession = { @Sendable in sessionDeleted.setValue(true) }
-      $0.preferences.clearServerURL = { @Sendable in urlCleared.setValue(true) }
+      $0.keychain.deleteSession = { @Sendable _ in sessionDeleted.setValue(true) }
+      $0.preferences.saveServers = { @Sendable in if $0.isEmpty { urlCleared.setValue(true) } }
       $0.preferences.saveDefaultSessionSwipeAction = { @Sendable action in
         if action == .default { swipeActionReset.setValue(true) }
       }
@@ -2055,7 +2055,11 @@ struct AppFeatureTests {
           connection: connection,
           // This row belongs to the newly-selected profile and must not be mutated by
           // completion of the still-visible chat from `work`.
-          sessions: [Session(id: "s1", messageCount: 4, unread: true, isActive: true)],
+          sessions: [
+            Session(
+              id: .test("s1", profile: "personal"), messageCount: 4, unread: true, isActive: true
+            )
+          ],
           selectedProfileName: "personal",
           profilesSupported: true
         ),
@@ -2075,10 +2079,12 @@ struct AppFeatureTests {
       }
     }
 
-    await store.send(.liveChat(.delegate(.runningChanged(sessionID: "s1", running: false))))
+    await store.send(.liveChat(.delegate(.runningChanged(
+      sessionID: .test("s1", profile: "work"), running: false
+    ))))
     await store.finish()
-    #expect(store.state.home?.sessions[id: "s1"]?.isActive == true)
-    #expect(store.state.home?.sessions[id: "s1"]?.unread == true)
+    #expect(store.state.home?.sessions.first?.isActive == true)
+    #expect(store.state.home?.sessions.first?.unread == true)
     #expect(writes.value.count == 1)
     #expect(writes.value.first?.0 == "s1")
     #expect(writes.value.first?.1 == false)
@@ -2144,7 +2150,7 @@ struct AppFeatureTests {
     } withDependencies: {
       $0.continuousClock = ImmediateClock() // the widget-mirror debounce after the refetch
       // The chat reconnect opens a never-yielding socket; the list refresh hits REST.
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in [] }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.list = { @Sendable _ in throw RESTError.notFound }
@@ -2311,7 +2317,7 @@ struct AppFeatureTests {
       $0.backgroundTask = background.client
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         AsyncStream { continuation in
           continuation.onTermination = { _ in socketClosed.setValue(true) }
         }
@@ -2381,7 +2387,7 @@ struct AppFeatureTests {
       $0.backgroundTask = background.client
       $0.chatSnapshot = snapshotClient
       $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         AsyncStream { continuation in
           continuation.onTermination = { _ in socketClosed.setValue(true) }
         }
@@ -2439,7 +2445,7 @@ struct AppFeatureTests {
       $0.backgroundTask = background.client
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in [] }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.list = { @Sendable _ in throw RESTError.notFound }
@@ -2540,7 +2546,7 @@ struct AppFeatureTests {
       $0.backgroundTask = background.client
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in [] }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.list = { @Sendable _ in throw RESTError.notFound }
@@ -3282,11 +3288,13 @@ struct AppFeatureTests {
     store.exhaustivity = .off
 
     await store.send(.pushTapped(PushTap(sessionID: "s-one", type: "approval"))) {
-      $0.pendingApprovalSessionIDs = ["s-one"]
+      $0.pendingApprovalSessionIDs = [.pushed("s-one", on: .migrated)]
       $0.pendingPushTap = PushTap(sessionID: "s-one", type: "approval")
     }
     await store.send(.pushTapped(PushTap(sessionID: "s-two", type: "approval"))) {
-      $0.pendingApprovalSessionIDs = ["s-one", "s-two"]
+      $0.pendingApprovalSessionIDs = [
+        .pushed("s-one", on: .migrated), .pushed("s-two", on: .migrated),
+      ]
       // Last-wins: a newer pre-home tap replaces the stash — only one tap replays.
       $0.pendingPushTap = PushTap(sessionID: "s-two", type: "approval")
     }
@@ -3300,7 +3308,7 @@ struct AppFeatureTests {
     }
     await store.receive(\.pushTapped)
     await store.receive(\.home.delegate.openSession) {
-      $0.pendingApprovalSessionIDs = ["s-one"]
+      $0.pendingApprovalSessionIDs = [.pushed("s-one", on: .test)]
     }
     await store.finish()
     #expect(push.badgeCount == 1)
@@ -3401,7 +3409,7 @@ struct AppFeatureTests {
 
     // Dropped approval tap: badged + stashed.
     await store.send(.pushTapped(PushTap(sessionID: "s-approve", type: "approval"))) {
-      $0.pendingApprovalSessionIDs = ["s-approve"]
+      $0.pendingApprovalSessionIDs = [.pushed("s-approve", on: .migrated)]
       $0.pendingPushTap = PushTap(sessionID: "s-approve", type: "approval")
     }
     await store.finish()
@@ -3462,7 +3470,7 @@ struct AppFeatureTests {
     let store = TestStore(initialState: AppFeature.State(autoConnecting: true)) {
       AppFeature()
     } withDependencies: {
-      $0.preferences.loadSelectedProfileID = { profile }
+      $0.preferences.loadSelectedProfileID = { _ in profile }
     }
     store.exhaustivity = .off
 
@@ -3532,20 +3540,20 @@ struct AppFeatureTests {
       AppFeature()
     } withDependencies: {
       // The URL stored when the tap arrived — the server the push came from.
-      $0.preferences.loadServerURL = { "http://old.tailnet:9119" }
+      $0.preferences.loadServers = { [Server(id: .other, address: "http://old.tailnet:9119")] }
       $0.push = push.client
     }
 
     await store.send(.pushTapped(PushTap(sessionID: "s-old", type: "approval"))) {
-      $0.pendingApprovalSessionIDs = ["s-old"]
+      $0.pendingApprovalSessionIDs = [.pushed("s-old", on: .other)]
       $0.pendingPushTap = PushTap(sessionID: "s-old", type: "approval")
-      $0.pendingPushTapServerURL = URL(string: "http://old.tailnet:9119")!
+      $0.pendingPushTapServerID = .other
     }
     // Log into a DIFFERENT server → no replay; the foreign approval badge is scrubbed.
     await store.send(.onboarding(.delegate(.connected(connection)))) {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingPushTap = nil
-      $0.pendingPushTapServerURL = nil
+      $0.pendingPushTapServerID = nil
       $0.pendingApprovalSessionIDs = []
     }
     await store.finish()
@@ -3563,14 +3571,14 @@ struct AppFeatureTests {
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     } withDependencies: {
-      $0.preferences.loadServerURL = { "http://old.tailnet:9119" }
+      $0.preferences.loadServers = { [Server(id: .other, address: "http://old.tailnet:9119")] }
       $0.push = push.client
     }
 
     await store.send(.pushTapped(PushTap(sessionID: "s-approval", type: "approval"))) {
-      $0.pendingApprovalSessionIDs = ["s-approval"]
+      $0.pendingApprovalSessionIDs = [.pushed("s-approval", on: .other)]
       $0.pendingPushTap = PushTap(sessionID: "s-approval", type: "approval")
-      $0.pendingPushTapServerURL = URL(string: "http://old.tailnet:9119")!
+      $0.pendingPushTapServerID = .other
     }
     // A later non-approval tap takes over the stash (last-wins); the approval stays badged.
     await store.send(.pushTapped(PushTap(sessionID: "s-later"))) {
@@ -3580,18 +3588,18 @@ struct AppFeatureTests {
     await store.send(.onboarding(.delegate(.connected(connection)))) {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingPushTap = nil
-      $0.pendingPushTapServerURL = nil
+      $0.pendingPushTapServerID = nil
       $0.pendingApprovalSessionIDs = []
     }
     await store.finish()
     #expect(push.badgeCount == 0)
   }
 
-  /// The plan's expired-creds flow: auto-connect fails (URL still stored), the user logs
+  /// The plan's expired-creds flow: auto-connect fails (the server still listed), the user logs
   /// back into the SAME server — a recorded origin matching the connection replays
-  /// normally. The stored URL deliberately differs in scheme/host CASING from the
-  /// connection's (`HTTP://Mac.…` vs `http://mac.…`): the compare is case-insensitive
-  /// per RFC 3986, so formatting drift can't drop a legitimate tap.
+  /// normally. The listed address deliberately differs in scheme/host CASING from the
+  /// connection's (`HTTP://Mac.…` vs `http://mac.…`): a sign-in to a listed address keeps its
+  /// id, so formatting drift can't drop a legitimate tap.
   @Test func stashedTapReplaysWhenLoginTargetsSameServer() async {
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
@@ -3602,7 +3610,7 @@ struct AppFeatureTests {
 
     await store.send(.pushTapped(PushTap(sessionID: "s-same"))) {
       $0.pendingPushTap = PushTap(sessionID: "s-same")
-      $0.pendingPushTapServerURL = URL(string: "HTTP://Mac.tailnet:9119")!
+      $0.pendingPushTapServerID = .test
     }
     await store.send(.onboarding(.delegate(.connected(connection))))
     await store.receive(\.pushTapped)
@@ -3619,7 +3627,7 @@ struct AppFeatureTests {
     let push = PushClient.inMemory()
     var initial = AppFeature.State(home: SessionListFeature.State(connection: connection))
     initial.pendingPushTap = PushTap(sessionID: "s-stale")
-    initial.pendingPushTapServerURL = URL(string: "http://old.tailnet:9119")
+    initial.pendingPushTapServerID = .other
     initial.pendingApprovalSessionIDs = ["s-stale", "s-other"]
     let store = TestStore(initialState: initial) {
       AppFeature()
@@ -3631,7 +3639,7 @@ struct AppFeatureTests {
     await push.client.setBadgeCount(2)
     await store.send(.home(.delegate(.disconnect)))
     #expect(store.state.pendingPushTap == nil)
-    #expect(store.state.pendingPushTapServerURL == nil)
+    #expect(store.state.pendingPushTapServerID == nil)
     #expect(store.state.pendingApprovalSessionIDs.isEmpty)
     await store.finish()
     #expect(push.badgeCount == 0)
@@ -3740,7 +3748,7 @@ struct AppFeatureTests {
     } withDependencies: {
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.audioRecorder = .testValue
       $0.audioRecorder.requestPermission = { @Sendable in false }
     }
@@ -4023,7 +4031,7 @@ struct AppFeatureTests {
     } withDependencies: {
       $0.preferences = .inMemory()
       $0.push = PushClient.inMemory().client
-      $0.keychain.deleteSession = { @Sendable in }
+      $0.keychain.deleteSession = { @Sendable _ in}
     }
     store.exhaustivity = .off
 
@@ -4093,7 +4101,7 @@ struct AppFeatureTests {
     } withDependencies: {
       $0.preferences = .inMemory()
       $0.push = PushClient.inMemory().client
-      $0.keychain.deleteSession = { @Sendable in }
+      $0.keychain.deleteSession = { @Sendable _ in}
       $0.quickActions = .recording(into: calls)
     }
     store.exhaustivity = .off
@@ -4168,13 +4176,13 @@ struct AppFeatureTests {
     }
     await store.send(.pushTapped(PushTap(sessionID: "s-tap"))) {
       $0.pendingPushTap = PushTap(sessionID: "s-tap")
-      $0.pendingPushTapServerURL = URL(string: "http://mac.tailnet:9119")!
+      $0.pendingPushTapServerID = .test
       $0.pendingLaunchIntent = nil
     }
     await store.send(.onboarding(.delegate(.connected(connection)))) {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingPushTap = nil
-      $0.pendingPushTapServerURL = nil
+      $0.pendingPushTapServerID = nil
     }
     // The tap's open is checked below (its stack element id can't match in a receive).
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -4196,9 +4204,9 @@ struct AppFeatureTests {
     }
 
     await store.send(.pushTapped(PushTap(sessionID: "s-tap", type: "approval"))) {
-      $0.pendingApprovalSessionIDs = ["s-tap"]
+      $0.pendingApprovalSessionIDs = [.pushed("s-tap", on: .test)]
       $0.pendingPushTap = PushTap(sessionID: "s-tap", type: "approval")
-      $0.pendingPushTapServerURL = URL(string: "http://mac.tailnet:9119")!
+      $0.pendingPushTapServerID = .test
     }
     await store.send(.launchIntentReceived(.newChat)) {
       $0.pendingLaunchIntent = .newChat
@@ -4208,7 +4216,7 @@ struct AppFeatureTests {
     await store.send(.onboarding(.delegate(.connected(connection)))) {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingLaunchIntent = nil
-      $0.pendingPushTapServerURL = nil
+      $0.pendingPushTapServerID = nil
       $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "").requestingComposerFocus()
       $0.path = StackState([ChatScreen.State(sessionKey: nil)])
     }
@@ -4218,7 +4226,9 @@ struct AppFeatureTests {
   /// server still scrubs the foreign approval badge entry (it could never be viewed there).
   @Test func preHomeApprovalTapThenIntentScrubsForeignBadgeOnLogin() async {
     let push = PushClient.inMemory()
-    let other = ServerConnection(baseURL: URL(string: "http://other.tailnet:9119")!, token: "tok")
+    let other = ServerConnection(
+      serverID: .other, baseURL: URL(string: "http://other.tailnet:9119")!, auth: .token("tok")
+    )
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     } withDependencies: {
@@ -4227,9 +4237,9 @@ struct AppFeatureTests {
     }
 
     await store.send(.pushTapped(PushTap(sessionID: "s-tap", type: "approval"))) {
-      $0.pendingApprovalSessionIDs = ["s-tap"]
+      $0.pendingApprovalSessionIDs = [.pushed("s-tap", on: .test)]
       $0.pendingPushTap = PushTap(sessionID: "s-tap", type: "approval")
-      $0.pendingPushTapServerURL = URL(string: "http://mac.tailnet:9119")!
+      $0.pendingPushTapServerID = .test
     }
     await store.send(.launchIntentReceived(.newChat)) {
       $0.pendingLaunchIntent = .newChat
@@ -4238,7 +4248,7 @@ struct AppFeatureTests {
     await store.send(.onboarding(.delegate(.connected(other)))) {
       $0.home = SessionListFeature.State(connection: other)
       $0.pendingLaunchIntent = nil
-      $0.pendingPushTapServerURL = nil
+      $0.pendingPushTapServerID = nil
       $0.pendingApprovalSessionIDs = []
       $0.liveChat = ChatFeature.State(connection: other, profileName: nil, composerText: "").requestingComposerFocus()
       $0.path = StackState([ChatScreen.State(sessionKey: nil)])
@@ -4330,7 +4340,7 @@ struct AppFeatureTests {
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     } withDependencies: {
-      $0.keychain.loadSession = { @Sendable _ in auth }
+      $0.keychain.loadSession = { @Sendable _ in .found(auth) }
       $0.preferences.loadServerURL = { "http://mac.tailnet:9119" }
       $0.hermesREST.validateConnection = { @Sendable _ in throw RESTError.unreachable }
     }
@@ -4346,7 +4356,7 @@ struct AppFeatureTests {
         details: "GET /api/sessions: no HTTP response"
       )
     }
-    #expect(store.state.connectionFailed?.connection.auth == self.cookieConnection.auth)
+    #expect(store.state.connectionFailed?.connection?.auth == self.cookieConnection.auth)
     #expect(store.state.onboarding == ConnectionFeature.State())
   }
 
@@ -4641,7 +4651,7 @@ struct AppFeatureTests {
     // Stamp the origin the way the real cold-launch stash does — without it the replay takes
     // the "unknown origin, replay unverified" path and the cross-server guard is never
     // exercised.
-    initial.pendingPushTapServerURL = connection.baseURL
+    initial.pendingPushTapServerID = connection.serverID
     let store = TestStore(initialState: initial) { AppFeature() }
     store.exhaustivity = .off
 
@@ -4649,7 +4659,7 @@ struct AppFeatureTests {
       $0.connectionFailed = nil
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingPushTap = nil
-      $0.pendingPushTapServerURL = nil
+      $0.pendingPushTapServerID = nil
     }
     await store.receive(\.pushTapped)
     await store.receive(\.home.delegate.openSession)
@@ -4702,14 +4712,14 @@ struct AppFeatureTests {
       connectionFailed: ConnectionFailedFeature.State(connection: connection, reason: .offline)
     )
     initial.pendingPushTap = PushTap(sessionID: "s-stale")
-    initial.pendingPushTapServerURL = connection.baseURL
+    initial.pendingPushTapServerID = connection.serverID
     initial.pendingApprovalSessionIDs = ["s-stale"]
     let store = TestStore(initialState: initial) {
       AppFeature()
     } withDependencies: {
       $0.preferences = preferences
       $0.push = push.client
-      $0.keychain.deleteSession = { @Sendable in sessionDeleted.setValue(true) }
+      $0.keychain.deleteSession = { @Sendable _ in sessionDeleted.setValue(true) }
       $0.hermesREST.unregisterPush = { @Sendable _, token in unregistered.setValue(token) }
     }
     await push.client.setBadgeCount(1)
@@ -4720,7 +4730,7 @@ struct AppFeatureTests {
       $0.connectionFailed = nil
       $0.onboarding = .init() // fresh — there is no session left to repair
       $0.pendingPushTap = nil
-      $0.pendingPushTapServerURL = nil
+      $0.pendingPushTapServerID = nil
       $0.pendingApprovalSessionIDs = []
     }
     await store.finish()
@@ -5250,7 +5260,7 @@ struct AppFeatureTests {
       $0.continuousClock = TestClock()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       // The re-attach hydrates (`session.resume`); the payload is irrelevant here.
       $0.hermesGateway.send = { @Sendable _, _ in .object([:]) }
     }
@@ -5362,18 +5372,18 @@ struct AppFeatureTests {
     let store = TestStore(initialState: AppFeature.State(layout: .regular)) {
       AppFeature()
     } withDependencies: {
-      $0.preferences.loadServerURL = { "http://old.tailnet:9119" }
+      $0.preferences.loadServers = { [Server(id: .other, address: "http://old.tailnet:9119")] }
       $0.push = PushClient.inMemory().client
     }
 
     await store.send(.pushTapped(PushTap(sessionID: "s-foreign"))) {
       $0.pendingPushTap = PushTap(sessionID: "s-foreign")
-      $0.pendingPushTapServerURL = URL(string: "http://old.tailnet:9119")!
+      $0.pendingPushTapServerID = .other
     }
     await store.send(.autoConnectSucceeded(connection)) {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingPushTap = nil
-      $0.pendingPushTapServerURL = nil
+      $0.pendingPushTapServerID = nil
       $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
       $0.slotGeneration = 1
     }
@@ -5471,7 +5481,7 @@ struct AppFeatureTests {
       AppFeature()
     } withDependencies: {
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
@@ -5596,7 +5606,7 @@ struct AppFeatureTests {
     } withDependencies: {
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
 
     await store.send(.home(.delegate(.createSession(initialComposerText: nil))))
@@ -5661,7 +5671,7 @@ struct AppFeatureTests {
     } withDependencies: {
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
 
     await store.send(.home(.delegate(.createSession(initialComposerText: nil))))
@@ -5701,7 +5711,7 @@ struct AppFeatureTests {
     } withDependencies: {
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
 
     await store.send(.home(.delegate(.createSession(initialComposerText: nil))))
@@ -5746,7 +5756,7 @@ struct AppFeatureTests {
     } withDependencies: {
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
 
     await store.send(.home(.delegate(.createSession(initialComposerText: nil))))
@@ -5784,7 +5794,7 @@ struct AppFeatureTests {
     } withDependencies: {
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
 
     await store.send(.home(.delegate(.createSession(initialComposerText: nil))))
@@ -5822,7 +5832,7 @@ struct AppFeatureTests {
     } withDependencies: {
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
 
     await store.send(.home(.delegate(.openSession(Session(id: "s1", title: "Chat")))))
@@ -5865,7 +5875,7 @@ struct AppFeatureTests {
       $0.continuousClock = TestClock()
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         connectCount.withValue { $0 += 1 }
         return AsyncStream { continuation in
           continuation.onTermination = { _ in cancelCount.withValue { $0 += 1 } }
@@ -5923,7 +5933,7 @@ struct AppFeatureTests {
       $0.hermesREST.archive = { @Sendable _, _, _, _ in }
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
     store.exhaustivity = .off
 
@@ -5972,7 +5982,7 @@ struct AppFeatureTests {
       $0.hermesREST.archive = { @Sendable _, _, _, _ in }
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { $0.yield(GatewayFrame(.ready)) } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { $0.yield(GatewayFrame(.ready)) } }
       $0.hermesGateway.send = { @Sendable method, sent in
         methods.withValue { $0.append(method) }
         params.withValue { $0.append(sent) }
@@ -6051,7 +6061,7 @@ struct AppFeatureTests {
       $0.hermesREST.deleteSession = { @Sendable _, _, _ in }
       $0.chatSnapshot = snapshots
       $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
     store.exhaustivity = .off
 
@@ -6102,7 +6112,7 @@ struct AppFeatureTests {
       $0.continuousClock = TestClock()
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         connectCount.withValue { $0 += 1 }
         return AsyncStream { _ in }
       }
@@ -6233,7 +6243,7 @@ struct AppFeatureTests {
     } withDependencies: {
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
     store.exhaustivity = .off
 
@@ -6269,7 +6279,7 @@ struct AppFeatureTests {
     } withDependencies: {
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
     store.exhaustivity = .off
 
@@ -6329,7 +6339,7 @@ struct AppFeatureTests {
     store.exhaustivity = .off
 
     await store.send(.pushTapped(PushTap(sessionID: "s-approve", type: "approval"))) {
-      $0.pendingApprovalSessionIDs = ["s-approve"]
+      $0.pendingApprovalSessionIDs = [.pushed("s-approve", on: .migrated)]
       $0.pendingPushTap = PushTap(sessionID: "s-approve", type: "approval")
     }
     await store.finish()
@@ -6377,7 +6387,7 @@ struct AppFeatureTests {
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         connectCount.withValue { $0 += 1 }
         return AsyncStream { continuation in
           continuation.onTermination = { _ in cancelCount.withValue { $0 += 1 } }
@@ -6507,7 +6517,7 @@ struct AppFeatureTests {
     ) {
       AppFeature()
     } withDependencies: {
-      $0.keychain.deleteSession = { @Sendable in }
+      $0.keychain.deleteSession = { @Sendable _ in}
       $0.preferences = .inMemory()
       $0.push = PushClient.inMemory().client
     }
@@ -6554,7 +6564,7 @@ struct AppFeatureTests {
       $0.preferences = .inMemory()
       $0.chatSnapshot = .inMemory()
       $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
     }
@@ -6611,7 +6621,7 @@ struct AppFeatureTests {
       $0.preferences = .inMemory()
       $0.chatSnapshot = .inMemory()
       $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
     }
@@ -6665,7 +6675,7 @@ struct AppFeatureTests {
       $0.preferences = .inMemory()
       $0.chatSnapshot = .inMemory()
       $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
     }
@@ -6708,7 +6718,7 @@ struct AppFeatureTests {
       $0.preferences = .inMemory()
       $0.chatSnapshot = .inMemory()
       $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
     }
@@ -6784,7 +6794,7 @@ struct AppFeatureTests {
       $0.preferences = .inMemory()
       $0.chatSnapshot = .inMemory()
       $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in [] }
     }
@@ -6832,7 +6842,7 @@ struct AppFeatureTests {
       $0.preferences = .inMemory()
       $0.chatSnapshot = .inMemory()
       $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
     }
@@ -6874,7 +6884,7 @@ struct AppFeatureTests {
       $0.preferences = .inMemory()
       $0.chatSnapshot = .inMemory()
       $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
     }
@@ -6896,7 +6906,9 @@ struct AppFeatureTests {
       initialState: AppFeature.State(
         home: SessionListFeature.State(
           connection: connection,
-          sessions: [Session(id: "s1", messageCount: 4, unread: true, isActive: true)],
+          sessions: [
+            Session(id: .test("s1", profile: "work"), messageCount: 4, unread: true, isActive: true)
+          ],
           selectedProfileName: "work",
           profilesSupported: true
         ),
@@ -6913,8 +6925,8 @@ struct AppFeatureTests {
 
     await store.send(.liveChat(.delegate(.runningChanged(sessionID: "s1", running: false))))
     await store.finish()
-    #expect(store.state.home?.sessions[id: "s1"]?.unread == true)
-    #expect(store.state.home?.sessions[id: "s1"]?.isActive == true)
+    #expect(store.state.home?.sessions.first?.unread == true)
+    #expect(store.state.home?.sessions.first?.isActive == true)
   }
 
   /// The same launch transition must not cost the open chat its row patches: a chat seated
@@ -7098,7 +7110,7 @@ struct AppFeatureTests {
       $0.preferences = .inMemory()
       $0.chatSnapshot = .inMemory()
       $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
     }
@@ -7143,7 +7155,7 @@ struct AppFeatureTests {
       $0.preferences = .inMemory()
       $0.chatSnapshot = .inMemory()
       $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in [] }
     }
@@ -7221,7 +7233,7 @@ struct AppFeatureTests {
     // refresh token the portal has already retired — which trips its reuse detection and
     // revokes the whole session.
     _ = try? await tokenStore.validAccessToken { _, _ in rotated }
-    #expect(keychain.loadSession(.shared) == .bearer(rotated))
+    #expect(keychain.loadSession() == .bearer(rotated))
   }
 
   /// A dead refresh token surfaces from the store as `RESTError.unauthorized`, so it takes
@@ -7418,7 +7430,7 @@ struct AppFeatureTests {
     let store = TestStore(initialState: initial) {
       AppFeature()
     } withDependencies: {
-      $0.keychain.deleteSession = { @Sendable in }
+      $0.keychain.deleteSession = { @Sendable _ in}
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
@@ -7466,8 +7478,8 @@ struct AppFeatureTests {
       $0.keychain = KeychainClient.inMemory()
       // The resume dials the socket carrying the connection it was handed; the ACCESS TOKEN
       // that request actually leaves with is resolved through the store, not from here.
-      $0.hermesGateway.connect = { @Sendable _, auth in
-        #expect(auth == .bearer(fresh))
+      $0.hermesGateway.connect = { @Sendable connection in
+        #expect(connection.auth == .bearer(fresh))
         return AsyncStream { _ in }
       }
     }
@@ -7515,7 +7527,7 @@ struct AppFeatureTests {
       AppFeature()
     } withDependencies: {
       $0.bearerTokens = tokenStore
-      $0.preferences.clearSelectedProfileID = { @Sendable in profileCleared.setValue(true) }
+      $0.preferences.clearSelectedProfileID = { @Sendable _ in profileCleared.setValue(true) }
       $0.push = PushClient.inMemory().client
     }
     store.exhaustivity = .off
@@ -7632,7 +7644,7 @@ struct AppFeatureTests {
       #expect(tokenStore.current == nil, "\(action) left the token store seeded")
       if deletesKeychainSession {
         #expect(
-          keychain.loadSession(.shared) == nil,
+          keychain.loadSession() == nil,
           "\(action) left (or re-wrote) the Keychain session"
         )
       }
@@ -7666,15 +7678,17 @@ struct AppFeatureTests {
 
     let keychain: KeychainClient = {
       var recording = inMemory
-      recording.saveSession = { @Sendable saved in
+      recording.saveSession = { @Sendable server, saved in
         writes.withValue { $0.append("save") }
-        try inMemory.saveSession(saved)
+        try inMemory.saveSession(server, saved)
       }
-      recording.deleteSession = { @Sendable in
+      recording.deleteSession = { @Sendable server in
+        // A full sign-out deletes the item of every server; this pair is the first one's.
+        guard server == .test else { return try inMemory.deleteSession(server) }
         writes.withValue { $0.append("delete") }
         // Let the in-flight rotation land RIGHT HERE, immediately after the delete.
         parked.value?.resume()
-        try inMemory.deleteSession()
+        try inMemory.deleteSession(server)
       }
       return recording
     }()
@@ -7722,7 +7736,7 @@ struct AppFeatureTests {
       "a rotation wrote the Keychain after logout deleted it: \(writes.value)"
     )
     #expect(
-      inMemory.loadSession(.shared) == nil,
+      inMemory.loadSession() == nil,
       "logout left a restorable bearer session behind"
     )
   }

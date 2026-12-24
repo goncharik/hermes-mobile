@@ -45,11 +45,12 @@ public struct AppFeature {
     /// The re-auth modal, presented when a live (gated) session dies mid-use. While shown,
     /// the dead chat's reconnect stays paused (it pauses itself via `awaitingReauth`).
     @Presents public var reauth: ReauthFeature.State?
-    /// Session ids with a pending approval surfaced via a push tap, not yet viewed. The app-icon
+    /// Chats with a pending approval surfaced via a push tap, not yet viewed. A push names only
+    /// a session id, so an entry's profile can be unknown (`ChatID.matches`). The app-icon
     /// badge mirrors `pendingApprovalSessionIDs.count`; tapping/opening a session clears its
     /// entry (and recomputes the badge). A small dedicated count — distinct from the list's
     /// per-session *unread* (`seenCounts`) concept, which tracks message deltas, not approvals.
-    public var pendingApprovalSessionIDs: Set<String>
+    public var pendingApprovalSessionIDs: Set<ChatID>
     /// Whether the scene is currently backgrounded (set on `.background`, cleared on
     /// `.active`). Guards `.backgroundGraceExpired`: an expiry whose send escaped just as
     /// the user returned must not tear down the socket `.active` freshly redialed.
@@ -69,22 +70,22 @@ public struct AppFeature {
     /// login creates the list. Process-lifetime only (never persisted) — the race it
     /// covers is intra-launch — and cleared on logout (the stash dies with the identity).
     var pendingPushTap: PushTap?
-    /// The server the stashed tap belongs to: the persisted server URL at stash time (the
-    /// agent whose push plugin this device registered with). Kept when an App Intent
+    /// The server the stashed tap belongs to: the first one in the server list at stash time
+    /// (the agent whose push plugin this device registered with). Kept when an App Intent
     /// supersedes the tap, so the landing still scrubs foreign approval badge entries. Guards
     /// the replay — a login that targets a DIFFERENT server drops the stash instead of
     /// resuming a foreign session id there (the resume self-heal would silently create a spurious empty
-    /// chat). `nil` when no URL was stored at stash time (fully logged out); the replay
+    /// chat). `nil` when no server was listed at stash time (fully logged out); the replay
     /// then proceeds unverified — the plan's logged-out → login → open flow, accepted
     /// because pushes only come from a server this device registered with.
     ///
     /// This is the best identity available CLIENT-SIDE, not proof of origin: the push
     /// payload carries no server identity (the generic-body privacy rule forbids adding
     /// one), so a push from a STALE registration on a previous server — logout's
-    /// unregister is best-effort — is stamped with the CURRENT pref and replays here.
+    /// unregister is best-effort — is stamped with the CURRENT server and replays here.
     /// Accepted corner: the worst outcome is the same spurious-empty-chat the self-heal
     /// produces for any unknown id, and logout's unregister keeps the window narrow.
-    var pendingPushTapServerURL: URL?
+    var pendingPushTapServerID: ServerID?
     /// An App Intent launch request (#93) that arrived before the session list existed — the
     /// cold-launch Action button / Siri / Shortcuts case, where `home` only appears once the
     /// auto-connect probe (or a manual login) finishes. Same shape as `pendingPushTap`: single
@@ -93,14 +94,14 @@ public struct AppFeature {
     /// stashes too: stashing an intent clears the tap stash and vice versa, so the landing
     /// replays only the most recent request. A new chat belongs to no session, so it is valid
     /// on whatever server the user signs into; an `.openSession` (a widget / Live Activity tap)
-    /// names a session, so it carries `pendingLaunchIntentServerURL`.
+    /// names a session, so it carries `pendingLaunchIntentServerID`.
     var pendingLaunchIntent: LaunchIntent?
-    /// The server a stashed `.openSession` intent belongs to: the persisted server URL at stash
-    /// time (the server whose sessions the widget mirror showed). Same guard as
-    /// `pendingPushTapServerURL` — a login to a DIFFERENT server drops the open instead of
+    /// The server a stashed `.openSession` intent belongs to: the first one in the server list
+    /// at stash time (the server whose sessions the widget mirror showed). Same guard as
+    /// `pendingPushTapServerID` — a login to a DIFFERENT server drops the open instead of
     /// resuming a foreign session id there. `nil` for the new-chat intents (no session to
-    /// guard) and when no URL was stored (the replay then proceeds unverified).
-    var pendingLaunchIntentServerURL: URL?
+    /// guard) and when no server was listed (the replay then proceeds unverified).
+    var pendingLaunchIntentServerID: ServerID?
     /// The "Show session titles" pref for the Live Activity: off omits the headline title
     /// from the activity content (the Home Screen widgets keep it). Part of `agentStatus`,
     /// so flipping it updates the activity through the one edge.
@@ -122,7 +123,7 @@ public struct AppFeature {
     /// on the slot's next `runningChanged` for it — fresher evidence either way, and how every
     /// new turn starts — on any slot change (`clearLiveChat`, `seatLiveChat`), and on every
     /// logout / user switch. A set only so the projection's input stays plain.
-    var pushFinishedSessionIDs: Set<String> = []
+    var pushFinishedSessionIDs: Set<ChatID> = []
     /// The running Live Activity's ActivityKit id (`nil` while none is up or its start is
     /// still in flight).
     var liveActivityID: String? { liveActivity?.id }
@@ -143,7 +144,7 @@ public struct AppFeature {
       autoConnecting: Bool = false,
       connectionFailed: ConnectionFailedFeature.State? = nil,
       reauth: ReauthFeature.State? = nil,
-      pendingApprovalSessionIDs: Set<String> = []
+      pendingApprovalSessionIDs: Set<ChatID> = []
     ) {
       self.onboarding = onboarding
       self.home = home
@@ -164,15 +165,15 @@ public struct AppFeature {
     /// so a chat there can never be detached — whatever the path holds.
     public var isChatDetached: Bool { layout == .compact && path.isEmpty }
 
-    /// The session the user is currently viewing — the live chat's session key
-    /// (`storedSessionID ?? liveSessionID`) while its chat is on screen, or `nil` when no
-    /// chat is on screen (or a new chat whose id hasn't resolved yet). A detached slot
+    /// The chat the user is currently viewing — the live chat's `chatID` while its chat is on
+    /// screen, or `nil` when no chat is on screen (or a new chat whose id hasn't resolved yet).
+    /// A detached slot
     /// (user on the list) reads `nil` so pushes for that session are NOT suppressed.
     /// Drives foreground push suppression via `.onChange`; the sidebar highlight reads
     /// `highlightedSessionID` below.
-    public var currentViewingSessionID: String? {
+    public var currentViewingSessionID: ChatID? {
       guard !isChatDetached else { return nil }
-      return liveChat?.sessionKey
+      return liveChat?.chatID
     }
 
     /// The sidebar row to highlight (#80) — the session the detail column is showing, and
@@ -181,19 +182,33 @@ public struct AppFeature {
     /// on the path, which includes the pop animation and an interactive swipe-back, when the
     /// list IS visible — the iPhone list must stay unhighlighted. A new chat whose id hasn't
     /// resolved yet reads `nil` too, so no row is highlighted for it.
-    public var highlightedSessionID: String? {
+    public var highlightedSessionID: ChatID? {
       layout == .regular ? currentViewingSessionID : nil
     }
 
     /// Sessions whose list card shows the needs-input status dot: an approval push this
     /// device hasn't opened yet, plus the live chat while an approval / clarify / secret card
     /// is up. The list has no live events for other sessions, so this is what mobile knows.
-    public var needsInputSessionIDs: Set<String> {
+    /// An approval push that came before its row was loaded has no profile: read the set with
+    /// `containsMatch`.
+    public var needsInputSessionIDs: Set<ChatID> {
       var ids = pendingApprovalSessionIDs
-      if let chat = liveChat, chat.pendingInteraction != nil, let key = chat.sessionKey {
-        ids.insert(key)
+      if let chat = liveChat, chat.pendingInteraction != nil, let id = chat.chatID {
+        ids.insertMatching(id)
       }
       return ids
+    }
+
+    /// The chat a push names. It carries only a session id (the generic-body privacy rule), so
+    /// it means the live slot or a loaded row with that id; otherwise a chat of the server the
+    /// app runs, `server` before the list exists, with the profile unknown.
+    func chatID(pushed sessionID: String, server: ServerID?) -> ChatID {
+      if let id = liveChat?.chatID, id.sessionID == sessionID { return id }
+      if let row = home?.sessions.first(where: { $0.sessionID == sessionID }) { return row.id }
+      return ChatID(
+        serverID: home?.connection.serverID ?? server ?? .migrated, profile: .unknown,
+        sessionID: sessionID
+      )
     }
 
     /// What the widgets and the aggregate Live Activity show (`AgentStatusProjection`), or
@@ -203,8 +218,8 @@ public struct AppFeature {
 
     /// What `agentStatus` is built from — the cheap key the surfaces edge watches, so the
     /// projection is only built when an input moved (not on every streaming frame). The live
-    /// slot's running flag overrides its row only when the slot is in the list's profile (the
-    /// same rule as the row-glow patch): another profile's id can't be in these rows. A slot
+    /// slot's running flag overrides its row only when the slot is on the list's server and in
+    /// its profile (the same rule as the row-glow patch): no other id can be in these rows. A slot
     /// the list doesn't carry yet (a new chat) brings its own row, titled by its first prompt.
     var agentStatusInputs: AgentStatusInputs? {
       guard let home, let sessions = home.statusSessions else { return nil }
@@ -216,13 +231,12 @@ public struct AppFeature {
         profile: home.scopedProfileName,
         finishedByPush: pushFinishedSessionIDs
       )
-      if let chat = liveChat, let key = chat.sessionKey,
-        AppFeature.isSameProfile(home.scopedProfileName, chat.profileName) {
-        inputs.slotID = key
+      if let chat = liveChat, let id = chat.chatID, home.covers(id) {
+        inputs.slotID = id
         inputs.slotRunning = chat.isRunning
-        if sessions[id: key] == nil {
+        if sessions[id: id] == nil {
           inputs.slotSession = Session(
-            id: key, title: chat.title, preview: chat.firstUserMessageText
+            id: id, title: chat.title, preview: chat.firstUserMessageText
           )
         }
       }
@@ -288,13 +302,13 @@ public struct AppFeature {
   struct AgentStatusInputs: Equatable, Sendable {
     var connection: ServerConnection
     var sessions: IdentifiedArrayOf<Session>
-    var needsInput: Set<String>
-    var slotID: String?
+    var needsInput: Set<ChatID>
+    var slotID: ChatID?
     var slotRunning = false
     var slotSession: Session?
     var showsTitles: Bool
     var profile: String?
-    var finishedByPush: Set<String> = []
+    var finishedByPush: Set<ChatID> = []
 
     var projection: AgentStatusProjection {
       AgentStatusProjection.make(
@@ -482,7 +496,8 @@ public struct AppFeature {
   @Dependency(\.audioRecorder) var audioRecorder
   @Dependency(\.idleTimer) var idleTimer
   @Dependency(\.filePreview) var filePreview
-  /// The `.bearer` regime's single token owner (#19). `AppFeature` owns its LIFECYCLE — seed
+  @Dependency(\.retiredCookieJar) var retiredCookieJar
+  /// The `.bearer` regime's token owners (#19), one per server. `AppFeature` owns their LIFECYCLE — seed
   /// on launch restore and on a re-auth that hands back a bearer connection, drain on every
   /// logout — while `ConnectionFeature`/`ReauthFeature` seed it for the login they just ran.
   /// Nothing here ever reads a token out of it: `HermesRESTClient`/`HermesGatewayClient` do.
@@ -521,26 +536,30 @@ public struct AppFeature {
         }
         .cancellable(id: CancelID.pushDeliveries, cancelInFlight: true)
         let observers: Effect<Action> = .merge(tapObserver, intentObserver, deliveryObserver)
-        // Launch auto-connect: if a persisted session (token *or* gated cookie) + server
-        // URL exist, silently validate and skip onboarding. Only runs once, before we have
-        // a home. `loadSession` rehydrates a `.cookie` session's cookies into `.shared` so
-        // the REST/WS transports authenticate on this fresh launch.
+        // Launch auto-connect: if the first listed server has a stored sign-in, silently
+        // validate it and skip onboarding. Only runs once, before we have a home.
         // `!didRunLaunchProbe` is the real once-per-process gate (see the property): a
         // re-sent `.task` must never start a SECOND probe while the retry screen is up (it
         // would flip the UI back to the "Connecting…" spinner and, on success, build `home`
         // beside a still-populated slot). The other checks are cheap belt-and-braces.
         guard !state.didRunLaunchProbe, state.home == nil, state.connectionFailed == nil,
-              !state.autoConnecting,
-              let session = keychain.loadSession(.shared),
-              let urlString = preferences.loadServerURL(),
-              let url = parseServerURL(urlString)
+              !state.autoConnecting
         else { return observers }
-        // A `.token` session with an empty token is treated as "no creds" (matches the old
-        // `loadToken()`-non-empty guard) so we stay on onboarding rather than probe blindly.
-        if case .token("") = session { return observers }
+        let connection: ServerConnection
+        switch readStoredSignIn() {
+        case .signedOut:
+          return observers
+        case let .unreadable(url, details):
+          state.didRunLaunchProbe = true
+          state.connectionFailed = ConnectionFailedFeature.State(
+            unreadableSignInFor: url, details: details
+          )
+          return observers
+        case let .found(stored):
+          connection = stored
+        }
         state.didRunLaunchProbe = true
         state.autoConnecting = true
-        let connection = ServerConnection(baseURL: url, auth: session)
         return .merge(
           observers,
           .run { [rest, keychain, bearerTokens, debugLog, networkPath] send in
@@ -549,7 +568,7 @@ public struct AppFeature {
             // unseeded store sends the request with no credentials at all and 401s a
             // perfectly good session into prefilled onboarding. Seeding also re-arms the
             // Keychain persist hook, so a rotation during the probe is saved.
-            Self.seedBearerStore(session, baseURL: url, keychain: keychain, store: bearerTokens)
+            Self.seedBearerStore(connection, keychain: keychain, stores: bearerTokens)
             do {
               try await rest.validateConnection(connection)
               await send(.autoConnectSucceeded(connection))
@@ -605,6 +624,28 @@ public struct AppFeature {
         state.connectionFailed = nil
         return fallBackToOnboarding(&state, connection: connection)
 
+      case .connectionFailed(.delegate(.signInReadRequested)):
+        // Retry on the "sign-in can't be read" screen (a tap or a foreground): read it again,
+        // finishing a migration that stopped, and go on with the ordinary retry probe.
+        switch readStoredSignIn() {
+        case .signedOut:
+          // Readable now, and nothing is stored: the plain launch without a sign-in.
+          state.connectionFailed = nil
+          return .none
+        case let .unreadable(_, details):
+          state.connectionFailed?.details = details
+          return .none
+        case let .found(connection):
+          state.connectionFailed?.connection = connection
+          return .concatenate(
+            // Before the probe, as at launch.
+            .run { [keychain, bearerTokens] _ in
+              Self.seedBearerStore(connection, keychain: keychain, stores: bearerTokens)
+            },
+            .send(.connectionFailed(.retryTapped))
+          )
+        }
+
       case .connectionFailed(.delegate(.logoutConfirmed)):
         // "Log Out" from the retry screen (confirmed): the user is abandoning the stored
         // session, so run the same logout as "Quit to start" (Keychain session + every pref)
@@ -612,17 +653,7 @@ public struct AppFeature {
         // repair. The tap stash and the approval badge set die with the identity too.
         let connection = state.connectionFailed?.connection
         let releaseSlot = releaseSlotDeviceResources(state)
-        bearerTokens.detachPersistence() // BEFORE the delete — see `detachPersistence`
-        try? keychain.deleteSession()
-        preferences.clearServerURL()
-        preferences.clearIdentityScopedPrefs()
-        preferences.saveDefaultSessionSwipeAction(.default)
-        preferences.clearAutoSpeakReplies()
-        preferences.clearModelPickerPrefs()
-        preferences.clearLiveActivityPrefs()
-        preferences.clearOwnedAgentUpdate(nil)
-        preferences.clearOnboardingTipsDismissed() // the next sign-in shows the tips again (#136)
-        chatSnapshot.wipeAll() // cached chats + unsent drafts (#183)
+        serverData.clearAll(signingOutOf: connection)
         debugLog.clear()
         state.connectionFailed = nil
         state.path = .init()
@@ -631,9 +662,9 @@ public struct AppFeature {
         state.onboarding = .init()
         state.rejectedConnection = nil
         state.pendingPushTap = nil
-        state.pendingPushTapServerURL = nil
+        state.pendingPushTapServerID = nil
         state.pendingLaunchIntent = nil
-        state.pendingLaunchIntentServerURL = nil
+        state.pendingLaunchIntentServerID = nil
         state.pendingApprovalSessionIDs = []
         state.pushFinishedSessionIDs = []
         return .merge(
@@ -767,15 +798,14 @@ public struct AppFeature {
           // No session list yet (cold launch still auto-connecting, or on onboarding / the
           // retry screen) — stash for `landOnHome`, never drop: the Action button from a cold
           // start is the main use case. Last-wins across both stashes, so a tap that came
-          // earlier no longer replays. Its origin URL is kept: the landing's cross-server
+          // earlier no longer replays. Its origin server is kept: the landing's cross-server
           // guard still scrubs that tap's approval badge entry on a foreign login. An
           // `.openSession` records its own origin, guarded the same way at the landing.
           state.pendingLaunchIntent = intent
           if case .openSession = intent {
-            state.pendingLaunchIntentServerURL = preferences.loadServerURL()
-              .flatMap(parseServerURL)
+            state.pendingLaunchIntentServerID = preferences.loadServers().first?.id
           } else {
-            state.pendingLaunchIntentServerURL = nil
+            state.pendingLaunchIntentServerID = nil
           }
           state.pendingPushTap = nil
           return .none
@@ -809,7 +839,12 @@ public struct AppFeature {
         // The credentials rejected before this sign-in may have been someone else's (#183).
         // Before the list exists: a replayed tap opens a chat, which reads the store.
         if let rejected = state.rejectedConnection, !Self.isSameAccount(rejected, connection) {
-          chatSnapshot.wipeAll() // cached chats + unsent drafts
+          if rejected.serverID == connection.serverID {
+            serverData.clear(connection.serverID, replacement: connection.auth)
+          } else {
+            serverData.clear(rejected.serverID)
+            preferences.removeServer(rejected.serverID)
+          }
         }
         state.home = makeHomeState(connection: connection)
         // Auto-connect failure falls back to onboarding, so a manual login must also replay
@@ -900,9 +935,9 @@ public struct AppFeature {
         // cache stay cleared — re-opening simply resumes the session fresh.
         // The unsent draft (#183) is the exception: nothing can rebuild it, so it is saved
         // here (the teardown skips the flush) and waits for the confirmed delete below.
-        if let chat = state.liveChat, chat.sessionKey == id, !chat.isComposerBlank,
-           let draftID = chat.draftSessionID {
-          chatSnapshot.saveDraft(draftID, chat.profileName, chat.composerText, date.now)
+        if let chat = state.liveChat, chat.chatID == id, !chat.isComposerBlank,
+           let draftID = chat.draftID {
+          chatSnapshot.saveDraft(draftID, chat.composerText, date.now)
         }
         return closeRemovedSession(&state, id: id, isDelete: true)
 
@@ -917,15 +952,15 @@ public struct AppFeature {
         return finishConfirmedDelete(&state, id: id, profileName: profileName)
 
       case let .home(.renameProfileSucceeded(name, newName)):
-        // The server CONFIRMED the rename. The drafts and the live slot change names in this one
-        // reduction, so no save can land under the old name in between (#183).
-        moveDrafts(of: name, to: newName, &state)
+        // The server CONFIRMED the rename. The stored chats and the live slot change names in this
+        // one reduction, so no save can land under the old name in between (#183).
+        moveChats(of: name, to: newName, &state)
         return .none
 
       case let .home(.deleteProfileSucceeded(name)):
         // The server CONFIRMED the delete: the profile's sessions are gone, and so are their
         // drafts (#183). A live slot of that profile stops saving its own.
-        chatSnapshot.deleteDrafts(name)
+        if let server = state.home?.connection.serverID { chatSnapshot.deleteDrafts(server, name) }
         if let chat = state.liveChat, Self.isSameProfile(chat.profileName, name) {
           state.liveChat?.isProfileDeleted = true
         }
@@ -947,9 +982,9 @@ public struct AppFeature {
         state.onboarding = .init()
         state.rejectedConnection = nil
         state.pendingPushTap = nil
-        state.pendingPushTapServerURL = nil
+        state.pendingPushTapServerID = nil
         state.pendingLaunchIntent = nil
-        state.pendingLaunchIntentServerURL = nil
+        state.pendingLaunchIntentServerID = nil
         state.pendingApprovalSessionIDs = []
         state.pushFinishedSessionIDs = []
         return .merge(
@@ -983,8 +1018,8 @@ public struct AppFeature {
           // one. The list's connection is the snapshot every later chat is built from (a row
           // tap, the regular-width archive/delete refill, the profile reseat) and the one its
           // own REST calls carry: left stale it would reconnect under expired credentials
-          // and, in cookie mode, push that dead jar back into the transport's shared cookie
-          // storage (`wsTicket` rehydrates it), undoing the login that just succeeded.
+          // and, in cookie mode, push that dead jar back into the server's cookie jar
+          // (`wsTicket` rehydrates it), undoing the login that just succeeded.
           state.home?.connection = connection
           // Then resume the dead slot chat in place.
           guard state.liveChat != nil else { return .none }
@@ -994,15 +1029,14 @@ public struct AppFeature {
         // (`makeHomeState` reads the profile pref AFTER the clear, so it seeds defaults.)
         // The approval badge set + tap stash are identity-scoped too — the old user's
         // pending approvals must not badge (or replay into) the new user's list.
-        preferences.clearIdentityScopedPrefs()
-        chatSnapshot.wipeAll() // cached chats + unsent drafts (#183)
+        serverData.clear(connection.serverID, replacement: connection.auth)
         let releaseSlot = releaseSlotDeviceResources(state)
         state.path = .init()
         state.liveChat = nil
         state.pendingPushTap = nil
-        state.pendingPushTapServerURL = nil
+        state.pendingPushTapServerID = nil
         state.pendingLaunchIntent = nil
-        state.pendingLaunchIntentServerURL = nil
+        state.pendingLaunchIntentServerID = nil
         state.pendingApprovalSessionIDs = []
         state.pushFinishedSessionIDs = []
         state.home = makeHomeState(connection: connection)
@@ -1026,17 +1060,7 @@ public struct AppFeature {
         // as `.disconnect`, through the other logout path); badge reset to zero.
         let connection = state.home?.connection ?? state.liveChat?.connection
         let releaseSlot = releaseSlotDeviceResources(state)
-        bearerTokens.detachPersistence() // BEFORE the delete — see `detachPersistence`
-        try? keychain.deleteSession()
-        preferences.clearServerURL()
-        preferences.clearIdentityScopedPrefs()
-        preferences.saveDefaultSessionSwipeAction(.default)
-        preferences.clearAutoSpeakReplies()
-        preferences.clearModelPickerPrefs()
-        preferences.clearLiveActivityPrefs()
-        preferences.clearOwnedAgentUpdate(nil)
-        preferences.clearOnboardingTipsDismissed() // the next sign-in shows the tips again (#136)
-        chatSnapshot.wipeAll() // cached chats + unsent drafts (#183)
+        serverData.clearAll(signingOutOf: connection)
         debugLog.clear()
         state.reauth = nil
         state.path = .init()
@@ -1045,9 +1069,9 @@ public struct AppFeature {
         state.onboarding = .init()
         state.rejectedConnection = nil
         state.pendingPushTap = nil
-        state.pendingPushTapServerURL = nil
+        state.pendingPushTapServerID = nil
         state.pendingLaunchIntent = nil
-        state.pendingLaunchIntentServerURL = nil
+        state.pendingLaunchIntentServerID = nil
         state.pendingApprovalSessionIDs = []
         state.pushFinishedSessionIDs = []
         return .merge(
@@ -1104,8 +1128,8 @@ public struct AppFeature {
         // hydrate confirming the end — is fresher than a push's "finished" mark (#138).
         state.pushFinishedSessionIDs.remove(sessionID)
         let canPatchVisibleRow: Bool
-        if let home = state.home, let chat = state.liveChat {
-          canPatchVisibleRow = Self.isSameProfile(home.scopedProfileName, chat.profileName)
+        if let home = state.home, state.liveChat != nil {
+          canPatchVisibleRow = home.covers(sessionID)
         } else {
           canPatchVisibleRow = false
         }
@@ -1166,9 +1190,13 @@ public struct AppFeature {
           do {
             switch removal.kind {
             case .archive:
-              try await rest.archive(removal.connection, removal.id, true, removal.profileName)
+              try await rest.archive(
+                removal.connection, removal.id.sessionID, true, removal.profileName
+              )
             case .delete:
-              try await rest.deleteSession(removal.connection, removal.id, removal.profileName)
+              try await rest.deleteSession(
+                removal.connection, removal.id.sessionID, removal.profileName
+              )
             }
             await send(.sessionRemovalFinished(removal, failure: nil))
           } catch {
@@ -1213,7 +1241,7 @@ public struct AppFeature {
         if verdict {
           state.home?.deleteSupported = false
         }
-        // Routed on the chat's own in-flight id, not `sessionKey`: a #17 heal may have
+        // Routed on the chat's own in-flight id, not `chatID`: a #17 heal may have
         // recreated the session meanwhile, and the chat that asked must still get its items
         // back.
         if let chat = state.liveChat, chat.removingSessionID == removal.id {
@@ -1246,7 +1274,8 @@ public struct AppFeature {
         // A slot still on its live socket (the grace window) is the truth for its session: the
         // push for turn N can land after turn N+1 (a drained queue, another client) already
         // started there, and must not end it. Only a socket-less slot is blind.
-        if let chat = state.liveChat, chat.sessionKey == push.sessionID, chat.status == .ready {
+        let id = state.chatID(pushed: push.sessionID, server: nil)
+        if let chat = state.liveChat, chat.chatID == id, chat.status == .ready {
           return .none
         }
         debugLog.note("live.activity", "\(push.type ?? "push") ended \(push.sessionID)")
@@ -1254,11 +1283,11 @@ public struct AppFeature {
         // a slot event would (`setSessionRunning`). Then the activity syncs at once, not after
         // the edge's debounce: the wake is short. The edge still fires (the inputs moved) and
         // rewrites the mirror; its activity sync then finds nothing new.
-        if state.liveChat?.sessionKey == push.sessionID {
-          state.pushFinishedSessionIDs.insert(push.sessionID)
+        if state.liveChat?.chatID == id {
+          state.pushFinishedSessionIDs.insert(id)
         }
         return .concatenate(
-          .send(.home(.setSessionRunning(id: push.sessionID, running: false))),
+          .send(.home(.setSessionRunning(id: id, running: false))),
           .send(.liveActivitySyncDue)
         )
 
@@ -1309,7 +1338,8 @@ public struct AppFeature {
     // is suppressed. Opening, popping back to the list, and id-resolution all flow through here.
     .onChange(of: \.currentViewingSessionID) { _, newValue in
       Reduce { _, _ in
-        .run { [push] _ in push.setCurrentSession(newValue) }
+        // A push carries only a session id.
+        .run { [push] _ in push.setCurrentSession(newValue?.sessionID) }
       }
     }
     // The regular-width seat follows the list's selected profile (#80): the seated unprompted
@@ -1664,15 +1694,13 @@ public struct AppFeature {
     connection: ServerConnection,
     profileName: String?
   ) -> Effect<Action> {
-    // Only mutate a visible row when the sidebar is showing the same profile. The active
-    // chat intentionally survives profile switches, so matching by id alone is unsafe.
-    if let home = state.home, Self.isSameProfile(home.scopedProfileName, profileName),
-       home.sessions[id: sessionID]?.unread != nil
-    {
+    // The id names the profile, so a chat that survived a sidebar profile switch can't touch
+    // another profile's row.
+    if state.home?.sessions[id: sessionID]?.unread != nil {
       state.home?.sessions[id: sessionID]?.unread = false
     }
     return .run { [rest] _ in
-      try? await rest.setUnread(connection, sessionID, false, profileName)
+      try? await rest.setUnread(connection, sessionID.sessionID, false, profileName)
     }
   }
 
@@ -1688,20 +1716,23 @@ public struct AppFeature {
   /// approval), then opening it CLEARS that entry below — so a tap that opens nets to zero,
   /// while an approval that can't be opened (no list yet) stays badged until viewed.
   private func reducePushTapped(_ state: inout State, tap: PushTap) -> Effect<Action> {
+    let runningServer = preferences.loadServers().first?.id
     if tap.isApproval {
-      state.pendingApprovalSessionIDs.insert(tap.sessionID)
+      state.pendingApprovalSessionIDs.insertMatching(
+        state.chatID(pushed: tap.sessionID, server: runningServer)
+      )
     }
     guard state.home != nil else {
       // No session list yet (cold launch still auto-connecting or on onboarding) — can't
       // open. Stash the tap for replay once the list exists (#46), remembering which
-      // server it belongs to (the stored URL — the agent this device's push
+      // server it belongs to (the first listed one — the agent this device's push
       // registration points at) so a login to a DIFFERENT server drops it instead of
       // replaying; the badge reflects the now-pending approval either way. Last-wins across
       // both stashes: an earlier App Intent request (#93) no longer replays.
       state.pendingPushTap = tap
-      state.pendingPushTapServerURL = preferences.loadServerURL().flatMap(parseServerURL)
+      state.pendingPushTapServerID = runningServer
       state.pendingLaunchIntent = nil
-      state.pendingLaunchIntentServerURL = nil
+      state.pendingLaunchIntentServerID = nil
       return setBadge(state)
     }
     // Approval-recovery hint (#30 workaround): only an approval tap arms it.
@@ -1726,23 +1757,28 @@ public struct AppFeature {
   /// recovery hint and drives its consuming hydrate. The other branches need no flag — the
   /// open reads the hint from `pendingApprovalSessionIDs`, which the tap has just marked.
   private func reduceOpenSessionRouting(
-    _ state: inout State, sessionID: Session.ID, profile: String?, armsApprovalHint: Bool
+    _ state: inout State, sessionID: String, profile: String?, armsApprovalHint: Bool
   ) -> Effect<Action> {
     guard let home = state.home else { return .none }
-    // The session is the one ALREADY on screen (`currentViewingSessionID` — the slot key
+    let profile = home.profilesSupported ? profile : nil
+    /// Whether a chat is the one asked for; without a profile the session id decides.
+    func isRequested(_ id: ChatID) -> Bool {
+      id.sessionID == sessionID && (profile == nil || id.profile == ProfileKey(profile))
+    }
+    // The session is the one ALREADY on screen (`currentViewingSessionID` — the slot's chat
     // when NOT detached: in compact that means its marker is on the path, in regular the
     // slot is always the visible detail) → NO navigation, path untouched (empty in
     // regular). Badge bookkeeping only: the user is now viewing it, so the pending entry
     // clears (a tap's mark-then-clear nets zero); the content update arrives in place —
     // the live socket is already streaming, and the app activation fires the existing
     // `.foreground` re-hydrate.
-    if state.currentViewingSessionID == sessionID {
-      state.pendingApprovalSessionIDs.remove(sessionID)
+    if let viewing = state.currentViewingSessionID, isRequested(viewing) {
+      state.pendingApprovalSessionIDs.removeMatching(viewing)
       let read: Effect<Action>
       if let chat = state.liveChat {
         read = acknowledgeRead(
           &state,
-          sessionID: sessionID,
+          sessionID: viewing,
           connection: chat.connection,
           profileName: chat.profileName
         )
@@ -1764,10 +1800,15 @@ public struct AppFeature {
     }
     // A row from another profile than the list shows: open it directly under its own
     // profile (the list's row, if any, belongs to a different `state.db`).
-    if let profile, home.profilesSupported,
-       !Self.isSameProfile(profile, home.scopedProfileName)
-    {
-      return reduceOpenSession(&state, session: Session(id: sessionID), profileName: profile)
+    func bareSession(profileName: String?) -> Session {
+      Session(id: ChatID(
+        serverID: home.connection.serverID, profileName: profileName, sessionID: sessionID
+      ))
+    }
+    if let profile, !Self.isSameProfile(profile, home.scopedProfileName) {
+      return reduceOpenSession(
+        &state, session: bareSession(profileName: profile), profileName: profile
+      )
     }
     // Otherwise share the SAME `openSession` flow a list tap uses: a DETACHED slot match
     // (compact only — the user popped to the list; in regular a slot match always took
@@ -1777,7 +1818,8 @@ public struct AppFeature {
     // (`seatLiveChat` resets rather than appends — no stacking on cold launch either).
     // Prefer the loaded `Session` (carries a title); fall back to a minimal `Session(id:)`
     // if it isn't in the list (the chat resumes by stored id and hydrates the title).
-    let session = home.sessions[id: sessionID] ?? Session(id: sessionID)
+    let session = home.sessions.first { $0.sessionID == sessionID }
+      ?? bareSession(profileName: home.scopedProfileName)
     // Opening clears the badge entry + marks current-viewing (handled in the openSession case).
     return .send(.home(.delegate(.openSession(session))))
   }
@@ -1794,18 +1836,18 @@ public struct AppFeature {
     // BEFORE clearing the badge entry so the hydrating chat can synthesize a generic card
     // when the turn is still running. Covers tap→open, slot replacement, and a badged
     // session opened later from the list.
-    let expectsApproval = state.pendingApprovalSessionIDs.contains(session.id)
+    let expectsApproval = state.pendingApprovalSessionIDs.containsMatch(session.id)
     // Opening a session clears its pending-approval badge entry (the user is now viewing it).
     // The current-viewing marker is updated by the reducer's
     // `.onChange(of: currentViewingSessionID)` (one source of truth for nav-derived state).
-    state.pendingApprovalSessionIDs.remove(session.id)
+    state.pendingApprovalSessionIDs.removeMatching(session.id)
     let badge = setBadge(state)
     // Re-opening the slot's OWN session (e.g. tapping the glowing row of a detached
     // running turn): the accumulated live state must survive — a fresh
     // `ChatFeature.State` would discard the detached reasoning/tool/streaming rows.
     // Push the marker back (the path is empty when coming from the list) and
     // re-attach: hydrate against the live socket, reconnecting only if it died.
-    if let chat = state.liveChat, chat.sessionKey == session.id {
+    if let chat = state.liveChat, chat.chatID == session.id {
       if expectsApproval {
         state.liveChat?.expectsPendingApproval = true
       }
@@ -1822,7 +1864,7 @@ public struct AppFeature {
       // reaching this delegate) — but a double-delivered open must not stack a second
       // marker.
       if state.isChatDetached {
-        state.path.append(ChatScreen.State(sessionKey: session.id))
+        state.path.append(ChatScreen.State(sessionKey: session.sessionID))
       }
       return .merge(badge, read, .send(.liveChat(.reattached)))
     }
@@ -1830,7 +1872,7 @@ public struct AppFeature {
     // (and the rename pre-fill); a real title arrives via `session.info` on resume.
     var chat = ChatFeature.State(
       connection: home.connection,
-      resumeStoredID: session.id,
+      resumeStoredID: session.sessionID,
       profileName: profileName,
       title: session.resolvedTitle
     )
@@ -1952,8 +1994,12 @@ public struct AppFeature {
   private func makeHomeState(connection: ServerConnection) -> SessionListFeature.State {
     SessionListFeature.State(
       connection: connection,
-      selectedProfileName: SessionListFeature.State.persistedProfileName(preferences),
-      profilesSupported: SessionListFeature.State.persistedProfilesSupported(preferences),
+      selectedProfileName: SessionListFeature.State.persistedProfileName(
+        preferences, server: connection.serverID
+      ),
+      profilesSupported: SessionListFeature.State.persistedProfilesSupported(
+        preferences, server: connection.serverID
+      ),
       // Seeded here too (not only on the list's `.task`) so hidden tips never flash.
       showsOnboardingTips: !preferences.loadOnboardingTipsDismissed()
     )
@@ -1975,13 +2021,13 @@ public struct AppFeature {
   /// connected to is DROPPED, not replayed — resuming a foreign session id would trip the
   /// "session not found" self-heal into creating a spurious empty chat. Dropping also
   /// scrubs EVERY pending-approval badge entry, not just the stashed tap's: the stash is
-  /// last-wins, but every pre-home tap was stamped with the same origin (the persisted
-  /// URL is constant across the pre-home window, and each identity teardown clears the
+  /// last-wins, but every pre-home tap was stamped with the same origin (the first listed
+  /// server is constant across the pre-home window, and each identity teardown clears the
   /// set), so earlier badged approvals are equally foreign — they can never be viewed
   /// here (a foreign session never appears in this server's list, and opening is the
   /// only other clear path), and would otherwise stick for the process lifetime. An
-  /// unknown origin (`nil` — no stored URL at stash time) replays unverified; see
-  /// `pendingPushTapServerURL`.
+  /// unknown origin (`nil` — no server listed at stash time) replays unverified, and its
+  /// badge entries move to the server that was connected; see `pendingPushTapServerID`.
   ///
   /// A stashed App Intent request (#93) replays through the "New session" path, which fills
   /// the slot, so no detail seat is filled first. The two stashes are mutually exclusive
@@ -1990,7 +2036,7 @@ public struct AppFeature {
   /// auto-connect landing (`replaysLaunchAction`): a retry-screen re-probe or a manual login
   /// can come minutes or hours later, so those replay it as a plain new chat. A stashed
   /// `.openSession` replays through the push-tap routing instead, under the same cross-server
-  /// guard as a tap (its own `pendingLaunchIntentServerURL`).
+  /// guard as a tap (its own `pendingLaunchIntentServerID`).
   ///
   /// The Live Activity (#138): the toggles are seeded from the device prefs, and any activity
   /// already on screen is ended. None can be this landing's — a start needs the list's first
@@ -2012,23 +2058,27 @@ public struct AppFeature {
     _ state: inout State, replaysLaunchAction: Bool
   ) -> Effect<Action> {
     let intent = state.pendingLaunchIntent
-    let intentOrigin = state.pendingLaunchIntentServerURL
+    let intentOrigin = state.pendingLaunchIntentServerID
     let tap = state.pendingPushTap
-    let origin = state.pendingPushTapServerURL
+    let origin = state.pendingPushTapServerID
     state.pendingLaunchIntent = nil
-    state.pendingLaunchIntentServerURL = nil
+    state.pendingLaunchIntentServerID = nil
     state.pendingPushTap = nil
-    state.pendingPushTapServerURL = nil
-    let connected = state.home?.connection.baseURL
-    func isForeign(_ origin: URL?) -> Bool {
+    state.pendingPushTapServerID = nil
+    let connected = state.home?.connection.serverID
+    func isForeign(_ origin: ServerID?) -> Bool {
       guard let origin, let connected else { return false }
-      return !Self.isSameServer(origin, connected)
+      return origin != connected
     }
     let tapIsForeign = isForeign(origin)
     var badge: Effect<Action> = .none
     if tapIsForeign, !state.pendingApprovalSessionIDs.isEmpty {
       state.pendingApprovalSessionIDs.removeAll()
       badge = setBadge(state)
+    } else if let connected {
+      state.pendingApprovalSessionIDs = Set(state.pendingApprovalSessionIDs.map {
+        ChatID(serverID: connected, profile: $0.profile, sessionID: $0.sessionID)
+      })
     }
     if case let .openSession(id, profile) = intent {
       guard !isForeign(intentOrigin) else {
@@ -2094,12 +2144,12 @@ public struct AppFeature {
   /// show an empty destination under a Back button; in regular the torn-down chat WAS the
   /// detail column, so a fresh new chat is seated behind it (`detailRefill`).
   private func closeRemovedSession(
-    _ state: inout State, id: String, isDelete: Bool
+    _ state: inout State, id: ChatID, isDelete: Bool
   ) -> Effect<Action> {
     let wipeSnapshot: Effect<Action> = isDelete
       ? .run { [chatSnapshot] _ in chatSnapshot.deleteSnapshot(id) } : .none
     guard let chat = state.liveChat,
-      chat.sessionKey == id || chat.removingSessionID == id
+      chat.chatID == id || chat.removingSessionID == id
     else { return wipeSnapshot }
     if state.layout == .compact {
       state.path.removeAll()
@@ -2114,27 +2164,36 @@ public struct AppFeature {
   /// `sessionDeleteSucceeded` and the chat menu's delete. `profileName` is the profile the
   /// DELETE was sent with, never the one selected when the reply lands.
   private func finishConfirmedDelete(
-    _ state: inout State, id: String, profileName: String?
+    _ state: inout State, id: ChatID, profileName: String?
   ) -> Effect<Action> {
-    chatSnapshot.deleteDraft(id, profileName)
-    state.pendingApprovalSessionIDs.remove(id)
+    chatSnapshot.deleteDraft(
+      ChatID(serverID: id.serverID, profileName: profileName, sessionID: id.sessionID)
+    )
+    state.pendingApprovalSessionIDs.removeMatching(id)
     return setBadge(state)
   }
 
-  /// A profile rename was server-CONFIRMED: its unsent drafts go under the new name, and a live
-  /// slot of the profile follows, or its next save would write under the old one again (#183).
+  /// A profile rename was server-CONFIRMED: its stored chats (snapshots, turn anchors, unsent
+  /// drafts) and badge entries go under the new name, and a live slot of the profile follows, or
+  /// its next save would write under the old one again (#183).
   ///
   /// The list changes the name only on this same action, so a session opened during the request is
   /// normally still under the old one. A profile refresh can bring the new name before the reply,
   /// though, and a session opened under it found no draft. A blank composer takes in the draft
   /// now stored under the new name; the next save would erase it otherwise (as in
   /// `ChatFeature.moveDraft`).
-  private func moveDrafts(of name: String, to newName: String, _ state: inout State) {
-    chatSnapshot.moveDrafts(name, newName)
-    guard var chat = state.liveChat else { return }
+  private func moveChats(of name: String, to newName: String, _ state: inout State) {
+    guard let server = state.home?.connection.serverID else { return }
+    chatSnapshot.moveProfile(server, name, newName)
+    func renamed(_ ids: Set<ChatID>) -> Set<ChatID> {
+      Set(ids.map { $0.renamingProfile(name, to: newName, on: server) })
+    }
+    state.pendingApprovalSessionIDs = renamed(state.pendingApprovalSessionIDs)
+    state.pushFinishedSessionIDs = renamed(state.pushFinishedSessionIDs)
+    guard var chat = state.liveChat, chat.connection.serverID == server else { return }
     if Self.isSameProfile(chat.profileName, name) { chat.profileName = newName }
     if Self.isSameProfile(chat.profileName, newName), chat.isComposerBlank,
-       let id = chat.draftSessionID, let draft = chatSnapshot.loadDraft(id, newName) {
+       let id = chat.draftID, let draft = chatSnapshot.loadDraft(id) {
       chat.composerText = draft
     }
     state.liveChat = chat
@@ -2143,8 +2202,7 @@ public struct AppFeature {
   /// Whether a chat-menu removal's reply belongs to the server the app is signed in to now.
   /// The removal effect is cancelled on logout; this guard covers a reply already queued.
   private func isCurrentServer(_ connection: ServerConnection, _ state: State) -> Bool {
-    guard let home = state.home else { return false }
-    return Self.isSameServer(connection.baseURL, home.connection.baseURL)
+    connection.serverID == state.home?.connection.serverID
   }
 
   /// The regular-width detail seat for the current list — a fresh new chat under its
@@ -2157,22 +2215,12 @@ public struct AppFeature {
     return newChat(for: home)
   }
 
-  /// Server identity for the stash guard: scheme + host (both case-insensitive per
-  /// RFC 3986, so lowercased) + literal port — path/trailing-slash/casing variations of
-  /// the same server must not drop a legitimate replay. Default-port drift
-  /// (`http://host` vs `http://host:80`) is accepted as a mismatch: both URLs come from
-  /// the same persisted-string pipeline, so they only diverge across a genuine re-login.
-  private static func isSameServer(_ a: URL, _ b: URL) -> Bool {
-    a.scheme?.lowercased() == b.scheme?.lowercased()
-      && a.host?.lowercased() == b.host?.lowercased()
-      && a.port == b.port
-  }
-
   /// Whether a sign-in through onboarding is the person whose stored credentials were rejected
   /// (#183): the same server, and the same user by the rules of `ReauthFeature`. Token mode has no
   /// identity, so it always counts as the same user; another auth regime never does.
   private static func isSameAccount(_ old: ServerConnection, _ new: ServerConnection) -> Bool {
-    guard isSameServer(old.baseURL, new.baseURL) else { return false }
+    // A sign-in to a listed address keeps the entry's id (`PreferencesClient.serverID`).
+    guard old.serverID == new.serverID else { return false }
     switch (old.auth, new.auth) {
     case (.token, .token):
       return true
@@ -2232,8 +2280,56 @@ public struct AppFeature {
       token: connection.auth.token
     )
     guard case .bearer = connection.auth else { return .none }
-    let claim = bearerTokens.claimOwnership() // minted here, applied on the next tick
-    return .run { [bearerTokens] _ in bearerTokens.clear(claim: claim) }
+    let tokens = bearerTokens.store(for: connection.serverID)
+    let claim = tokens.claimOwnership() // minted here, applied on the next tick
+    return .run { _ in tokens.clear(claim: claim) }
+  }
+
+  /// What the phone stores about its servers, for the sign-outs and user switches.
+  private var serverData: ServerDataCleaner {
+    ServerDataCleaner(
+      bearerTokens: bearerTokens, chatSnapshot: chatSnapshot, keychain: keychain,
+      preferences: preferences
+    )
+  }
+
+  /// What the phone knows about the sign-in of the server it runs (the first listed one).
+  private enum StoredSignIn {
+    /// Or never signed in.
+    case signedOut
+    case found(ServerConnection)
+    /// The Keychain did not answer: an error to retry, never a sign-out.
+    case unreadable(URL, details: String)
+  }
+
+  /// Move an old install's server into the list, then read the first server's sign-in. For a
+  /// `.cookie` one the read also fills the server's cookie jar, so this launch's requests
+  /// authenticate.
+  private func readStoredSignIn() -> StoredSignIn {
+    func unreadable(_ address: String?, _ error: any Error) -> StoredSignIn {
+      let details = ConnectionFailure(error, step: .keychain).detail
+      debugLog.note(ConnectionFailure.logType, details)
+      return address.flatMap(parseServerURL).map { .unreadable($0, details: details) } ?? .signedOut
+    }
+    do {
+      try ServerMigration(
+        keychain: keychain, preferences: preferences, retiredCookieJar: retiredCookieJar
+      )
+      .run()
+    } catch {
+      return unreadable(preferences.loadLegacyServer()?.address, error)
+    }
+    guard let server = preferences.loadServers().first, let url = parseServerURL(server.address)
+    else { return .signedOut }
+    switch keychain.loadSession(server.id) {
+    // An empty token is "no credentials": stay on onboarding rather than probe blindly.
+    case .notFound, .found(.token("")):
+      return .signedOut
+    case let .found(session):
+      return .found(ServerConnection(serverID: server.id, baseURL: url, auth: session))
+    case let .unreadable(status):
+      return unreadable(server.address, KeychainError.unhandled(status))
+    }
   }
 
   /// Release what the slot holds OUTSIDE its effects, right before every nil-out: the
@@ -2308,9 +2404,12 @@ public struct AppFeature {
   ) -> ReauthFeature.State {
     switch connection.auth {
     case .token:
-      return ReauthFeature.State(serverURL: connection.baseURL, method: .token)
+      return ReauthFeature.State(
+        serverID: connection.serverID, serverURL: connection.baseURL, method: .token
+      )
     case let .cookie(session):
       return ReauthFeature.State(
+        serverID: connection.serverID,
         serverURL: connection.baseURL,
         method: .password,
         provider: session.provider,
@@ -2318,6 +2417,7 @@ public struct AppFeature {
       )
     case let .bearer(session):
       return ReauthFeature.State(
+        serverID: connection.serverID,
         serverURL: connection.baseURL,
         method: .oauth,
         provider: session.provider,
@@ -2328,19 +2428,19 @@ public struct AppFeature {
     }
   }
 
-  /// Install a restored/refreshed bearer pair in the token store, with the Keychain save as
-  /// the persist hook so a rotation performed inside the store is written back. A no-op for
-  /// the other two regimes. Static (and dependency-taking) because it runs inside `@Sendable`
+  /// Install a restored/refreshed bearer pair in its server's token store, with the Keychain
+  /// save as the persist hook so a rotation performed inside the store is written back. A no-op
+  /// for the other two regimes. Static (and dependency-taking) because it runs inside `@Sendable`
   /// effect closures, where the reducer `self` is not `Sendable`.
   private static func seedBearerStore(
-    _ auth: AuthSession,
-    baseURL: URL,
+    _ connection: ServerConnection,
     keychain: KeychainClient,
-    store: BearerTokenStore
+    stores: BearerTokenStores
   ) {
-    guard case let .bearer(bearer) = auth else { return }
-    store.seed(bearer, baseURL: baseURL) { rotated in
-      try keychain.saveSession(.bearer(rotated))
+    guard case let .bearer(bearer) = connection.auth else { return }
+    let server = connection.serverID
+    stores.store(for: server).seed(bearer, baseURL: connection.baseURL) { rotated in
+      try keychain.saveSession(server, .bearer(rotated))
     }
   }
 
@@ -2368,12 +2468,13 @@ public struct AppFeature {
     // Called for its synchronous prefs clearing too, so it must run unconditionally.
     let unregister = unregisterPushOnLogout(connection: connection)
     guard let connection, case .bearer = connection.auth else { return unregister }
-    let claim = bearerTokens.claimOwnership()
+    let tokens = bearerTokens.store(for: connection.serverID)
+    let claim = tokens.claimOwnership()
     return .concatenate(
       unregister,
-      .run { [rest, bearerTokens] _ in
+      .run { [rest] _ in
         await rest.logout(connection)
-        bearerTokens.clear(claim: claim)
+        tokens.clear(claim: claim)
       }
     )
   }

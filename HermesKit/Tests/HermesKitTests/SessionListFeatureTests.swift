@@ -28,26 +28,27 @@ extension RESTTransportSuite {
       let rows = try await rest.search(connection, "find", profile)
       let row = try #require(rows.first)
       #expect(row.pinned == nil)
-      let original = pinned ? ["keep"] : ["keep", "a"]
-      let expected = pinned ? ["keep", "a"] : ["keep"]
+      let a = ChatID.test("a", profile: profile)
+      let original: [ChatID] = pinned ? ["keep"] : ["keep", a]
+      let expected: [ChatID] = pinned ? ["keep", a] : ["keep"]
       let prefs = PreferencesClient.inMemory()
       prefs.savePinnedIDs(original)
-      prefs.saveSeenCounts(["a": 0])
+      prefs.saveSeenCounts([a: 0])
       let initial = SessionListFeature.State(
         connection: connection, sessions: [row], searchQuery: "find",
-        seenCounts: ["a": 0], pinnedIDs: original,
+        seenCounts: [a: 0], pinnedIDs: original,
         selectedProfileName: profile, profilesSupported: true, cronJobsSupported: false
       )
       // A checkpoint proves that this server previously returned a capable list.
-      prefs.savePinMigration(initial.pinMigrationServerID, PinMigration(pendingIDs: []))
+      prefs.savePinMigration(initial.connection.serverID, PinMigration(pendingIDs: []))
       let store = TestStore(initialState: initial) { SessionListFeature() } withDependencies: {
         $0.preferences = prefs
         $0.date = .constant(initial.now)
         $0.hermesREST = rest
       }
-      await store.send(pinned ? .pinSession(id: "a") : .unpinSession(id: "a")) {
+      await store.send(pinned ? .pinSession(id: a) : .unpinSession(id: a)) {
         $0.pinnedIDs = expected
-        $0.pinMutations["a"] = .init(
+        $0.pinMutations[a] = .init(
           pinned: pinned, previousIndex: pinned ? nil : 1,
           profileName: profile
         )
@@ -82,7 +83,7 @@ struct SessionListFeatureTests {
     let prefs = PreferencesClient.inMemory()
     let writes = LockIsolated<[String]>([])
     let initial = SessionListFeature.State(connection: connection, sessions: [Session(id: "hit")], searchQuery: "find", profilesSupported: true, cronJobsSupported: false)
-    prefs.savePinMigration(initial.pinMigrationServerID, PinMigration(pendingIDs: []))
+    prefs.savePinMigration(initial.connection.serverID, PinMigration(pendingIDs: []))
     let store = TestStore(initialState: initial) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
       $0.date = .constant(now)
@@ -140,19 +141,19 @@ struct SessionListFeatureTests {
       }
     }
     await store.send(.pinSession(id: "a")) { $0.pinnedIDs = ["a"] }
-    #expect(prefs.loadPinMigration(store.state.pinMigrationServerID) == nil)
+    #expect(prefs.loadPinMigration(store.state.connection.serverID) == nil)
     await store.send(.sessionsResponse(.success([Session(id: "a", pinned: false)]))) {
       $0.sessions = [Session(id: "a", pinned: false)]
       $0.seenCounts = ["a": 0]
       $0.pinMutations["a"] = .init(pinned: true, previousIndex: 0, profileName: "work")
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
-    #expect(prefs.loadPinMigration(store.state.pinMigrationServerID)?.pendingIDs == ["a"])
+    #expect(prefs.loadPinMigration(store.state.connection.serverID)?.pendingIDs == ["a"])
     await clock.advance(by: .seconds(1))
     await store.receive(\.pinMigrationFinished) { $0.pinMutations = [:] }
     await store.send(.sessionsResponse(.success([Session(id: "a", pinned: false)]))) { $0.pinnedIDs = [] }
     await store.finish()
-    #expect(prefs.loadPinMigration(store.state.pinMigrationServerID)?.pendingIDs == [])
+    #expect(prefs.loadPinMigration(store.state.connection.serverID)?.pendingIDs == [])
   }
 
   @Test(arguments: [true, false])
@@ -256,13 +257,13 @@ struct SessionListFeatureTests {
         $0.pinMutations["a"] = .init(pinned: true, previousIndex: 0, profileName: "default")
         if !$0.isSearching { $0.statusSessions = $0.sessions }
       }
-      #expect(prefs.loadPinMigration(store.state.pinMigrationServerID)?.pendingIDs == ["a"])
+      #expect(prefs.loadPinMigration(store.state.connection.serverID)?.pendingIDs == ["a"])
       await clock.advance(by: .seconds(1))
       await store.receive(\.pinMigrationFinished) { $0.pinMutations = [:] }
     }
     await store.finish()
     #expect(writes.value == 2)
-    #expect(prefs.loadPinMigration(store.state.pinMigrationServerID)?.pendingIDs == [])
+    #expect(prefs.loadPinMigration(store.state.connection.serverID)?.pendingIDs == [])
   }
 
   /// A legacy pin unpinned locally while server writes were off (a failed profiles probe)
@@ -272,7 +273,7 @@ struct SessionListFeatureTests {
     let initial = SessionListFeature.State(
       connection: connection, pinnedIDs: [], profilesSupported: true
     )
-    prefs.savePinMigration(initial.pinMigrationServerID, PinMigration(pendingIDs: ["a"]))
+    prefs.savePinMigration(initial.connection.serverID, PinMigration(pendingIDs: ["a"]))
     let store = TestStore(initialState: initial) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
     }
@@ -308,7 +309,7 @@ struct SessionListFeatureTests {
       }
     }
     let first = launch(fails: true)
-    let server = first.state.pinMigrationServerID
+    let server = first.state.connection.serverID
     await first.send(.sessionsResponse(.success([Session(id: "a", pinned: false)]))) {
       $0.sessions = [Session(id: "a", pinned: false)]
       $0.seenCounts = ["a": 0]
@@ -346,7 +347,7 @@ struct SessionListFeatureTests {
     state.pinMutations["a"] = .init(
       pinned: false, previousIndex: 0, profileName: "default"
     )
-    prefs.savePinMigration(state.pinMigrationServerID, migration)
+    prefs.savePinMigration(state.connection.serverID, migration)
     let writes = LockIsolated(0)
     let store = TestStore(initialState: state) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
@@ -360,7 +361,7 @@ struct SessionListFeatureTests {
       $0.seenCounts = ["a": 0]
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
-    #expect(prefs.loadPinMigration(state.pinMigrationServerID) == migration)
+    #expect(prefs.loadPinMigration(state.connection.serverID) == migration)
     #expect(writes.value == 0)
     await store.send(.pinWriteFinished(
       id: "a", profileName: "default", error: .unreachable
@@ -377,7 +378,7 @@ struct SessionListFeatureTests {
     await store.finish()
     #expect(writes.value == 1)
     #expect(prefs.loadPinnedIDs() == ["a"])
-    #expect(prefs.loadPinMigration(state.pinMigrationServerID)?.pendingIDs == [])
+    #expect(prefs.loadPinMigration(state.connection.serverID)?.pendingIDs == [])
   }
 
   @Test func offPageMigrationAcceptsServerTrueThenDesktopUnpinWithoutWriting() async {
@@ -396,13 +397,13 @@ struct SessionListFeatureTests {
       $0.seenCounts = Dictionary(uniqueKeysWithValues: page.map { ($0.id, 0) })
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
-    #expect(prefs.loadPinMigration(initial.pinMigrationServerID)?.pendingIDs == ["off-page"])
+    #expect(prefs.loadPinMigration(initial.connection.serverID)?.pendingIDs == ["off-page"])
     await store.send(.sessionsResponse(.success([Session(id: "off-page", pinned: true)]))) {
       $0.sessions = [Session(id: "off-page", pinned: true)]
       $0.seenCounts["off-page"] = 0
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
-    #expect(prefs.loadPinMigration(initial.pinMigrationServerID)?.pendingIDs == [])
+    #expect(prefs.loadPinMigration(initial.connection.serverID)?.pendingIDs == [])
     await store.send(.sessionsResponse(.success([Session(id: "off-page", pinned: false)]))) {
       $0.sessions = [Session(id: "off-page", pinned: false)]
       $0.pinnedIDs = []
@@ -440,7 +441,7 @@ struct SessionListFeatureTests {
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
     await first.finish()
-    let server = first.state.pinMigrationServerID
+    let server = first.state.connection.serverID
     #expect(prefs.loadPinMigration(server)?.pendingIDs == ["later", "other-profile", "nil-row"])
     let store = relaunch ? launch() : first
     await store.send(.sessionsResponse(.success([Session(id: "later", pinned: false), Session(id: "nil-row")]))) {
@@ -493,7 +494,7 @@ struct SessionListFeatureTests {
       $0.seenCounts = ["work-pin": 0]
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
-    #expect(prefs.loadPinMigration(store.state.pinMigrationServerID)?.pendingIDs == ["default-pin", "off-page"])
+    #expect(prefs.loadPinMigration(store.state.connection.serverID)?.pendingIDs == ["default-pin", "off-page"])
     await store.send(.selectProfile(name: "default")) {
       $0.selectedProfileName = "default"
       $0.sessions = []
@@ -507,13 +508,13 @@ struct SessionListFeatureTests {
       $0.pinMutations["default-pin"] = .init(pinned: true, previousIndex: 1, profileName: "default")
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
-    #expect(prefs.loadPinMigration(store.state.pinMigrationServerID)?.pendingIDs == ["default-pin", "off-page"])
+    #expect(prefs.loadPinMigration(store.state.connection.serverID)?.pendingIDs == ["default-pin", "off-page"])
     await clock.advance(by: .seconds(1))
     await store.receive(\.pinMigrationFinished) { $0.pinMutations = [:] }
     await store.finish()
     #expect(writes.value == ["default:default-pin"])
     #expect(prefs.loadPinnedIDs() == ["work-pin", "default-pin", "off-page"])
-    #expect(prefs.loadPinMigration(store.state.pinMigrationServerID)?.pendingIDs == ["off-page"])
+    #expect(prefs.loadPinMigration(store.state.connection.serverID)?.pendingIDs == ["off-page"])
   }
 
   @Test func pinMigrationProfileSwitchPreservesRows() async {
@@ -597,7 +598,7 @@ struct SessionListFeatureTests {
     await store.finish()
     #expect(store.state.pinnedIDs == ["a"])
     #expect(prefs.loadPinnedIDs() == ["a"])
-    #expect(prefs.loadPinMigration(state.pinMigrationServerID) == nil)
+    #expect(prefs.loadPinMigration(state.connection.serverID) == nil)
   }
 
   @Test(arguments: ["server", "profile", "missing-checkpoint", "retired-id", "no-mutation"])
@@ -615,18 +616,18 @@ struct SessionListFeatureTests {
     }
     prefs.savePinnedIDs(state.pinnedIDs)
     if mismatch != "missing-checkpoint" {
-      prefs.savePinMigration(state.pinMigrationServerID, migration)
+      prefs.savePinMigration(state.connection.serverID, migration)
     }
     let store = TestStore(initialState: state) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
     }
     await store.send(.pinMigrationFinished(
-      server: mismatch == "server" ? "https://other.example" : state.pinMigrationServerID,
+      server: mismatch == "server" ? .other : state.connection.serverID,
       id: "a", profileName: mismatch == "profile" ? "other" : "default", error: nil
     ))
     await store.finish()
     #expect(prefs.loadPinnedIDs() == ["newer"])
-    #expect(prefs.loadPinMigration(state.pinMigrationServerID) == (mismatch == "missing-checkpoint" ? nil : migration))
+    #expect(prefs.loadPinMigration(state.connection.serverID) == (mismatch == "missing-checkpoint" ? nil : migration))
   }
 
   @Test func loadSuccess() async {
@@ -1049,7 +1050,7 @@ struct SessionListFeatureTests {
       $0.sessions = [Session(id: "a", pinned: true)]
     }
     await store.finish()
-    #expect(prefs.loadPinMigration(initial.pinMigrationServerID) == nil)
+    #expect(prefs.loadPinMigration(initial.connection.serverID) == nil)
     #expect(prefs.loadPinnedIDs().isEmpty)
     await store.send(.binding(.set(\.searchQuery, ""))) {
       $0.searchQuery = ""
@@ -1065,20 +1066,20 @@ struct SessionListFeatureTests {
     }
     await store.finish()
     #expect(prefs.loadPinnedIDs().isEmpty)
-    #expect(prefs.loadPinMigration(initial.pinMigrationServerID)?.pendingIDs == [])
+    #expect(prefs.loadPinMigration(initial.connection.serverID)?.pendingIDs == [])
   }
 
   @Test(arguments: [true, false], ["default", "work"])
   func searchIgnoresMembershipEvenWithKnownCapability(serverPinned: Bool, profile: String) async {
     let prefs = PreferencesClient.inMemory()
-    let original = serverPinned ? ["keep", "legacy"] : ["keep", "legacy", "a"]
+    let original: [ChatID] = serverPinned ? ["keep", "legacy"] : ["keep", "legacy", "a"]
     prefs.savePinnedIDs(original)
     let initial = SessionListFeature.State(
       connection: connection, searchQuery: "find", seenCounts: ["a": 0],
       pinnedIDs: original, selectedProfileName: profile, profilesSupported: true
     )
     let migration = PinMigration(pendingIDs: original)
-    prefs.savePinMigration(initial.pinMigrationServerID, migration)
+    prefs.savePinMigration(initial.connection.serverID, migration)
     let store = TestStore(initialState: initial) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
     }
@@ -1088,13 +1089,13 @@ struct SessionListFeatureTests {
     await store.finish()
     #expect(store.state.pinnedIDs == original)
     #expect(prefs.loadPinnedIDs() == original)
-    #expect(prefs.loadPinMigration(initial.pinMigrationServerID) == migration)
+    #expect(prefs.loadPinMigration(initial.connection.serverID) == migration)
   }
 
   @Test(arguments: [true, false])
   func searchExplicitMembershipIgnoresPendingLegacyMigration(serverPinned: Bool) async {
     let prefs = PreferencesClient.inMemory()
-    let original = serverPinned ? ["legacy"] : ["legacy", "a"]
+    let original: [ChatID] = serverPinned ? ["legacy"] : ["legacy", "a"]
     let expected = original
     prefs.savePinnedIDs(original)
     let initial = SessionListFeature.State(
@@ -1102,7 +1103,7 @@ struct SessionListFeatureTests {
       pinnedIDs: original, selectedProfileName: "work", profilesSupported: true
     )
     let migration = PinMigration(pendingIDs: ["a", "legacy"])
-    prefs.savePinMigration(initial.pinMigrationServerID, migration)
+    prefs.savePinMigration(initial.connection.serverID, migration)
     let store = TestStore(initialState: initial) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
       $0.hermesREST.setPinned = { @Sendable _, _, _, _ in Issue.record("Search must not migrate") }
@@ -1112,13 +1113,13 @@ struct SessionListFeatureTests {
     }
     await store.finish()
     #expect(prefs.loadPinnedIDs() == expected)
-    #expect(prefs.loadPinMigration(initial.pinMigrationServerID) == migration)
+    #expect(prefs.loadPinMigration(initial.connection.serverID) == migration)
   }
 
   @Test(arguments: [true, false], ["pin", "other-profile-pin", "archive", "delete"])
   func searchMembershipPreservesPendingOperations(serverPinned: Bool, operation: String) async {
     let prefs = PreferencesClient.inMemory()
-    let original = serverPinned ? ["absent", "legacy"] : ["absent", "legacy", "a"]
+    let original: [ChatID] = serverPinned ? ["absent", "legacy"] : ["absent", "legacy", "a"]
     prefs.savePinnedIDs(original)
     var initial = SessionListFeature.State(
       connection: connection, searchQuery: "find", seenCounts: ["a": 0, "legacy": 0, "other": 0],
@@ -1135,7 +1136,7 @@ struct SessionListFeatureTests {
     default: break
     }
     let migration = PinMigration(pendingIDs: ["a", "legacy", "absent"])
-    prefs.savePinMigration(initial.pinMigrationServerID, migration)
+    prefs.savePinMigration(initial.connection.serverID, migration)
     let rows = [Session(id: "a", pinned: serverPinned), Session(id: "legacy"), Session(id: "other", pinned: true)]
     let store = TestStore(initialState: initial) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
@@ -1149,7 +1150,7 @@ struct SessionListFeatureTests {
     await store.finish()
     #expect(!store.state.canChangePin(id: "a"))
     #expect(prefs.loadPinnedIDs() == original)
-    #expect(prefs.loadPinMigration(initial.pinMigrationServerID) == migration)
+    #expect(prefs.loadPinMigration(initial.connection.serverID) == migration)
   }
 
   @Test(arguments: [true, false], ["list", "search", "mixed-list", "mixed-search", "legacy-list", "legacy-search"])
@@ -1160,8 +1161,8 @@ struct SessionListFeatureTests {
     let defaults = UserDefaults(suiteName: suite)!
     defer { defaults.removePersistentDomain(forName: suite) }
     let prefs = PreferencesClient.live(defaults: defaults)
-    let original = pinned ? ["b", "c"] : ["b", "a", "c"]
-    let expected = pinned ? ["b", "c", "a"] : ["b", "c"]
+    let original: [ChatID] = pinned ? ["b", "c"] : ["b", "a", "c"]
+    let expected: [ChatID] = pinned ? ["b", "c", "a"] : ["b", "c"]
     prefs.savePinnedIDs(original)
     let initial = SessionListFeature.State(
       connection: connection,
@@ -1187,13 +1188,13 @@ struct SessionListFeatureTests {
     #expect(writes.value == 0)
     #expect(store.state.pinMutations.isEmpty)
     #expect(store.state.loadError == nil)
-    #expect(prefs.loadPinMigration(initial.pinMigrationServerID) == nil)
+    #expect(prefs.loadPinMigration(initial.connection.serverID) == nil)
   }
 
   @Test(arguments: [true, false])
   func explicitPinCapabilityWritesInMixedRows(pinned: Bool) async {
     let prefs = PreferencesClient.inMemory()
-    let original = pinned ? ["legacy"] : ["legacy", "a"]
+    let original: [ChatID] = pinned ? ["legacy"] : ["legacy", "a"]
     prefs.savePinnedIDs(original)
     let initial = SessionListFeature.State(
       connection: connection,
@@ -1226,9 +1227,9 @@ struct SessionListFeatureTests {
 
   @Test func pinMigrationCompletedReconcilesExplicitPinsPreservingLocalOrderAndAbsentIDs() async {
     let prefs = PreferencesClient.inMemory()
-    let originalPins = ["second", "absent", "legacy", "removed", "first"]
+    let originalPins: [ChatID] = ["second", "absent", "legacy", "removed", "first"]
     prefs.savePinnedIDs(originalPins)
-    prefs.savePinMigration(connection.baseURL.absoluteString, PinMigration(pendingIDs: []))
+    prefs.savePinMigration(connection.serverID,PinMigration(pendingIDs: []))
     let sessions = [
       Session(id: "first", pinned: true),
       Session(id: "second", pinned: true),
@@ -1237,7 +1238,7 @@ struct SessionListFeatureTests {
       Session(id: "legacy-unpinned"),
       Session(id: "new", pinned: true),
     ]
-    let expectedPins = ["second", "absent", "legacy", "first", "new"]
+    let expectedPins: [ChatID] = ["second", "absent", "legacy", "first", "new"]
     let store = TestStore(
       initialState: SessionListFeature.State(
         connection: connection, pinnedIDs: originalPins,
@@ -1276,14 +1277,14 @@ struct SessionListFeatureTests {
   func pinMigrationCompletedUsesFirstDuplicateAndPersistsWithoutNewSeenCounts(profile: String) async {
     let prefs = PreferencesClient.inMemory()
     prefs.savePinnedIDs(["false-first", "nil-first", "absent"])
-    prefs.savePinMigration(connection.baseURL.absoluteString, PinMigration(pendingIDs: []))
+    prefs.savePinMigration(connection.serverID,PinMigration(pendingIDs: []))
     let rows = [
       Session(id: "false-first", pinned: false), Session(id: "false-first", pinned: true),
       Session(id: "nil-first"), Session(id: "nil-first", pinned: false),
       Session(id: "new", pinned: true), Session(id: "new", pinned: false),
       Session(id: "archiving", pinned: true), Session(id: "deleting", pinned: true),
     ]
-    let counts = ["false-first": 4, "nil-first": 5, "new": 6]
+    let counts: [ChatID: Int] = ["false-first": 4, "nil-first": 5, "new": 6]
     prefs.saveSeenCounts(counts)
     let store = TestStore(initialState: SessionListFeature.State(
       connection: connection, seenCounts: counts,
@@ -1495,7 +1496,7 @@ struct SessionListFeatureTests {
   func pinWriteProtectsPendingAndCompletedMembership(pinned: Bool, fails: Bool) async {
     let clock = TestClock()
     let prefs = PreferencesClient.inMemory()
-    let original = pinned ? ["other"] : ["a", "other"]
+    let original: [ChatID] = pinned ? ["other"] : ["a", "other"]
     prefs.savePinnedIDs(original)
     let initial = SessionListFeature.State(
       connection: connection, sessions: [Session(id: "a", pinned: !pinned)],
@@ -1517,7 +1518,7 @@ struct SessionListFeatureTests {
         if fails { throw RESTError.unreachable }
       }
     }
-    let optimistic = pinned ? ["other", "a"] : ["other"]
+    let optimistic: [ChatID] = pinned ? ["other", "a"] : ["other"]
     await store.send(pinned ? .pinSession(id: "a") : .unpinSession(id: "a")) {
       $0.pinnedIDs = optimistic
       $0.pinMutations["a"] = .init(
@@ -1574,8 +1575,8 @@ struct SessionListFeatureTests {
     let pinned = scenario & 8 != 0
     let clock = TestClock()
     let prefs = PreferencesClient.inMemory()
-    let original = pinned ? ["other"] : ["a", "other"]
-    let optimistic = pinned ? ["other", "a"] : ["other"]
+    let original: [ChatID] = pinned ? ["other"] : ["a", "other"]
+    let optimistic: [ChatID] = pinned ? ["other", "a"] : ["other"]
     prefs.savePinnedIDs(original)
     let row = Session(id: "a", pinned: !pinned)
     var initial = SessionListFeature.State(
@@ -1788,7 +1789,7 @@ struct SessionListFeatureTests {
   @Test func unrelatedUnpinRemainsActionableWhilePinWriteIsPending() async {
     let clock = TestClock()
     let prefs = PreferencesClient.inMemory()
-    let original = ["a", "b", "c"]
+    let original: [ChatID] = ["a", "b", "c"]
     prefs.savePinnedIDs(original)
     let writes = LockIsolated<[String]>([])
     let initial = SessionListFeature.State(
@@ -1869,7 +1870,7 @@ struct SessionListFeatureTests {
       $0.pinnedIDs = finishAFirst ? ["a", "c"] : (removeAFirst ? ["b", "c"] : ["c", "b"])
       $0.loadError = RESTError.unreachable.message
     }
-    let restored = removeAFirst && finishAFirst ? ["b", "a", "c"]
+    let restored: [ChatID] = removeAFirst && finishAFirst ? ["b", "a", "c"]
       : (!removeAFirst && !finishAFirst ? ["a", "c", "b"] : ["a", "b", "c"])
     await (finishAFirst ? clockB : clockA).advance(by: .seconds(1))
     await store.receive(\.pinWriteFinished) {
@@ -1892,7 +1893,7 @@ struct SessionListFeatureTests {
     )
 
     // This regression isolates user writes after the initial migration is complete.
-    prefs.savePinMigration(initial.pinMigrationServerID, PinMigration(pendingIDs: []))
+    prefs.savePinMigration(initial.connection.serverID, PinMigration(pendingIDs: []))
     let store = TestStore(initialState: initial) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
       $0.date = .constant(Date(timeIntervalSince1970: 0))
@@ -1928,7 +1929,7 @@ struct SessionListFeatureTests {
     }
     #expect(store.state.pinMutations.isEmpty)
     #expect(store.state.loadError == (fails ? RESTError.unreachable.message : nil))
-    let expectedPins = fails ? [] : ["a"]
+    let expectedPins: [ChatID] = fails ?[] : ["a"]
     #expect(store.state.pinnedIDs == expectedPins)
     await clock.advance(by: .seconds(1))
     await store.receive(\.sessionsResponse.success) {
@@ -1956,7 +1957,7 @@ struct SessionListFeatureTests {
     )
 
     // This regression isolates user writes after the initial migration is complete.
-    prefs.savePinMigration(initial.pinMigrationServerID, PinMigration(pendingIDs: []))
+    prefs.savePinMigration(initial.connection.serverID, PinMigration(pendingIDs: []))
     let store = TestStore(initialState: initial) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
       $0.date = .constant(Date(timeIntervalSince1970: 0))
@@ -1990,7 +1991,7 @@ struct SessionListFeatureTests {
     #expect(store.state.isLoading)
     #expect(store.state.pinMutations.isEmpty)
     #expect(store.state.loadError == (fails ? RESTError.unreachable.message : nil))
-    let expectedPins = fails ? [] : ["a"]
+    let expectedPins: [ChatID] = fails ?[] : ["a"]
     #expect(store.state.pinnedIDs == expectedPins)
     await fetchClock.advance(by: .seconds(1))
     await store.receive(\.sessionsResponse.success) {
@@ -2018,7 +2019,7 @@ struct SessionListFeatureTests {
       $0.hermesProfiles.sessions = { @Sendable _, name, _, _, _, _, source in
         guard source == .interactive else { return [] }
         if name == "other" { try await clock.sleep(for: .seconds(1)) }
-        return [Session(id: name)]
+        return [Session(id: .test(name))]
       }
       $0.hermesREST.search = { @Sendable _, _, _ in
         try await clock.sleep(for: .seconds(1))
@@ -2059,7 +2060,7 @@ struct SessionListFeatureTests {
     let legacy = context.hasPrefix("legacy-")
     let guardContext = legacy ? String(context.dropFirst("legacy-".count)) : context
     let prefs = PreferencesClient.inMemory()
-    let original = pinned ? ["other"] : ["other", "a"]
+    let original: [ChatID] = pinned ? ["other"] : ["other", "a"]
     prefs.savePinnedIDs(original)
     var initial = SessionListFeature.State(
       connection: connection, sessions: guardContext == "missing" ? [] : [Session(id: "a", pinned: legacy ? nil : !pinned, source: legacy ? nil : "work")],
@@ -2077,9 +2078,9 @@ struct SessionListFeatureTests {
     let saves = LockIsolated(0)
     let store = TestStore(initialState: initial) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
-      $0.preferences.savePinnedIDs = { ids in
+      $0.preferences.savePinnedIDs = { server, ids in
         saves.withValue { $0 += 1 }
-        prefs.savePinnedIDs(ids)
+        prefs.savePinnedIDs(server, ids)
       }
       $0.hermesREST.setPinned = { @Sendable _, _, _, _ in writes.withValue { $0 += 1 } }
     }
@@ -2315,7 +2316,7 @@ struct SessionListFeatureTests {
     #expect(state.chronologicalSessions.map(\.id) == ["i2", "i1"]) // updatedAt desc
     let sectionedIDs = state.dateSections.flatMap { $0.entries.map(\.id) }
     #expect(sectionedIDs == ["i2", "i1"])
-    #expect(sectionedIDs.contains(where: { $0.hasPrefix("c") }) == false)
+    #expect(sectionedIDs.contains(where: { $0.sessionID.hasPrefix("c") }) == false)
   }
 
   @Test func pinnedCronSessionSurfacesOnlyUnderCronJobs() {
@@ -4497,7 +4498,7 @@ struct SessionListFeatureTests {
     } withDependencies: {
       $0.date = DateGenerator { currentDate.value }
       $0.sessionListCalendar = sectionCalendar
-      $0.preferences.loadSeenCounts = { ["s1": 0] }
+      $0.preferences.loadSeenCounts = { _ in ["s1": 0] }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in [session] }
     }

@@ -341,6 +341,8 @@ struct ChatSnapshotClientTests {
     let applied = try store.queue.read { db in
       try ChatSnapshotStore.migrator.appliedMigrations(db)
     }
-    #expect(applied == ["v1: snapshot tables", "v2: composer drafts"])
+    #expect(applied == [
+      "v1: snapshot tables", "v2: composer drafts", "v3: server and profile keys",
+    ])
   }
 }

@@ -3,28 +3,28 @@ import Testing
 
 @testable import HermesKit
 
-// Serialized: several cases touch the process-global `HTTPCookieStorage.shared`, and
-// `deleteSession` now flushes it — running them concurrently would let one test wipe
-// another's cookies.
-@Suite(.serialized) struct KeychainClientTests {
+struct KeychainClientTests {
+  private func cookie(_ name: String, _ value: String) -> SerializedCookie {
+    SerializedCookie(name: name, value: value, domain: "test.local", path: "/")
+  }
+
+  /// The cookies a server's own jar holds, by name.
+  private func jar(_ transports: ServerTransports, _ server: ServerID = .test) -> [String: String] {
+    let cookies = transports.session(for: server).configuration.httpCookieStorage?.cookies ?? []
+    return Dictionary(uniqueKeysWithValues: cookies.map { ($0.name, $0.value) })
+  }
+
   // MARK: Token-mode (byte-identical to before)
 
   @Test func inMemoryTokenRoundTrip() throws {
     let kc = KeychainClient.inMemory()
-    #expect(kc.loadToken() == nil)
-    try kc.saveToken("abc")
-    #expect(kc.loadToken() == "abc")
-    try kc.saveToken("def") // overwrite
-    #expect(kc.loadToken() == "def")
-    try kc.deleteToken()
-    #expect(kc.loadToken() == nil)
-  }
-
-  @Test func tokenSessionRoundTripsAsAuthSession() throws {
-    let kc = KeychainClient.inMemory()
-    try kc.saveSession(.token("xyz"))
-    #expect(kc.loadSession(HTTPCookieStorage()) == .token("xyz"))
-    #expect(kc.loadToken() == "xyz")
+    #expect(kc.loadSession() == .notFound)
+    try kc.saveSession(.token("abc"))
+    #expect(kc.loadSession() == .token("abc"))
+    try kc.saveSession(.token("def")) // overwrite
+    #expect(kc.loadSession() == .token("def"))
+    try kc.deleteSession()
+    #expect(kc.loadSession() == .notFound)
   }
 
   // MARK: Cookie-mode
@@ -32,98 +32,70 @@ import Testing
   @Test func cookieSessionSerializeStoreLoad() throws {
     let kc = KeychainClient.inMemory()
     let cookieSession = CookieSession(
-      cookies: [
-        SerializedCookie(name: "hermes_session_at", value: "ACCESS", domain: "test.local", path: "/"),
-        SerializedCookie(name: "hermes_session_rt", value: "REFRESH", domain: "test.local", path: "/"),
-      ],
+      cookies: [cookie("hermes_session_at", "ACCESS"), cookie("hermes_session_rt", "REFRESH")],
       username: "alice",
       provider: "basic"
     )
     try kc.saveSession(.cookie(cookieSession))
 
-    let loaded = kc.loadSession(HTTPCookieStorage())
+    let loaded = kc.loadSession()
     #expect(loaded == .cookie(cookieSession))
     // The token shim is nil for a cookie session.
-    #expect(loaded?.token == nil)
+    #expect(loaded.session?.token == nil)
   }
 
-  @Test func loadRehydratesCookiesIntoStorage() throws {
-    // Apple's `HTTPCookieStorage()` (freshly allocated) silently drops `setCookie`; only
-    // `.shared` (and named group containers) actually persist. Use `.shared` and clean up.
-    let kc = KeychainClient.inMemory()
-    let storage = HTTPCookieStorage.shared
-    let unique = "hermes_session_at_\(UUID().uuidString)"
-    defer {
-      storage.cookies?.filter { $0.name == unique }.forEach(storage.deleteCookie)
-    }
-    let cookieSession = CookieSession(
-      cookies: [
-        SerializedCookie(name: unique, value: "ACCESS", domain: "test.local", path: "/"),
-      ],
-      username: "alice",
-      provider: "basic"
-    )
-    try kc.saveSession(.cookie(cookieSession))
+  @Test func loadRehydratesCookiesIntoTheServersJar() throws {
+    let transports = ServerTransports()
+    let kc = KeychainClient.inMemory(transports: transports)
+    try kc.saveSession(.cookie(CookieSession(
+      cookies: [cookie("hermes_session_at", "ACCESS")], username: "alice", provider: "basic"
+    )))
+    #expect(jar(transports).isEmpty)
 
-    _ = kc.loadSession(storage)
-
-    let names = (storage.cookies ?? []).map(\.name)
-    #expect(names.contains(unique))
-    let value = storage.cookies?.first { $0.name == unique }?.value
-    #expect(value == "ACCESS")
+    _ = kc.loadSession()
+    #expect(jar(transports) == ["hermes_session_at": "ACCESS"])
+    #expect(jar(transports, .other).isEmpty)
   }
 
   @Test func deleteClearsCookieSession() throws {
     let kc = KeychainClient.inMemory()
     try kc.saveSession(.cookie(CookieSession(cookies: [], username: "a", provider: "basic")))
-    #expect(kc.loadSession(HTTPCookieStorage()) != nil)
+    #expect(kc.loadSession() != .notFound)
     try kc.deleteSession()
-    #expect(kc.loadSession(HTTPCookieStorage()) == nil)
+    #expect(kc.loadSession() == .notFound)
   }
 
-  /// Logout must flush gated cookies out of the shared jar the live transports read — not
-  /// just clear the Keychain item. `clearSharedCookies()` is what the live `deleteSession`
-  /// runs (review finding #6). Without this, stale gated-session cookies linger after logout.
-  @Test func clearSharedCookiesFlushesTheSharedJar() throws {
-    let storage = HTTPCookieStorage.shared
-    let unique = "hermes_session_at_\(UUID().uuidString)"
-    defer { storage.cookies?.filter { $0.name == unique }.forEach(storage.deleteCookie) }
-    if let cookie = SerializedCookie(name: unique, value: "ACCESS", domain: "test.local", path: "/").httpCookie {
-      storage.setCookie(cookie)
+  /// Logout must flush gated cookies out of the jar the live transports read — not just clear
+  /// the Keychain item. Without this, stale gated-session cookies linger after logout.
+  @Test func deleteFlushesTheServersJarOnly() throws {
+    let transports = ServerTransports()
+    let kc = KeychainClient.inMemory(transports: transports)
+    for server in [ServerID.test, .other] {
+      kc.activateCookieSession(server, CookieSession(
+        cookies: [cookie("hermes_session_at", server.rawValue)], username: "a", provider: "basic"
+      ))
     }
-    #expect((storage.cookies ?? []).contains { $0.name == unique })
 
-    clearSharedCookies()
-    #expect(!(storage.cookies ?? []).contains { $0.name == unique })
+    try kc.deleteSession(.test)
+    #expect(jar(transports).isEmpty)
+    #expect(jar(transports, .other) == ["hermes_session_at": ServerID.other.rawValue])
   }
 
-  /// A fresh in-app login must push its captured cookies into the shared jar immediately
+  /// A fresh in-app login must push its captured cookies into the server's jar immediately
   /// (not just on next launch) so the live REST/WS transports authenticate — and must flush
-  /// any prior cookies first so a user-switch can't mix jars (review recheck finding). This
-  /// is the standalone op the live keychain's `activateCookieSession` runs.
-  @Test func activateCookieSessionRehydratesAndFlushesSharedJar() throws {
-    let storage = HTTPCookieStorage.shared
-    let staleName = "hermes_stale_\(UUID().uuidString)"
-    let freshName = "hermes_session_at_\(UUID().uuidString)"
-    defer {
-      storage.cookies?
-        .filter { $0.name == staleName || $0.name == freshName }
-        .forEach(storage.deleteCookie)
-    }
-    // Seed a stale cookie as if a prior session left it behind.
-    if let stale = SerializedCookie(name: staleName, value: "OLD", domain: "test.local", path: "/").httpCookie {
-      storage.setCookie(stale)
-    }
-    #expect((storage.cookies ?? []).contains { $0.name == staleName })
-
-    activateSharedCookieSession(CookieSession(
-      cookies: [SerializedCookie(name: freshName, value: "NEW", domain: "test.local", path: "/")],
-      username: "alice", provider: "basic"
+  /// any prior cookies first so a user-switch can't mix them (review recheck finding).
+  @Test func activateCookieSessionReplacesWhatTheJarHeld() {
+    let transports = ServerTransports()
+    let kc = KeychainClient.inMemory(transports: transports)
+    kc.activateCookieSession(.test, CookieSession(
+      cookies: [cookie("stale", "OLD")], username: "bob", provider: "basic"
     ))
+    #expect(jar(transports) == ["stale": "OLD"])
 
-    let names = (storage.cookies ?? []).map(\.name)
-    #expect(names.contains(freshName))      // fresh cookie is now live
-    #expect(!names.contains(staleName))     // prior cookies flushed
+    kc.activateCookieSession(.test, CookieSession(
+      cookies: [cookie("hermes_session_at", "NEW")], username: "alice", provider: "basic"
+    ))
+    #expect(jar(transports) == ["hermes_session_at": "NEW"])
   }
 
   // MARK: Bearer-mode (native OAuth)
@@ -139,20 +111,19 @@ import Testing
     )
     try kc.saveSession(.bearer(bearer))
 
-    let loaded = kc.loadSession(HTTPCookieStorage())
+    let loaded = kc.loadSession()
     #expect(loaded == .bearer(bearer))
     // The token shim is nil for a bearer session (no `X-Hermes-Session-Token` path).
-    #expect(loaded?.token == nil)
+    #expect(loaded.session?.token == nil)
 
     try kc.deleteSession()
-    #expect(kc.loadSession(HTTPCookieStorage()) == nil)
+    #expect(kc.loadSession() == .notFound)
   }
 
   @Test func bearerSessionLoadDoesNotTouchTheCookieJar() throws {
     // A `.bearer` session carries no cookies; loading it must not add any to the jar.
-    let kc = KeychainClient.inMemory()
-    let storage = HTTPCookieStorage.shared
-    let before = Set((storage.cookies ?? []).map(\.name))
+    let transports = ServerTransports()
+    let kc = KeychainClient.inMemory(transports: transports)
     try kc.saveSession(
       .bearer(
         BearerSession(
@@ -160,15 +131,15 @@ import Testing
         )
       )
     )
-    _ = kc.loadSession(storage)
-    #expect(Set((storage.cookies ?? []).map(\.name)) == before)
+    _ = kc.loadSession()
+    #expect(jar(transports).isEmpty)
   }
 
   @Test func liveKeychainRoundTripsBearerSession() throws {
-    // Isolated service/account so this never collides with a real install or another test.
+    // Isolated service so this never collides with a real install or another test.
     let kc = KeychainClient.live(
       service: "dev.honcharenko.HermesMobile.tests.\(UUID().uuidString)",
-      account: "session-token"
+      transports: ServerTransports()
     )
     let bearer = BearerSession(
       accessToken: "AT",
@@ -188,18 +159,24 @@ import Testing
     }
     defer { try? kc.deleteSession() }
 
-    #expect(kc.loadSession(HTTPCookieStorage()) == .bearer(bearer))
+    #expect(kc.loadSession() == .bearer(bearer))
+    // One item per server.
+    #expect(kc.loadSession(.other) == .notFound)
+    try kc.saveSession(.other, .token("tok"))
+    try kc.saveSession(.token("replaced")) // an existing item is updated in place
+    #expect(kc.loadSession() == .token("replaced"))
     try kc.deleteSession()
-    #expect(kc.loadSession(HTTPCookieStorage()) == nil)
+    #expect(kc.loadSession() == .notFound)
+    #expect(kc.loadSession(.other) == .token("tok"))
+    try kc.deleteSession(.other)
   }
 
   @Test func savingTokenThenCookieReplacesSession() throws {
     let kc = KeychainClient.inMemory()
-    try kc.saveToken("tok")
-    #expect(kc.loadSession(HTTPCookieStorage()) == .token("tok"))
+    try kc.saveSession(.token("tok"))
+    #expect(kc.loadSession() == .token("tok"))
     let cookieSession = CookieSession(cookies: [], username: "bob", provider: "basic")
     try kc.saveSession(.cookie(cookieSession))
-    #expect(kc.loadSession(HTTPCookieStorage()) == .cookie(cookieSession))
-    #expect(kc.loadToken() == nil)
+    #expect(kc.loadSession() == .cookie(cookieSession))
   }
 }

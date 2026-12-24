@@ -146,7 +146,7 @@ struct WidgetLaunchRoutingTests {
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
     store.exhaustivity = .off
 
@@ -475,7 +475,7 @@ struct WidgetLaunchRoutingTests {
 
     await store.send(.launchIntentReceived(.openSession(id: "s-w", profile: nil))) {
       $0.pendingLaunchIntent = .openSession(id: "s-w", profile: nil)
-      $0.pendingLaunchIntentServerURL = URL(string: "http://mac.tailnet:9119")!
+      $0.pendingLaunchIntentServerID = .test
     }
     #expect(store.state.liveChat == nil)
 
@@ -483,7 +483,7 @@ struct WidgetLaunchRoutingTests {
     await store.send(.autoConnectSucceeded(connection)) {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingLaunchIntent = nil
-      $0.pendingLaunchIntentServerURL = nil
+      $0.pendingLaunchIntentServerID = nil
     }
     await store.receive(\.home.delegate.openSession)
     await store.finish()
@@ -501,7 +501,7 @@ struct WidgetLaunchRoutingTests {
       AppFeature()
     } withDependencies: {
       $0.preferences.loadServerURL = { "http://mac.tailnet:9119" }
-      $0.preferences.loadSelectedProfileID = { "default" }
+      $0.preferences.loadSelectedProfileID = { _ in "default" }
       $0.push = PushClient.inMemory().client
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -540,18 +540,18 @@ struct WidgetLaunchRoutingTests {
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     } withDependencies: {
-      $0.preferences.loadServerURL = { "http://old.tailnet:9119" }
+      $0.preferences.loadServers = { [Server(id: .other, address: "http://old.tailnet:9119")] }
       $0.push = PushClient.inMemory().client
     }
 
     await store.send(.launchIntentReceived(.openSession(id: "s-old", profile: nil))) {
       $0.pendingLaunchIntent = .openSession(id: "s-old", profile: nil)
-      $0.pendingLaunchIntentServerURL = URL(string: "http://old.tailnet:9119")!
+      $0.pendingLaunchIntentServerID = .other
     }
     await store.send(.onboarding(.delegate(.connected(connection)))) {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingLaunchIntent = nil
-      $0.pendingLaunchIntentServerURL = nil
+      $0.pendingLaunchIntentServerID = nil
     }
   }
 
@@ -560,18 +560,18 @@ struct WidgetLaunchRoutingTests {
     let store = TestStore(initialState: AppFeature.State(layout: .regular)) {
       AppFeature()
     } withDependencies: {
-      $0.preferences.loadServerURL = { "http://old.tailnet:9119" }
+      $0.preferences.loadServers = { [Server(id: .other, address: "http://old.tailnet:9119")] }
       $0.push = PushClient.inMemory().client
     }
 
     await store.send(.launchIntentReceived(.openSession(id: "s-old", profile: nil))) {
       $0.pendingLaunchIntent = .openSession(id: "s-old", profile: nil)
-      $0.pendingLaunchIntentServerURL = URL(string: "http://old.tailnet:9119")!
+      $0.pendingLaunchIntentServerID = .other
     }
     await store.send(.autoConnectSucceeded(connection)) {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingLaunchIntent = nil
-      $0.pendingLaunchIntentServerURL = nil
+      $0.pendingLaunchIntentServerID = nil
       $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
       $0.slotGeneration = 1
     }
@@ -584,7 +584,7 @@ struct WidgetLaunchRoutingTests {
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     } withDependencies: {
-      $0.preferences.loadServerURL = { "http://old.tailnet:9119" }
+      $0.preferences.loadServers = { [Server(id: .other, address: "http://old.tailnet:9119")] }
     }
 
     await store.send(.launchIntentReceived(.newChatWithCamera)) {
@@ -611,18 +611,18 @@ struct WidgetLaunchRoutingTests {
 
     await store.send(.launchIntentReceived(.openSession(id: "s-widget", profile: nil))) {
       $0.pendingLaunchIntent = .openSession(id: "s-widget", profile: nil)
-      $0.pendingLaunchIntentServerURL = URL(string: "http://mac.tailnet:9119")!
+      $0.pendingLaunchIntentServerID = .test
     }
     await store.send(.pushTapped(PushTap(sessionID: "s-tap"))) {
       $0.pendingPushTap = PushTap(sessionID: "s-tap")
-      $0.pendingPushTapServerURL = URL(string: "http://mac.tailnet:9119")!
+      $0.pendingPushTapServerID = .test
       $0.pendingLaunchIntent = nil
-      $0.pendingLaunchIntentServerURL = nil
+      $0.pendingLaunchIntentServerID = nil
     }
     await store.send(.onboarding(.delegate(.connected(connection)))) {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingPushTap = nil
-      $0.pendingPushTapServerURL = nil
+      $0.pendingPushTapServerID = nil
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
     await store.receive(\.pushTapped)
@@ -643,18 +643,18 @@ struct WidgetLaunchRoutingTests {
 
     await store.send(.pushTapped(PushTap(sessionID: "s-tap"))) {
       $0.pendingPushTap = PushTap(sessionID: "s-tap")
-      $0.pendingPushTapServerURL = URL(string: "http://mac.tailnet:9119")!
+      $0.pendingPushTapServerID = .test
     }
     await store.send(.launchIntentReceived(.openSession(id: "s-widget", profile: nil))) {
       $0.pendingLaunchIntent = .openSession(id: "s-widget", profile: nil)
-      $0.pendingLaunchIntentServerURL = URL(string: "http://mac.tailnet:9119")!
+      $0.pendingLaunchIntentServerID = .test
       $0.pendingPushTap = nil
     }
     await store.send(.onboarding(.delegate(.connected(connection)))) {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingLaunchIntent = nil
-      $0.pendingLaunchIntentServerURL = nil
-      $0.pendingPushTapServerURL = nil
+      $0.pendingLaunchIntentServerID = nil
+      $0.pendingPushTapServerID = nil
     }
     // The open's replay; the landing itself cleared the tap stash (asserted above).
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -678,14 +678,14 @@ struct WidgetLaunchRoutingTests {
     } withDependencies: {
       $0.preferences = .inMemory()
       $0.push = PushClient.inMemory().client
-      $0.keychain.deleteSession = { @Sendable in }
+      $0.keychain.deleteSession = { @Sendable _ in }
     }
     store.exhaustivity = .off
 
     await store.send(.launchIntentReceived(.openSession(id: "s-w", profile: nil)))
     await store.send(.connectionFailed(.delegate(.logoutConfirmed)))
     #expect(store.state.pendingLaunchIntent == nil)
-    #expect(store.state.pendingLaunchIntentServerURL == nil)
+    #expect(store.state.pendingLaunchIntentServerID == nil)
     await store.finish()
 
     store.exhaustivity = .on
@@ -699,7 +699,7 @@ struct WidgetLaunchRoutingTests {
   @Test func disconnectAndQuitClearOpenSessionStash() async {
     var initial = AppFeature.State(home: SessionListFeature.State(connection: connection))
     initial.pendingLaunchIntent = .openSession(id: "s-w", profile: nil)
-    initial.pendingLaunchIntentServerURL = URL(string: "http://mac.tailnet:9119")
+    initial.pendingLaunchIntentServerID = .test
     let store = TestStore(initialState: initial) {
       AppFeature()
     } withDependencies: {
@@ -708,14 +708,14 @@ struct WidgetLaunchRoutingTests {
     store.exhaustivity = .off
     await store.send(.home(.delegate(.disconnect)))
     #expect(store.state.pendingLaunchIntent == nil)
-    #expect(store.state.pendingLaunchIntentServerURL == nil)
+    #expect(store.state.pendingLaunchIntentServerID == nil)
 
     var quitting = AppFeature.State(
       home: SessionListFeature.State(connection: connection),
       reauth: ReauthFeature.State(serverURL: URL(string: "http://mac.tailnet:9119")!, method: .token)
     )
     quitting.pendingLaunchIntent = .openSession(id: "s-w", profile: nil)
-    quitting.pendingLaunchIntentServerURL = URL(string: "http://mac.tailnet:9119")
+    quitting.pendingLaunchIntentServerID = .test
     let quitStore = TestStore(initialState: quitting) {
       AppFeature()
     } withDependencies: {
@@ -724,7 +724,7 @@ struct WidgetLaunchRoutingTests {
     quitStore.exhaustivity = .off
     await quitStore.send(.reauth(.presented(.delegate(.quit))))
     #expect(quitStore.state.pendingLaunchIntent == nil)
-    #expect(quitStore.state.pendingLaunchIntentServerURL == nil)
+    #expect(quitStore.state.pendingLaunchIntentServerID == nil)
     await store.finish()
     await quitStore.finish()
   }

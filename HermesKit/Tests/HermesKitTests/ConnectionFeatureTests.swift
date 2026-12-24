@@ -109,7 +109,7 @@ struct ConnectionFeatureTests {
     await store.receive(\.path[id: 1].signIn.delegate.connected)
     await store.receive(\.delegate.connected)
 
-    #expect(keychain.loadToken() == "secret")
+    #expect(keychain.loadSession() == .token("secret"))
     #expect(preferences.loadServerURL() == "http://mac:9119")
   }
 
@@ -165,7 +165,7 @@ struct ConnectionFeatureTests {
 
     #expect(cancelled.value, "popping Sign in left the OAuth attempt running")
     #expect(tokenStore.current == minted, "a cancelled attempt drained the shared token store")
-    #expect(keychain.loadSession(.shared) == nil)
+    #expect(keychain.loadSession() == nil)
     #expect(preferences.loadServerURL() == nil)
   }
 
@@ -274,7 +274,7 @@ struct ConnectionFeatureTests {
     release.value?.resume()
     await store.finish()
 
-    #expect(keychain.loadSession(.shared) == nil)
+    #expect(keychain.loadSession() == nil)
     #expect(preferences.loadServerURL() == nil)
   }
 
@@ -371,7 +371,7 @@ struct NativeOAuthLoginTests {
       tokenStore.current == minted,
       "a cancelled attempt drained the shared token store"
     )
-    #expect(keychain.loadSession(.shared) == nil)
+    #expect(keychain.loadSession() == nil)
   }
 
   /// The same rule on the other side of the response: an attempt cancelled after its
@@ -412,7 +412,7 @@ struct NativeOAuthLoginTests {
 
     #expect(await attempt.value == .failure(.login(.cancelled)))
     #expect(
-      keychain.loadSession(.shared) == nil,
+      keychain.loadSession() == nil,
       "an abandoned attempt wrote its pair to the Keychain"
     )
   }
@@ -466,7 +466,7 @@ struct NativeOAuthLoginTests {
       tokenStore.current == winner,
       "a superseded attempt installed its pair over the winner's"
     )
-    #expect(keychain.loadSession(.shared) == .bearer(winner))
+    #expect(keychain.loadSession() == .bearer(winner))
   }
 
   /// A logout that lands mid-sign-in must stay logged out. `detachPersistence()` +
@@ -507,7 +507,7 @@ struct NativeOAuthLoginTests {
 
     #expect(await attempt.value == .failure(.login(.cancelled)))
     #expect(
-      keychain.loadSession(.shared) == nil,
+      keychain.loadSession() == nil,
       "a late attach rewrote the Keychain entry the logout deleted"
     )
   }

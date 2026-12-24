@@ -54,24 +54,26 @@ public struct SessionListFeature {
     /// `@Dependency(\.sessionListCalendar)` on load alongside `now`, so TestStore and
     /// snapshots pin it through the dependency / init instead of the device's calendar.
     public var calendar: Calendar
-    /// Last-seen message count per session id (persisted) — drives the unread indicator.
-    public var seenCounts: [String: Int]
-    /// Pinned session ids (persisted), order = display order in the top "Pinned" section.
-    public var pinnedIDs: [String]
+    /// Last-seen message count per chat (persisted per server) — drives the unread indicator.
+    public var seenCounts: [ChatID: Int]
+    /// Pinned chats (persisted per server), order = display order in the top "Pinned" section.
+    /// A pin stored before chats carried a profile takes the exact id of its row when that row
+    /// loads (`resolveStoredProfiles`).
+    public var pinnedIDs: [ChatID]
     /// Profile pin writes in flight, guarding duplicate pin changes for the same ID.
-    public var pinMutations: [String: PinMutation] = [:]
+    public var pinMutations: [ChatID: PinMutation] = [:]
     /// Ids whose archive PATCH is currently IN FLIGHT. Transient: an id is added when its
     /// PATCH starts and removed on BOTH success and failure. While an id is here, a list/search
     /// response that lands during the in-flight window filters it out (suppressing a stale row),
     /// and the poll skips. On success the in-flight fetch is cancelled so no stale response can
     /// land after the id is cleared; future authoritative fetches exclude archived sessions
     /// server-side (`archived=exclude`), so no permanent filter is needed.
-    public var archivingIDs: Set<String>
+    public var archivingIDs: Set<ChatID>
     /// Ids whose `DELETE /api/sessions/{id}` is currently IN FLIGHT. Same transient
     /// contract as `archivingIDs`: added when the DELETE starts, removed on success and
     /// failure; while an id is here a landing list/search response filters it out and the
     /// poll skips, so a reload can't resurrect the optimistically-removed row.
-    public var deletingIDs: Set<String>
+    public var deletingIDs: Set<ChatID>
     /// Whether the agent supports `DELETE /api/sessions/{id}`. Default `true` (optimistic,
     /// no pre-probe); flipped off by a delete answering the missing-endpoint verdict
     /// (`RESTError.isMissingEndpointVerdict` — 404 OR 405, see that property). When false
@@ -92,7 +94,7 @@ public struct SessionListFeature {
     /// Ids whose rename PATCH is currently IN FLIGHT. Transient: added when the PATCH starts,
     /// removed on success/failure. While non-empty the poll skips (like `archivingIDs`) so a
     /// fetch landing mid-PATCH can't clobber the optimistic title with the server's old one.
-    public var renamingInFlightIDs: Set<String>
+    public var renamingInFlightIDs: Set<ChatID>
     /// Session currently being renamed (drives the rename alert's presentation); nil = no alert.
     public var renamingID: Session.ID?
     /// The editable title text bound to the rename alert's `TextField`.
@@ -139,7 +141,7 @@ public struct SessionListFeature {
     public var cronJobsSupported: Bool
     /// The job whose inline run-peek is expanded — single-open so the section stays
     /// scannable (mirrors the desktop sidebar's peek).
-    public var expandedCronJobID: String?
+    public var expandedCronJobID: CronJobID?
     /// The expanded job's recent runs, fetched from `GET /api/cron/jobs/{id}/runs` (newest
     /// first, capped to `cronPeekLimit`): session rows (`isCron`, open a chat) plus
     /// script-only `cron_output` rows (plain text). `nil` = not loaded yet (spinner), `[]` =
@@ -151,7 +153,7 @@ public struct SessionListFeature {
     public var expandedCronRunsFailed: Bool
     /// Job ids whose trigger/pause/resume/delete request is IN FLIGHT. Transient double-fire
     /// guard (mirrors `archivingIDs`): added when the request starts, removed on success/failure.
-    public var cronActionInFlightIDs: Set<String>
+    public var cronActionInFlightIDs: Set<CronJobID>
     /// Non-`nil` while the transient "Session ID copied" toast is showing. Purely transient
     /// confirmation state: raised by a copy, cleared by the timed expiry. It's a counter
     /// rather than a `Bool` so a re-copy while the toast is already up is still an
@@ -183,29 +185,74 @@ public struct SessionListFeature {
     /// Both list and search requests use the selected literal profile.
     fileprivate var canWritePinsToServer: Bool { profilesSupported }
 
-    /// Stable across token refreshes and equivalent trailing-slash server URLs.
-    public var pinMigrationServerID: String {
-      connection.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-    }
-
     @Presents public var confirmationDialog: ConfirmationDialogState<Action.Dialog>?
 
     /// The default profile name — never renamable/deletable, and the implicit fallback.
-    public static let defaultProfileName = "default"
+    public static let defaultProfileName = ProfileKey.defaultName
 
-    /// The device-local persisted profile selection, falling back to
-    /// `defaultProfileName`. The ONE fallback rule, shared by the list's `.task` prefs
-    /// reload and `AppFeature.makeHomeState`'s creation-time seeding (#46) — change it
-    /// here and both sites follow.
-    static func persistedProfileName(_ preferences: PreferencesClient) -> String {
-      preferences.loadSelectedProfileID() ?? defaultProfileName
+    /// The profile last used on `server`, falling back to `defaultProfileName`. The ONE
+    /// fallback rule, shared by the list's `.task` prefs reload and
+    /// `AppFeature.makeHomeState`'s creation-time seeding (#46) — change it here and both
+    /// sites follow.
+    static func persistedProfileName(
+      _ preferences: PreferencesClient, server: ServerID
+    ) -> String {
+      preferences.loadSelectedProfileID(server) ?? defaultProfileName
     }
 
-    /// Whether the last profiles probe on this server succeeded: a selection is persisted
+    /// Whether the last profiles probe on `server` succeeded: a selection is persisted
     /// on every probe success and selection change, and cleared on the probe's 404 and on
     /// logout. Seeds `profilesSupported` in `AppFeature.makeHomeState` before the probe.
-    static func persistedProfilesSupported(_ preferences: PreferencesClient) -> Bool {
-      preferences.loadSelectedProfileID() != nil
+    static func persistedProfilesSupported(
+      _ preferences: PreferencesClient, server: ServerID
+    ) -> Bool {
+      preferences.loadSelectedProfileID(server) != nil
+    }
+
+    /// Whether a chat is on the server and in the profile this list shows, so its row, if
+    /// loaded, is in `sessions`.
+    func covers(_ id: ChatID) -> Bool {
+      id.serverID == connection.serverID && id.profile == ProfileKey(scopedProfileName)
+    }
+
+    /// Give the pins and seen counts stored without a profile the exact id of their loaded
+    /// row. Returns whether anything changed, so the caller persists it.
+    mutating func resolveStoredProfiles() -> Bool {
+      let rows = sessions.ids
+      let pins = pinnedIDs.resolvingProfiles(from: rows)
+      let counts = seenCounts.resolvingProfiles(from: rows)
+      guard pins != pinnedIDs || counts != seenCounts else { return false }
+      pinnedIDs = pins
+      seenCounts = counts
+      return true
+    }
+
+    /// A renamed profile keeps its chats and jobs: what is keyed by the old name moves to the
+    /// new one. The in-flight guards stay as they are — their replies carry the old ids.
+    mutating func renameProfileKeys(from old: String, to new: String) {
+      let server = connection.serverID
+      func renamed(_ rows: IdentifiedArrayOf<Session>) -> IdentifiedArrayOf<Session> {
+        IdentifiedArray(rows.map { row in
+          var row = row
+          row.id = row.id.renamingProfile(old, to: new, on: server)
+          return row
+        }, uniquingIDsWith: { first, _ in first })
+      }
+      sessions = renamed(sessions)
+      statusSessions = statusSessions.map(renamed)
+      expandedCronRuns = expandedCronRuns.map { renamed(IdentifiedArray($0, uniquingIDsWith: { first, _ in first })).elements }
+      renamingID = renamingID?.renamingProfile(old, to: new, on: server)
+      pinnedIDs = pinnedIDs.map { $0.renamingProfile(old, to: new, on: server) }
+      seenCounts = Dictionary(
+        seenCounts.map { ($0.key.renamingProfile(old, to: new, on: server), $0.value) },
+        uniquingKeysWith: max
+      )
+      cronJobs = IdentifiedArray(cronJobs.map { job in
+        var job = job
+        job.id = job.id.renamingProfile(old, to: new, on: server)
+        return job
+      }, uniquingIDsWith: { first, _ in first })
+      expandedCronJobID = expandedCronJobID?.renamingProfile(old, to: new, on: server)
     }
 
     public init(
@@ -217,16 +264,16 @@ public struct SessionListFeature {
       loadError: String? = nil,
       now: Date = Date(timeIntervalSince1970: 0),
       calendar: Calendar = .autoupdatingCurrent,
-      seenCounts: [String: Int] = [:],
-      pinnedIDs: [String] = [],
-      pinMutations: [String: PinMutation] = [:],
-      archivingIDs: Set<String> = [],
-      deletingIDs: Set<String> = [],
+      seenCounts: [ChatID: Int] = [:],
+      pinnedIDs: [ChatID] = [],
+      pinMutations: [ChatID: PinMutation] = [:],
+      archivingIDs: Set<ChatID> = [],
+      deletingIDs: Set<ChatID> = [],
       deleteSupported: Bool = true,
       defaultSwipeAction: SessionSwipeAction = .default,
       selectedTab: SessionListTab = .sessions,
       isSearchPresented: Bool = false,
-      renamingInFlightIDs: Set<String> = [],
+      renamingInFlightIDs: Set<ChatID> = [],
       renamingID: Session.ID? = nil,
       renameDraft: String = "",
       profiles: IdentifiedArrayOf<Profile> = [],
@@ -239,10 +286,10 @@ public struct SessionListFeature {
       showsOnboardingTips: Bool = true,
       cronJobs: IdentifiedArrayOf<CronJob> = [],
       cronJobsSupported: Bool = true,
-      expandedCronJobID: String? = nil,
+      expandedCronJobID: CronJobID? = nil,
       expandedCronRuns: [Session]? = nil,
       expandedCronRunsFailed: Bool = false,
-      cronActionInFlightIDs: Set<String> = [],
+      cronActionInFlightIDs: Set<CronJobID> = [],
       copiedIDToastToken: Int? = nil,
       settings: SettingsFeature.State? = nil,
       addProfile: AddProfileFeature.State? = nil
@@ -535,7 +582,7 @@ public struct SessionListFeature {
     case newSessionButtonTapped
     case pinSession(id: Session.ID)
     case unpinSession(id: Session.ID)
-    case pinMigrationFinished(server: String, id: Session.ID, profileName: String, error: RESTError?)
+    case pinMigrationFinished(server: ServerID, id: Session.ID, profileName: String, error: RESTError?)
     case pinWriteFinished(id: Session.ID, profileName: String, error: RESTError?)
     /// Put a row's session id on the pasteboard and raise the transient confirmation toast.
     case copyIDButtonTapped(id: Session.ID)
@@ -650,8 +697,7 @@ public struct SessionListFeature {
     /// sessions. A no-op for an unknown id (the session isn't in the current list).
     case setSessionRunning(id: Session.ID, running: Bool)
     /// The open chat archived or deleted this session from its own ⋯ menu and the server
-    /// acknowledged it. Drop the row and its device-local pin/seen entries (both keyed by
-    /// id, profile-agnostic), and restart a fetch in flight so it can't resurrect the row.
+    /// acknowledged it. Drop the row and its device-local pin/seen entries, and restart a fetch in flight so it can't resurrect the row.
     case sessionRemovedElsewhere(id: Session.ID)
     // MARK: Cron jobs
     /// Result of the `GET /api/cron/jobs` fetch (runs alongside every session load).
@@ -661,27 +707,27 @@ public struct SessionListFeature {
     case cronJobsResponse(Result<[CronJob], RESTError>)
     /// Toggle a job's inline run-peek (single-open: expanding one collapses another).
     /// Expanding fetches the job's runs from `/runs`; collapsing cancels that fetch.
-    case cronJobTapped(id: String)
+    case cronJobTapped(id: CronJobID)
     /// Result of the expanded job's `/runs` fetch. Dropped when `jobID` is no longer the
     /// expanded job (a late response after a collapse or switch).
-    case cronRunsResponse(jobID: String, Result<[Session], RESTError>)
+    case cronRunsResponse(jobID: CronJobID, Result<[Session], RESTError>)
     /// A run row under the expanded job was tapped: a session run (`isCron`) opens its chat;
     /// a script-only `cron_output` row has no session and does nothing.
     case cronRunTapped(id: Session.ID)
     /// "Run now" on a job row — `POST /api/cron/jobs/{id}/trigger`.
-    case triggerCronJob(id: String)
+    case triggerCronJob(id: CronJobID)
     /// Pause a job — `POST /api/cron/jobs/{id}/pause`.
-    case pauseCronJob(id: String)
+    case pauseCronJob(id: CronJobID)
     /// Resume a paused job — `POST /api/cron/jobs/{id}/resume`.
-    case resumeCronJob(id: String)
+    case resumeCronJob(id: CronJobID)
     /// "Delete" on a job row: raise the confirmation dialog (`Dialog.confirmDeleteCronJob`).
     /// Confirming sends `DELETE /api/cron/jobs/{id}`.
-    case deleteCronJobTapped(id: String)
+    case deleteCronJobTapped(id: CronJobID)
     /// A cron action RPC finished: lift the in-flight guard; on success refetch from the
     /// server (see `CronJobActionKind`); on failure surface the banner. No optimistic mutation — job
     /// state is server-computed and the refetch/poll reconciles. A delete's success (or 404:
     /// already gone) drops the job locally first so the row disappears at once.
-    case cronJobActionFinished(id: String, kind: CronJobActionKind, error: RESTError?)
+    case cronJobActionFinished(id: CronJobID, kind: CronJobActionKind, error: RESTError?)
     // MARK: Push notifications
     /// Kicks off contextual push setup once the list appears (right after login): first probe
     /// the `hermes-push` plugin readiness, then branch on the result. Fired from `.task`.
@@ -719,7 +765,7 @@ public struct SessionListFeature {
       case confirmArchive(id: Session.ID)
       case confirmDelete(id: Session.ID)
       case confirmDeleteProfile(name: String)
-      case confirmDeleteCronJob(id: String)
+      case confirmDeleteCronJob(id: CronJobID)
     }
 
     /// Which cron job action finished — decides the post-success reconcile.
@@ -827,7 +873,9 @@ public struct SessionListFeature {
         // Refresh "now", reload persisted prefs (incl. the device-local selected profile),
         // probe the profiles capability, and start the auto-poll loop.
         reloadPrefs(&state)
-        state.selectedProfileName = Self.State.persistedProfileName(preferences)
+        state.selectedProfileName = Self.State.persistedProfileName(
+          preferences, server: state.connection.serverID
+        )
         state.isLoading = true
         return .merge(
           .run { [profiles, connection = state.connection] send in
@@ -880,13 +928,13 @@ public struct SessionListFeature {
 
       case let .sessionRemovedElsewhere(id):
         state.sessions.remove(id: id)
-        state.pinnedIDs.removeAll { $0 == id }
-        state.seenCounts[id] = nil
+        state.pinnedIDs.removeAll { $0.matches(id) }
+        state.seenCounts.removeMatching(id)
         // Persist BEFORE the restart: `cancelOrRestartFetch` may reload through `load`,
         // whose `reloadPrefs` would read the OLD pins/seen back into state (and later pin
         // or read writes would persist them again). Synchronous, like the rollback rule.
-        preferences.savePinnedIDs(state.pinnedIDs)
-        preferences.saveSeenCounts(state.seenCounts)
+        preferences.savePinnedIDs(state.connection.serverID, state.pinnedIDs)
+        preferences.saveSeenCounts(state.connection.serverID, state.seenCounts)
         return cancelOrRestartFetch(&state)
 
       case let .setSessionRunning(id, running):
@@ -1210,7 +1258,7 @@ public struct SessionListFeature {
         return setPinned(&state, id: id, pinned: false)
 
       case let .pinMigrationFinished(server, id, profileName, error):
-        guard server == state.pinMigrationServerID,
+        guard server == state.connection.serverID,
           let mutation = state.pinMutations[id], mutation.profileName == profileName,
           preferences.loadPinMigration(server)?.pendingIDs.contains(id) == true
         else { return .none }
@@ -1229,14 +1277,14 @@ public struct SessionListFeature {
           if let index = mutation.previousIndex {
             state.pinnedIDs.insert(id, at: min(index, state.pinnedIDs.count))
           }
-          preferences.savePinnedIDs(state.pinnedIDs)
+          preferences.savePinnedIDs(state.connection.serverID, state.pinnedIDs)
           let fetch = cancelOrRestartFetch(&state)
           // A fenced-write refusal reads as a sentence; anything else keeps the server's copy.
           state.loadError = error.sessionMutationRefusal == nil
             ? error.message : error.sessionMutationBanner("Couldn’t update the pin.")
           return fetch
         }
-        retireMigrationPin(server: state.pinMigrationServerID, id: id)
+        retireMigrationPin(server: state.connection.serverID, id: id)
         return cancelOrRestartFetch(&state)
 
       case let .copyIDButtonTapped(id):
@@ -1244,7 +1292,7 @@ public struct SessionListFeature {
         // Copy now; hide the confirmation after a beat. A second copy while the toast is
         // up restarts the dwell (cancelInFlight) so the latest copy owns the countdown.
         return .merge(
-          .run { [pasteboard] _ in pasteboard.copy(id) },
+          .run { [pasteboard] _ in pasteboard.copy(id.sessionID) },
           .run { [clock] send in
             try await clock.sleep(for: Self.copiedFeedbackDuration)
             await send(.copiedIDToastExpired)
@@ -1327,10 +1375,10 @@ public struct SessionListFeature {
           .merge(
             .cancel(id: CancelID.fetch),
             .run { [rest, preferences, connection = state.connection] send in
-              preferences.savePinnedIDs(pinnedIDs)
-              preferences.saveSeenCounts(seenCounts)
+              preferences.savePinnedIDs(connection.serverID, pinnedIDs)
+              preferences.saveSeenCounts(connection.serverID, seenCounts)
               do {
-                try await rest.archive(connection, id, true, archiveProfile)
+                try await rest.archive(connection, id.sessionID, true, archiveProfile)
                 await send(.archiveSucceeded(id: id))
               } catch {
                 await send(.archiveFailed(
@@ -1393,10 +1441,10 @@ public struct SessionListFeature {
             // delete could land afterward and resurrect the row we just removed.
             .cancel(id: CancelID.fetch),
             .run { [rest, preferences, connection = state.connection] send in
-              preferences.savePinnedIDs(pinnedIDs)
-              preferences.saveSeenCounts(seenCounts)
+              preferences.savePinnedIDs(connection.serverID, pinnedIDs)
+              preferences.saveSeenCounts(connection.serverID, seenCounts)
               do {
-                try await rest.deleteSession(connection, id, deleteProfile)
+                try await rest.deleteSession(connection, id.sessionID, deleteProfile)
                 await send(.deleteSucceeded(id: id, profileName: deleteProfile))
               } catch {
                 await send(.deleteFailed(
@@ -1503,7 +1551,7 @@ public struct SessionListFeature {
           .cancel(id: CancelID.fetch),
           .run { [rest, connection = state.connection] send in
             do {
-              try await rest.rename(connection, id, trimmed, renameProfile)
+              try await rest.rename(connection, id.sessionID, trimmed, renameProfile)
               await send(.renameSucceeded(id: id))
             } catch {
               await send(.renameFailed(
@@ -1576,7 +1624,7 @@ public struct SessionListFeature {
           .send(.delegate(.sessionDeleted(id: id))),
           .run { [rest, connection = state.connection] send in
             do {
-              try await rest.deleteSession(connection, id, profileName)
+              try await rest.deleteSession(connection, id.sessionID, profileName)
               await send(.archivedDeleteSucceeded(
                 id: id, profileName: profileName, generation: generation
               ))
@@ -1647,13 +1695,13 @@ public struct SessionListFeature {
         // Persisted on EVERY successful probe, "default" included: a persisted selection is
         // what `AppFeature.makeHomeState` reads as "this agent has the profiles API", so the
         // next launch scopes chats opened before its own probe answers (#114).
-        preferences.saveSelectedProfileID(state.selectedProfileName)
+        preferences.saveSelectedProfileID(state.connection.serverID, state.selectedProfileName)
         return load(&state)
 
       case let .profilesResponse(.failure(error)):
         // A 404 (old agent) withdraws the persisted capability. Transient failures keep it
         // for the next launch while this session falls back to unscoped requests.
-        if error == .notFound { preferences.clearSelectedProfileID() }
+        if error == .notFound { preferences.clearSelectedProfileID(state.connection.serverID) }
         state.profilesSupported = false
         state.profiles = []
         return load(&state)
@@ -1674,7 +1722,7 @@ public struct SessionListFeature {
         // section can't show cross-profile rows while the scoped refetch is in flight.
         state.cronJobs = []
         let collapse = collapseExpandedCronJob(&state)
-        preferences.saveSelectedProfileID(name)
+        preferences.saveSelectedProfileID(state.connection.serverID, name)
         return .merge(collapse, load(&state))
 
       case .addProfileTapped:
@@ -1747,8 +1795,9 @@ public struct SessionListFeature {
         // Another profile may have been selected during the request: that choice stands.
         if state.selectedProfileName == name {
           state.selectedProfileName = newName
-          preferences.saveSelectedProfileID(newName)
+          preferences.saveSelectedProfileID(state.connection.serverID, newName)
         }
+        renameStoredProfile(&state, from: name, to: newName)
         // An Archived sheet opened during the request took the old name: its Restore and Delete
         // must go out with the new one.
         if state.archived?.profileName == name { state.archived?.profileName = newName }
@@ -1785,7 +1834,9 @@ public struct SessionListFeature {
           state.searchQuery = ""
           state.cronJobs = []
           let collapse = collapseExpandedCronJob(&state)
-          preferences.saveSelectedProfileID(Self.State.defaultProfileName)
+          preferences.saveSelectedProfileID(
+            state.connection.serverID, Self.State.defaultProfileName
+          )
           return .merge(collapse, load(&state))
         }
         return .none
@@ -1873,17 +1924,32 @@ public struct SessionListFeature {
     }
   }
 
-  private func retireMigrationPin(server: String, id: Session.ID) {
+  private func retireMigrationPin(server: ServerID, id: Session.ID) {
     guard var migration = preferences.loadPinMigration(server) else { return }
-    migration.pendingIDs.removeAll { $0 == id }
+    migration.pendingIDs.removeAll { $0.matches(id) }
     preferences.savePinMigration(server, migration)
+  }
+
+  /// A confirmed profile rename: move the list's keys and the stored pins, seen counts and
+  /// pin migration to the new name. `AppFeature` moves the chat store.
+  private func renameStoredProfile(_ state: inout State, from old: String, to new: String) {
+    state.renameProfileKeys(from: old, to: new)
+    let server = state.connection.serverID
+    preferences.savePinnedIDs(server, state.pinnedIDs)
+    preferences.saveSeenCounts(server, state.seenCounts)
+    if var migration = preferences.loadPinMigration(server) {
+      migration.pendingIDs = migration.pendingIDs.map {
+        $0.renamingProfile(old, to: new, on: server)
+      }
+      preferences.savePinMigration(server, migration)
+    }
   }
 
   private func finishRemovalPins(_ state: inout State, id: Session.ID) {
     // Confirmed removal supersedes a pending pin's rollback, without canceling its RPC.
     state.pinMutations[id]?.previousIndex = nil
-    state.pinnedIDs.removeAll { $0 == id }
-    preferences.savePinnedIDs(state.pinnedIDs)
+    state.pinnedIDs.removeAll { $0.matches(id) }
+    preferences.savePinnedIDs(state.connection.serverID, state.pinnedIDs)
   }
 
   private func setPinned(_ state: inout State, id: Session.ID, pinned: Bool) -> Effect<Action> {
@@ -1891,11 +1957,11 @@ public struct SessionListFeature {
     let previousIndex = state.pinnedIDs.firstIndex(of: id)
     if pinned { state.pinnedIDs.append(id) }
     else { state.pinnedIDs.removeAll { $0 == id } }
-    preferences.savePinnedIDs(state.pinnedIDs)
+    preferences.savePinnedIDs(state.connection.serverID, state.pinnedIDs)
     // A server-keyed checkpoint is also evidence of pin capability. Search omits
     // pinned, so it must use that evidence rather than the individual search row.
     guard state.canWritePinsToServer,
-      preferences.loadPinMigration(state.pinMigrationServerID) != nil
+      preferences.loadPinMigration(state.connection.serverID) != nil
         || (!state.isSearching && state.sessions[id: id]?.pinned != nil)
     else { return .none }
 
@@ -1905,7 +1971,7 @@ public struct SessionListFeature {
     return .run { [rest, connection = state.connection] send in
       let error: RESTError?
       do {
-        try await rest.setPinned(connection, id, pinned, mutation.profileName)
+        try await rest.setPinned(connection, id.sessionID, pinned, mutation.profileName)
         error = nil
       } catch let failure { error = asRESTError(failure) }
       await send(.pinWriteFinished(id: id, profileName: mutation.profileName, error: error))
@@ -1935,6 +2001,12 @@ public struct SessionListFeature {
         state.statusSessions = state.sessions
       }
       state.isLoading = state.awaitsCronJobs
+      // Before the seeding and the pin reconcile below, which look rows up by their exact id.
+      // Persisted at once: the next `reloadPrefs` reads the store.
+      if state.resolveStoredProfiles() {
+        preferences.savePinnedIDs(state.connection.serverID, state.pinnedIDs)
+        preferences.saveSeenCounts(state.connection.serverID, state.seenCounts)
+      }
       let visible = state.sessions
       // Seed last-seen counts for newly-discovered sessions so they don't all show as
       // unread on first sight; only later increases flag unread.
@@ -1944,13 +2016,14 @@ public struct SessionListFeature {
         seeded = true
       }
       var effects: [Effect<Action>] = []
-      if seeded { effects.append(persistSeenCounts(state.seenCounts)) }
+      if seeded { effects.append(persistSeenCounts(state)) }
       // Only a capable list reconciles membership. Search never imports pins or
       // enrolls legacy migration, and absent/nil list rows leave pending IDs intact.
       if reconcilePins && visible.contains(where: { $0.pinned != nil }) {
         let oldPins = state.pinnedIDs
-        let server = state.pinMigrationServerID
+        let server = state.connection.serverID
         var migration = preferences.loadPinMigration(server) ?? PinMigration(pendingIDs: oldPins)
+        migration.pendingIDs = migration.pendingIDs.resolvingProfiles(from: visible.ids)
         migration.pendingIDs.removeAll { id in
           visible[id: id]?.pinned == true && state.canChangePin(id: id)
         }
@@ -1966,7 +2039,7 @@ public struct SessionListFeature {
           effects.append(.run { [rest, connection = state.connection] send in
             let error: RESTError?
             do {
-              try await rest.setPinned(connection, session.id, true, mutation.profileName)
+              try await rest.setPinned(connection, session.sessionID, true, mutation.profileName)
               error = nil
             } catch let failure { error = asRESTError(failure) }
             await send(.pinMigrationFinished(server: server, id: session.id,
@@ -1984,7 +2057,7 @@ public struct SessionListFeature {
         for session in visible where session.pinned == true && state.pinMutations[session.id] == nil {
           if membership.insert(session.id).inserted { state.pinnedIDs.append(session.id) }
         }
-        if state.pinnedIDs != oldPins { preferences.savePinnedIDs(state.pinnedIDs) }
+        if state.pinnedIDs != oldPins { preferences.savePinnedIDs(state.connection.serverID, state.pinnedIDs) }
       }
       return .merge(effects)
 
@@ -2004,8 +2077,8 @@ public struct SessionListFeature {
     state.now = now
     state.calendar = calendar
     state.loadError = nil
-    state.seenCounts = preferences.loadSeenCounts()
-    state.pinnedIDs = preferences.loadPinnedIDs()
+    state.seenCounts = preferences.loadSeenCounts(state.connection.serverID)
+    state.pinnedIDs = preferences.loadPinnedIDs(state.connection.serverID)
     state.defaultSwipeAction = preferences.loadDefaultSessionSwipeAction()
     state.showsOnboardingTips = !preferences.loadOnboardingTipsDismissed()
   }
@@ -2062,10 +2135,10 @@ public struct SessionListFeature {
   /// THE rollback rule for a failed archive/delete RPC (the server still has the session,
   /// so the optimistic removal must be undone). Two halves, deliberately asymmetric:
   ///
-  /// - **Pin + seen baseline: ALWAYS restored and persisted.** Both live under single
-  ///   device-global prefs keys keyed by session id (`PreferencesClient` — they are not
-  ///   profile-scoped), so the restore is correct whatever list the UI shows now; skipping
-  ///   it would permanently lose the pin/unread baseline for a session the server kept.
+  /// - **Pin + seen baseline: ALWAYS restored and persisted.** Both are stored for every
+  ///   profile of the server at once, keyed by `ChatID`, so the restore is correct whatever
+  ///   list the UI shows now; skipping it would permanently lose the pin/unread baseline for
+  ///   a session the server kept.
   /// - **The row re-insert applies ONLY while the list still shows the SAME context the
   ///   RPC was issued under** — same profile scope AND same (raw) search query. After a
   ///   mid-flight profile switch the captured session belongs to the OLD profile's list
@@ -2082,8 +2155,8 @@ public struct SessionListFeature {
       state.pinnedIDs.insert(id, at: pinAt)
     }
     state.seenCounts[id] = seenCount
-    preferences.savePinnedIDs(state.pinnedIDs)
-    preferences.saveSeenCounts(state.seenCounts)
+    preferences.savePinnedIDs(state.connection.serverID, state.pinnedIDs)
+    preferences.saveSeenCounts(state.connection.serverID, state.seenCounts)
     if profileName == state.scopedProfileName, searchQuery == state.searchQuery {
       let insertAt = min(index, state.sessions.count)
       state.sessions.insert(session, at: insertAt)
@@ -2150,7 +2223,7 @@ public struct SessionListFeature {
   /// Threads the same profile scoping as the jobs fetch (`scopedProfileName`).
   private func performCronAction(
     _ state: inout State,
-    id: String,
+    id: CronJobID,
     kind: Action.CronJobActionKind,
     rpc: @escaping @Sendable (HermesRESTClient, ServerConnection, String, String?) async throws -> Void
   ) -> Effect<Action> {
@@ -2159,7 +2232,7 @@ public struct SessionListFeature {
     let profile = state.scopedProfileName
     return .run { [rest, connection = state.connection] send in
       do {
-        try await rpc(rest, connection, id, profile)
+        try await rpc(rest, connection, id.jobID, profile)
         await send(.cronJobActionFinished(id: id, kind: kind, error: nil))
       } catch let error as RESTError {
         await send(.cronJobActionFinished(id: id, kind: kind, error: error))
@@ -2177,11 +2250,13 @@ public struct SessionListFeature {
     if session.unread != nil {
       state.sessions[id: id]?.unread = false
     }
-    return persistSeenCounts(state.seenCounts)
+    return persistSeenCounts(state)
   }
 
-  private func persistSeenCounts(_ counts: [String: Int]) -> Effect<Action> {
-    .run { [preferences] _ in preferences.saveSeenCounts(counts) }
+  private func persistSeenCounts(_ state: State) -> Effect<Action> {
+    .run { [preferences, server = state.connection.serverID, counts = state.seenCounts] _ in
+      preferences.saveSeenCounts(server, counts)
+    }
   }
 
   /// Build the profile array tolerating a duplicate `name` in the server response (keep
@@ -2238,12 +2313,12 @@ private func fetchCronJobs(
 private func fetchCronRuns(
   rest: HermesRESTClient,
   connection: ServerConnection,
-  jobID: String,
+  jobID: CronJobID,
   profile: String?
 ) async -> SessionListFeature.Action {
   do {
     let runs = try await rest.cronJobRuns(
-      connection, jobID, profile, SessionListFeature.State.cronPeekLimit
+      connection, jobID.jobID, profile, SessionListFeature.State.cronPeekLimit
     )
     return .cronRunsResponse(jobID: jobID, .success(runs))
   } catch let error as RESTError {

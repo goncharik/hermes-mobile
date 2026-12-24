@@ -208,7 +208,7 @@ struct ChatFilePreviewTests {
     await store.send(.persistNow)
     await store.finish()
 
-    let saved = snapshotClient.loadSnapshot("stored123")
+    let saved = snapshotClient.loadSnapshot(.test("stored123", profile: "work"))
     #expect(saved?.rows == [row])
     #expect(saved?.model == "gpt-5")
     #expect(store.state.filePreview == presented)

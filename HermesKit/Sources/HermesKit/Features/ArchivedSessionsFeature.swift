@@ -25,9 +25,9 @@ public struct ArchivedSessionsFeature {
     /// Reference "now" for relative row timestamps (injected so it's controllable in tests).
     public var now: Date
     /// Ids whose restore (un-archive) PATCH is in flight — guards against a double tap.
-    public var restoringIDs: Set<String>
+    public var restoringIDs: Set<ChatID>
     /// Ids whose permanent DELETE is in flight — same double-tap/refresh guard as restore.
-    public var deletingIDs: Set<String>
+    public var deletingIDs: Set<ChatID>
     /// Whether the agent has the `DELETE /api/sessions/{id}` endpoint. Seeded from the
     /// session list's flag when the sheet is presented; a definitive 404/405 here flips
     /// it off for the rest of the sheet's lifetime (and mirrors back to the list via
@@ -47,8 +47,8 @@ public struct ArchivedSessionsFeature {
       isLoading: Bool = false,
       loadError: String? = nil,
       now: Date = Date(timeIntervalSince1970: 0),
-      restoringIDs: Set<String> = [],
-      deletingIDs: Set<String> = [],
+      restoringIDs: Set<ChatID> = [],
+      deletingIDs: Set<ChatID> = [],
       deleteSupported: Bool = true,
       copiedIDToastToken: Int? = nil
     ) {
@@ -160,7 +160,7 @@ public struct ArchivedSessionsFeature {
         state.restoringIDs.insert(id)
         return .run { [rest, connection = state.connection, profileName = state.profileName] send in
           do {
-            try await rest.archive(connection, id, false, profileName) // archived:false = restore
+            try await rest.archive(connection, id.sessionID, false, profileName) // archived:false = restore
             await send(.restoreSucceeded(id: id))
           } catch {
             await send(.restoreFailed(
@@ -235,7 +235,7 @@ public struct ArchivedSessionsFeature {
         // Copy now; hide the confirmation after a beat. A second copy while the toast is
         // up restarts the dwell (cancelInFlight) so the latest copy owns the countdown.
         return .merge(
-          .run { [pasteboard] _ in pasteboard.copy(id) },
+          .run { [pasteboard] _ in pasteboard.copy(id.sessionID) },
           .run { [clock] send in
             try await clock.sleep(for: Self.copiedFeedbackDuration)
             await send(.copiedIDToastExpired)

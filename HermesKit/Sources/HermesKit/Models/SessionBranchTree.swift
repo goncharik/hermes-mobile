@@ -9,7 +9,7 @@ public struct SessionBranchEntry: Equatable, Sendable, Identifiable {
   /// the same rendered slice; `nil` for top-level rows (including de-nested orphans).
   public var branchStem: String?
 
-  public var id: String { session.id }
+  public var id: ChatID { session.id }
 
   public init(session: Session, branchStem: String? = nil) {
     self.session = session
@@ -44,12 +44,13 @@ public func flattenSessionsWithBranches(
 ) -> [SessionBranchEntry] {
   // Parent lookup by VISIBLE identity: the row id, plus the lineage-root alias for
   // compression-projected rows (the branch's `parent_session_id` keeps pointing at the
-  // original id after the parent's row id rotated to the continuation tip).
-  var byVisibleID: [String: Session] = [:]
+  // original id after the parent's row id rotated to the continuation tip). A parent id names a
+  // session on the child's own server and profile.
+  var byVisibleID: [ChatID: Session] = [:]
   for session in sessions {
     byVisibleID[session.id] = session
     if let rootID = session.lineageRootID?.trimmedNonEmpty {
-      byVisibleID[rootID] = session
+      byVisibleID[session.id.with(sessionID: rootID)] = session
     }
   }
 
@@ -57,13 +58,13 @@ public func flattenSessionsWithBranches(
     session.updatedAt ?? .distantPast
   }
 
-  var childrenByParent: [String: [Session]] = [:]
-  var nestedIDs: Set<String> = []
+  var childrenByParent: [ChatID: [Session]] = [:]
+  var nestedIDs: Set<ChatID> = []
 
   for session in sessions {
     guard
       let parentID = session.forkParentID,
-      let parent = byVisibleID[parentID],
+      let parent = byVisibleID[session.id.with(sessionID: parentID)],
       parent.id != session.id
     else { continue }
     nestedIDs.insert(session.id)
@@ -84,7 +85,7 @@ public func flattenSessionsWithBranches(
 
   // A group sorts by its freshest member. Memoized — each subtree folded at most once;
   // the pre-seed of the node's own recency doubles as a cycle guard.
-  var groupRecencyMemo: [String: Date] = [:]
+  var groupRecencyMemo: [ChatID: Date] = [:]
 
   func groupRecency(_ session: Session) -> Date {
     if let cached = groupRecencyMemo[session.id] {
@@ -99,7 +100,7 @@ public func flattenSessionsWithBranches(
   }
 
   var out: [SessionBranchEntry] = []
-  var seen: Set<String> = []
+  var seen: Set<ChatID> = []
 
   func emit(_ session: Session, branchStem: String? = nil) {
     guard !seen.contains(session.id) else { return }

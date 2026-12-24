@@ -12,38 +12,85 @@ struct PreferencesClientTests {
     let prefs = live ? PreferencesClient.live(defaults: defaults) : .inMemory()
     let pending = PinMigration(pendingIDs: ["b", "a"])
     let completed = PinMigration(pendingIDs: [])
-    #expect(prefs.loadPinMigration("http://first:9119") == nil)
-    prefs.savePinMigration("http://first:9119", pending)
-    prefs.savePinMigration("http://second:9119", completed)
+    #expect(prefs.loadPinMigration(.test) == nil)
+    prefs.savePinMigration(.test, pending)
+    prefs.savePinMigration(.other, completed)
     let reloaded = live ? PreferencesClient.live(defaults: defaults) : prefs
-    #expect(reloaded.loadPinMigration("http://first:9119") == pending)
-    #expect(reloaded.loadPinMigration("http://second:9119") == completed)
-    prefs.clearIdentityScopedPrefs()
-    #expect(reloaded.loadPinMigration("http://first:9119") == nil)
-    #expect(reloaded.loadPinMigration("http://second:9119") == nil)
+    #expect(reloaded.loadPinMigration(.test) == pending)
+    #expect(reloaded.loadPinMigration(.other) == completed)
+    prefs.clearServerPrefs(.test)
+    #expect(reloaded.loadPinMigration(.test) == nil)
+    #expect(reloaded.loadPinMigration(.other) == completed)
+    prefs.clearServerPrefs(.other)
+    #expect(reloaded.loadPinMigration(.other) == nil)
   }
-  @Test func inMemoryRoundTripAndClear() {
+
+  // MARK: Server list
+
+  private let mac = Server(id: .test, name: "Mac", address: "http://mac.tailnet:9119")
+  private let office = Server(id: .other, address: "http://office.tailnet:9119")
+
+  @Test func inMemoryServerListRoundTripAndClear() {
     let prefs = PreferencesClient.inMemory()
-    #expect(prefs.loadServerURL() == nil)
+    #expect(prefs.loadServers() == [])
 
-    prefs.saveServerURL("http://mac.tailnet:9119")
-    #expect(prefs.loadServerURL() == "http://mac.tailnet:9119")
+    prefs.saveServers([office, mac])
+    #expect(prefs.loadServers() == [office, mac]) // order preserved
 
-    prefs.clearServerURL()
-    #expect(prefs.loadServerURL() == nil)
+    prefs.saveServers([])
+    #expect(prefs.loadServers() == [])
   }
 
-  @Test func liveBacksOntoProvidedDefaults() {
+  @Test func liveServerListBacksOntoProvidedDefaults() {
     let suite = UserDefaults(suiteName: "hermes.prefs.test")!
     suite.removePersistentDomain(forName: "hermes.prefs.test")
     let prefs = PreferencesClient.live(defaults: suite)
 
-    prefs.saveServerURL("http://example:9119")
-    #expect(suite.string(forKey: "hermes.server-url") == "http://example:9119")
-    #expect(prefs.loadServerURL() == "http://example:9119")
+    prefs.saveServers([office, mac])
+    #expect(PreferencesClient.live(defaults: suite).loadServers() == [office, mac])
 
-    prefs.clearServerURL()
-    #expect(prefs.loadServerURL() == nil)
+    prefs.saveServers([])
+    #expect(suite.object(forKey: "hermes.servers-v1") == nil) // removed, not set empty
+    #expect(prefs.loadServers() == [])
+  }
+
+  /// A sign-in to an address already in the list reuses its entry and id, whatever the case of
+  /// the host or a trailing slash; another port is another server and gets a new id.
+  @Test func aKnownAddressKeepsItsServerID() {
+    let prefs = PreferencesClient.inMemory()
+    prefs.saveServers([mac])
+    #expect(prefs.serverID(forAddress: "HTTP://Mac.Tailnet:9119/") == mac.id)
+    #expect(prefs.server(atAddress: "http://mac.tailnet:9120") == nil)
+  }
+
+  /// Two sign-in attempts to a server not listed yet share one id, so they share its token
+  /// store and Keychain item; a removed server gets a new id when it is added again.
+  @Test func aNewAddressReservesOneIDUntilItIsListed() {
+    let suite = UserDefaults(suiteName: "hermes.prefs.test.reserved")!
+    suite.removePersistentDomain(forName: "hermes.prefs.test.reserved")
+    for prefs in [PreferencesClient.inMemory(), .live(defaults: suite)] {
+      let first = prefs.serverID(forAddress: "http://new:9119")
+      #expect(prefs.serverID(forAddress: "http://NEW:9119/") == first)
+      #expect(prefs.serverID(forAddress: "http://new:9120") != first)
+      #expect(prefs.loadServers() == [])
+
+      prefs.putServerFirst(first, address: "http://new:9119")
+      #expect(prefs.serverID(forAddress: "http://new:9119") == first)
+      prefs.removeServer(first)
+      #expect(prefs.serverID(forAddress: "http://new:9119") != first)
+    }
+  }
+
+  @Test func theSignedInServerGoesFirstAndKeepsItsName() {
+    let prefs = PreferencesClient.inMemory()
+    prefs.saveServers([office, mac])
+    prefs.putServerFirst(mac.id, address: mac.address)
+    #expect(prefs.loadServers() == [mac, office])
+    let added = Server(id: ServerID(rawValue: "server-3"), address: "http://new:9119")
+    prefs.putServerFirst(added.id, address: added.address)
+    #expect(prefs.loadServers() == [added, mac, office])
+    prefs.removeServer(mac.id)
+    #expect(prefs.loadServers() == [added, office])
   }
 
   @Test func inMemoryPinnedIDsRoundTrip() {
@@ -64,8 +111,27 @@ struct PreferencesClientTests {
 
     #expect(prefs.loadPinnedIDs() == [])
     prefs.savePinnedIDs(["a", "b"])
-    #expect(suite.array(forKey: "hermes.pinned-session-ids") as? [String] == ["a", "b"])
-    #expect(prefs.loadPinnedIDs() == ["a", "b"])
+    #expect(suite.object(forKey: "hermes.server.server-1.pinned-chats") != nil)
+    #expect(PreferencesClient.live(defaults: suite).loadPinnedIDs() == ["a", "b"])
+
+    prefs.savePinnedIDs([])
+    #expect(suite.object(forKey: "hermes.server.server-1.pinned-chats") == nil) // removed
+  }
+
+  /// The stored form carries the whole identity: the profile, and that one is unknown.
+  @Test func liveChatIdentitiesSurviveARelaunch() {
+    let suite = UserDefaults(suiteName: "hermes.prefs.test.identities")!
+    suite.removePersistentDomain(forName: "hermes.prefs.test.identities")
+    let ids: [ChatID] = [
+      .test("a", profile: "work"), .test("a"), ChatID.test("a").withUnknownProfile,
+    ]
+    let counts = Dictionary(uniqueKeysWithValues: zip(ids, 1...))
+    let prefs = PreferencesClient.live(defaults: suite)
+    prefs.savePinnedIDs(ids)
+    prefs.saveSeenCounts(counts)
+    let relaunched = PreferencesClient.live(defaults: suite)
+    #expect(relaunched.loadPinnedIDs() == ids)
+    #expect(relaunched.loadSeenCounts() == counts)
   }
 
   @Test func inMemoryDefaultSwipeActionRoundTripAndDefault() {
@@ -132,11 +198,11 @@ struct PreferencesClientTests {
 
     #expect(prefs.loadSelectedProfileID() == nil)
     prefs.saveSelectedProfileID("work")
-    #expect(suite.string(forKey: "hermes.selected-profile-id") == "work")
+    #expect(suite.string(forKey: "hermes.server.server-1.last-profile") == "work")
     #expect(prefs.loadSelectedProfileID() == "work")
 
     prefs.clearSelectedProfileID()
-    #expect(suite.string(forKey: "hermes.selected-profile-id") == nil)
+    #expect(suite.string(forKey: "hermes.server.server-1.last-profile") == nil)
     #expect(prefs.loadSelectedProfileID() == nil)
   }
 

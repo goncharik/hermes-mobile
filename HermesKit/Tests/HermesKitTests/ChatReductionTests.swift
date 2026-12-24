@@ -737,7 +737,7 @@ struct ChatReductionTests {
       $0.uuid = .incrementing
       $0.continuousClock = clock
       $0.date = .constant(t0)
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         AsyncStream { continuation in
           continuation.onTermination = { _ in socketClosed.setValue(true) }
         }
@@ -973,7 +973,7 @@ struct ChatReductionTests {
       $0.continuousClock = clock
       $0.uuid = .incrementing
       $0.date = .constant(t0)
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
 
     await store.send(.gatewayClosed) {
@@ -1297,7 +1297,7 @@ struct ChatReductionTests {
       $0.continuousClock = ImmediateClock()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { $0.yield(GatewayFrame(.ready)) } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { $0.yield(GatewayFrame(.ready)) } }
       $0.hermesGateway.send = { @Sendable method, params in
         sent.withValue { $0.append((method, params)) }
         return .object([
@@ -1907,7 +1907,7 @@ struct ChatReductionTests {
     } withDependencies: {
       $0.continuousClock = clock
       $0.uuid = .incrementing
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } } // stays open
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } } // stays open
     }
 
     await store.send(.gatewayClosed) {
@@ -1935,7 +1935,7 @@ struct ChatReductionTests {
     } withDependencies: {
       $0.continuousClock = clock
       $0.uuid = .incrementing
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
 
     await store.send(.gatewayEvent(.authExpired)) {
@@ -1964,7 +1964,7 @@ struct ChatReductionTests {
     } withDependencies: {
       $0.continuousClock = clock
       $0.uuid = .incrementing
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
 
     await store.send(.gatewayClosed) {
@@ -1989,7 +1989,7 @@ struct ChatReductionTests {
     } withDependencies: {
       $0.continuousClock = clock
       $0.uuid = .incrementing
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         dials.withValue { $0 += 1 }
         return AsyncStream { _ in }
       }
@@ -2019,7 +2019,7 @@ struct ChatReductionTests {
     } withDependencies: {
       $0.continuousClock = clock
       $0.uuid = .incrementing
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
 
     await store.send(.gatewayClosed) {
@@ -2048,7 +2048,7 @@ struct ChatReductionTests {
     let store = TestStore(initialState: initial) { ChatFeature() } withDependencies: {
       $0.continuousClock = clock
       $0.uuid = .incrementing
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
 
     // A dropped socket finalizes the streaming message and freezes the live turn so nothing
@@ -2327,7 +2327,7 @@ struct ChatReductionTests {
         opened.withValue { $0.append("photos") }
         return PickedBatch(items: [picked])
       }
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         dialed.setValue(true)
         return AsyncStream { _ in }
       }
@@ -2440,7 +2440,7 @@ struct ChatReductionTests {
         opened.withValue { $0.append("photos") }
         return PickedBatch()
       }
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
 
     await store.send(.task) {

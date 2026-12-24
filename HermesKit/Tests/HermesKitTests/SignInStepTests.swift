@@ -303,9 +303,8 @@ struct SignInStepTests {
     await store.receive(\.tokenValidationResponse.success)
     await store.receive(\.delegate.connected)
 
-    // Byte-identical to the legacy path: a bare token in the Keychain, the URL in prefs.
-    #expect(keychain.loadSession(.shared) == .token("secret"))
-    #expect(keychain.loadToken() == "secret")
+    // The token under the new server's id in the Keychain, the address in the server list.
+    #expect(keychain.loadSession() == .token("secret"))
     #expect(preferences.loadServerURL() == "http://mac:9119")
   }
 
@@ -350,7 +349,7 @@ struct SignInStepTests {
     await store.send(.tokenSignInButtonTapped) { $0.status = .validating(.token) }
     await store.receive(\.tokenValidationResponse.failure) { $0.status = .invalidCredentials(.token) }
 
-    #expect(keychain.loadToken() == nil)
+    #expect(keychain.loadSession() == nil)
     #expect(preferences.loadServerURL() == nil)
   }
 
@@ -373,7 +372,7 @@ struct SignInStepTests {
     await store.receive(\.tokenValidationResponse.failure) {
       $0.status = .failed(RESTError.offline.message)
     }
-    #expect(keychain.loadToken() == nil)
+    #expect(keychain.loadSession() == nil)
   }
 
   // MARK: - Password
@@ -397,9 +396,10 @@ struct SignInStepTests {
         #expect(password == "pw")
         return cookieSession
       }
-      // The captured cookies must be activated into the shared jar BEFORE the validating
-      // `sessions` call — otherwise the live REST transport reads an empty `.shared` and 401s.
-      $0.keychain.activateCookieSession = { @Sendable session in
+      // The captured cookies must be activated into the server's jar BEFORE the validating
+      // `sessions` call — otherwise the live REST transport reads an empty jar and 401s.
+      $0.keychain.activateCookieSession = { @Sendable server, session in
+        #expect(server == .test)
         #expect(session == cookieSession)
         activated.setValue(true)
       }
@@ -407,7 +407,7 @@ struct SignInStepTests {
         #expect(activated.value, "cookies must be activated before the validating call")
         return []
       }
-      $0.keychain.saveSession = { @Sendable in try keychain.saveSession($0) }
+      $0.keychain.saveSession = { @Sendable in try keychain.saveSession($0, $1) }
       $0.keychain.loadSession = { @Sendable in keychain.loadSession($0) }
       $0.preferences = preferences
     }
@@ -418,7 +418,7 @@ struct SignInStepTests {
 
     #expect(activated.value)
     // Persisted as a cookie session, not a bare token.
-    #expect(keychain.loadSession(.shared) == .cookie(cookieSession))
+    #expect(keychain.loadSession() == .cookie(cookieSession))
     #expect(preferences.loadServerURL() == "http://mac:9119")
   }
 
@@ -436,7 +436,7 @@ struct SignInStepTests {
     await store.send(.passwordSignInButtonTapped) { $0.status = .validating(.password) }
     await store.receive(\.passwordLoginResponse.failure) { $0.status = .invalidCredentials(.password) }
 
-    #expect(keychain.loadSession(.shared) == nil)
+    #expect(keychain.loadSession() == nil)
     #expect(preferences.loadServerURL() == nil)
   }
 
@@ -471,13 +471,13 @@ struct SignInStepTests {
         CookieSession(cookies: [], username: "alice", provider: "basic")
       }
       $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in throw RESTError.unauthorized }
-      $0.keychain.activateCookieSession = { @Sendable _ in }
-      $0.keychain.saveSession = { @Sendable in try keychain.saveSession($0) }
+      $0.keychain.activateCookieSession = { @Sendable _, _ in }
+      $0.keychain.saveSession = { @Sendable in try keychain.saveSession($0, $1) }
     }
 
     await store.send(.passwordSignInButtonTapped) { $0.status = .validating(.password) }
     await store.receive(\.passwordLoginResponse.failure) { $0.status = .invalidCredentials(.password) }
-    #expect(keychain.loadSession(.shared) == nil)
+    #expect(keychain.loadSession() == nil)
   }
 
   @Test func passwordLoginRateLimitedSurfacesServerCopy() async {
@@ -540,7 +540,7 @@ struct SignInStepTests {
     await store.receive(\.oauthLoginResponse.success)
     await store.receive(\.delegate.connected)
 
-    #expect(keychain.loadSession(.shared) == .bearer(bearer))
+    #expect(keychain.loadSession() == .bearer(bearer))
     #expect(preferences.loadServerURL() == "http://mac:9119")
     let retained = tokenStore.current
     #expect(retained == bearer)
@@ -595,7 +595,7 @@ struct SignInStepTests {
     }
     await store.receive(\.oauthLoginResponse.failure) { $0.status = .idle }
 
-    #expect(keychain.loadSession(.shared) == nil)
+    #expect(keychain.loadSession() == nil)
     #expect(preferences.loadServerURL() == nil)
     let seeded = tokenStore.current
     #expect(seeded == nil)
@@ -628,7 +628,7 @@ struct SignInStepTests {
 
     let seeded = tokenStore.current
     #expect(seeded == nil)
-    #expect(keychain.loadSession(.shared) == nil)
+    #expect(keychain.loadSession() == nil)
     #expect(store.state.canSignInWithOAuth) // retryable: nothing to type
   }
 
@@ -655,7 +655,7 @@ struct SignInStepTests {
 
     let seeded = tokenStore.current
     #expect(seeded == nil, "a rejected bearer pair must not stay seeded")
-    #expect(keychain.loadSession(.shared) == nil)
+    #expect(keychain.loadSession() == nil)
     #expect(preferences.loadServerURL() == nil)
   }
 
@@ -718,7 +718,7 @@ struct SignInStepTests {
     await store.receive(\.delegate.connected)
 
     #expect(tokenStore.current == winner, "the cancelled attempt drained the live pair")
-    #expect(keychain.loadSession(.shared) == .bearer(winner))
+    #expect(keychain.loadSession() == .bearer(winner))
   }
 
   /// The validating call can rotate the pair inside the store: what lands in the Keychain is
@@ -753,7 +753,7 @@ struct SignInStepTests {
     await store.receive(\.oauthLoginResponse.success)
     await store.receive(\.delegate.connected)
 
-    #expect(keychain.loadSession(.shared) == .bearer(rotated))
+    #expect(keychain.loadSession() == .bearer(rotated))
     #expect(tokenStore.current == rotated)
   }
 
@@ -792,7 +792,7 @@ struct SignInStepTests {
     await store.receive(\.oauthLoginResponse.failure) { $0.status = .invalidCredentials(.oauth) }
 
     #expect(
-      keychain.loadSession(.shared) == nil,
+      keychain.loadSession() == nil,
       "a rejected sign-in left a restorable bearer session in the Keychain"
     )
     #expect(tokenStore.current == nil)

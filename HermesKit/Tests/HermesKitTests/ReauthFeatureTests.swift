@@ -40,9 +40,10 @@ struct ReauthFeatureTests {
       ReauthFeature()
     } withDependencies: {
       $0.hermesREST.passwordLogin = { @Sendable _, _, _, _ in session }
-      // The fresh rotated cookies must be activated into the shared jar BEFORE validating —
+      // The fresh rotated cookies must be activated into the server's jar BEFORE validating —
       // otherwise the validating call would send the stale (expired) cookies.
-      $0.keychain.activateCookieSession = { @Sendable s in
+      $0.keychain.activateCookieSession = { @Sendable server, s in
+        #expect(server == .test)
         #expect(s == session)
         activated.setValue(true)
       }
@@ -196,7 +197,7 @@ struct ReauthFeatureTests {
     await store.receive(\.reauthResponse.success)
     await store.receive(\.delegate, .reauthenticated(connection: expected, sameUser: true))
 
-    #expect(keychain.loadSession(.shared) == .bearer(fresh))
+    #expect(keychain.loadSession() == .bearer(fresh))
     let retained = tokenStore.current
     #expect(retained == fresh)
   }
@@ -286,7 +287,7 @@ struct ReauthFeatureTests {
     await store.send(.signInTapped) { $0.status = .validating }
     await store.receive(\.oauthResponse.failure) { $0.status = .idle }
 
-    #expect(keychain.loadSession(.shared) == nil)
+    #expect(keychain.loadSession() == nil)
     let seeded = tokenStore.current
     #expect(seeded == nil)
     #expect(store.state.canSubmit) // immediately retryable
@@ -327,7 +328,7 @@ struct ReauthFeatureTests {
 
     let seeded = tokenStore.current
     #expect(seeded == nil, "a rejected bearer pair must not stay seeded")
-    #expect(keychain.loadSession(.shared) == nil)
+    #expect(keychain.loadSession() == nil)
   }
 
   @Test func aValidatingOutageDuringOAuthReauthSurfacesTheServerCopy() async {

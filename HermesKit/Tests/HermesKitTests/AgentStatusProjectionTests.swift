@@ -12,15 +12,15 @@ struct AgentStatusProjectionTests {
     cwd: String? = "/Users/me/dev/hermes"
   ) -> Session {
     Session(
-      id: id, title: "Title \(id)", updatedAt: base.addingTimeInterval(-minutesAgo * 60),
+      id: .test(id), title: "Title \(id)", updatedAt: base.addingTimeInterval(-minutesAgo * 60),
       cwd: cwd, isActive: active, source: source
     )
   }
 
   private func make(
     _ sessions: [Session],
-    needsInput: Set<String> = [],
-    slotRunning: (id: String, running: Bool)? = nil,
+    needsInput: Set<ChatID> = [],
+    slotRunning: (id: ChatID, running: Bool)? = nil,
     slotSession: Session? = nil,
     showsTitles: Bool = true,
     profile: String? = "work"

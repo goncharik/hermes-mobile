@@ -59,12 +59,15 @@ public struct ConnectionFailedFeature {
 
   @ObservableState
   public struct State: Equatable {
-    /// The connection that failed to validate — retried verbatim, and its `baseURL` is what
-    /// the screen names so the user can tell *which* server is unreachable.
-    public var connection: ServerConnection
+    /// The connection that failed to validate, retried verbatim. `nil` while the saved sign-in
+    /// can't be read from the Keychain: a Retry then reads it again first (`AppFeature`).
+    public var connection: ServerConnection?
+    /// What the screen names, so the user can tell *which* server is unreachable.
+    public var serverURL: URL
     /// Why the last attempt failed. Always a retryable error (see `isRetryable`); anything
-    /// else routes away from this screen.
-    public var reason: RESTError
+    /// else routes away from this screen. `nil`: no request went out, the Keychain couldn't
+    /// be read.
+    public var reason: RESTError?
     /// A probe is in flight — drives the spinner and guards against double-firing (two fast
     /// Retry taps).
     public var isRetrying: Bool
@@ -86,21 +89,37 @@ public struct ConnectionFailedFeature {
       networkPathSatisfied: Bool = false, isRetrying: Bool = false
     ) {
       self.connection = connection
+      self.serverURL = connection.baseURL
       self.reason = reason
       self.details = details
       self.networkPathSatisfied = networkPathSatisfied
       self.isRetrying = isRetrying
     }
 
+    /// The saved sign-in for `serverURL` can't be read right now. That says nothing about the
+    /// sign-in itself, so nothing is deleted and the user is not sent to onboarding.
+    public init(unreadableSignInFor serverURL: URL, details: String) {
+      self.connection = nil
+      self.serverURL = serverURL
+      self.reason = nil
+      self.details = details
+      self.networkPathSatisfied = false
+      self.isRetrying = false
+    }
+
     /// The server the app failed to reach, as typed by the user during onboarding.
-    public var serverURLText: String { connection.baseURL.absoluteString }
+    public var serverURLText: String { serverURL.absoluteString }
 
     /// One-line explanation of the failure, split so "you're offline" doesn't send the user
     /// hunting for a dead server (and vice-versa). Exhaustive on purpose: the day a new
     /// `RESTError` case appears, the compiler asks where it belongs rather than silently
     /// rendering VPN advice for it.
     public var reasonText: String {
-      switch reason {
+      guard let reason else {
+        return
+          "Hermes couldn’t read your saved sign-in from this phone’s Keychain. Nothing was deleted. Try again."
+      }
+      return switch reason {
       case .offline where networkPathSatisfied:
         "This phone is online, but iOS didn’t let Hermes reach the server. If it’s on your local network, allow Local Network access for Hermes in Settings › Privacy & Security › Local Network."
       case .offline:
@@ -237,6 +256,9 @@ public struct ConnectionFailedFeature {
       /// The retry reached the server and it rejected us (401 and friends) — retrying can't
       /// fix that, so fall back to onboarding for re-entry.
       case credentialsRejected(ServerConnection)
+      /// A Retry without a `connection`: `AppFeature` reads the Keychain again and, once it
+      /// has the sign-in, sets `connection` and sends `retryTapped`.
+      case signInReadRequested
       /// The user confirmed the Log Out dialog — abandon the stored session, and `AppFeature`
       /// runs the full-logout recipe. Named for the *outcome*, like its siblings: the bare
       /// button tap is `Action.logoutButtonTapped` and only raises the confirmation.
@@ -297,13 +319,14 @@ public struct ConnectionFailedFeature {
 
       case .retrySucceeded:
         state.isRetrying = false
-        return .send(.delegate(.connected(state.connection)))
+        guard let connection = state.connection else { return .none }
+        return .send(.delegate(.connected(connection)))
 
       case let .retryFailed(failure):
         state.isRetrying = false
-        guard Self.isRetryable(failure.reason) else {
+        if let connection = state.connection, !Self.isRetryable(failure.reason) {
           // The server rejected the stored credentials (401/403) — this screen can't help.
-          return .send(.delegate(.credentialsRejected(state.connection)))
+          return .send(.delegate(.credentialsRejected(connection)))
         }
         // Still retryable — stay put, but refresh the reason and its details (offline ⇄
         // unreachable ⇄ a proxy's 502 can flip between attempts).
@@ -346,8 +369,10 @@ public struct ConnectionFailedFeature {
   /// use the same connection, the same page shape as launch auto-connect, and the same
   /// cancellation id.
   private func probe(_ state: inout State) -> Effect<Action> {
+    guard let connection = state.connection else {
+      return .send(.delegate(.signInReadRequested))
+    }
     state.isRetrying = true
-    let connection = state.connection
     return .run { [rest, debugLog, networkPath] send in
       do {
         try await rest.validateConnection(connection)

@@ -12,10 +12,10 @@ struct SessionListView: View {
   /// brand-tinted `SelectedRowBackground`. `nil` (the default, and always in compact
   /// width) highlights nothing — the iPhone list is unchanged. Passed in by `AppView` from
   /// `AppFeature.State.currentViewingSessionID`; the list itself never tracks selection.
-  var highlightedSessionID: String? = nil
+  var highlightedSessionID: ChatID? = nil
   /// Sessions whose card shows the needs-input status dot — `AppFeature.State
   /// .needsInputSessionIDs`, passed in by `AppView` like the highlight.
-  var needsInputSessionIDs: Set<String> = []
+  var needsInputSessionIDs: Set<ChatID> = []
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// Keyboard focus for the search field, raised as soon as the field opens.
   @FocusState private var isSearchFieldFocused: Bool
@@ -574,7 +574,8 @@ struct SessionListView: View {
         isUnread: store.unreadSessionIDs.contains(session.id),
         isPinned: isPinned,
         isActive: session.isActive == true,
-        needsInput: needsInputSessionIDs.contains(session.id),
+        // A push names no profile, so its entry matches by server and session.
+        needsInput: needsInputSessionIDs.containsMatch(session.id),
         showsWorkspace: showsWorkspace
       )
       .padding(.leading, branchStem == nil ? 0 : 16)

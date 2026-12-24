@@ -47,7 +47,7 @@ confirmation, not an authorization layer.
   (`PreferencesClient.saveOwnedAgentUpdate`, `OwnedAgentUpdate`) inside the effect, before
   the result reaches the reducer, through an unstructured task so dismissing Settings
   mid-request can't drop it. Reopening Settings or relaunching the app re-observes that run
-  read-only instead of offering a new start. The slot holds no secret and is scoped to
+  read-only instead of offering a new start. There is one slot per server; it holds no secret and is scoped to
   server origin plus account (`ServerConnection.agentUpdateScope`, a SHA-256, never the
   credential). A different scope drops it. Clearing is compare-and-clear by action id, so
   settling an old run can't erase a newer one. Logout clears it.

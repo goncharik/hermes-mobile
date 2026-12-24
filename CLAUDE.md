@@ -41,6 +41,22 @@ bullets below are the compressed rules.
   and Settings `/api/status` probe are the carved-out exceptions).
 - **Commit messages**: capitalized verb, no conventional-commit prefixes, concise.
 
+## Servers
+
+- **Storage and transport are per server (#63)**: `PreferencesClient` keeps an ordered `[Server]`,
+  the app runs the FIRST entry, `ServerConnection` carries its `serverID`. Keychain item, cookie
+  jar + `URLSession` (`ServerTransports`), `BearerTokenStore`, pins, seen counts, last profile,
+  owned update, snapshots and drafts belong to one server; the other prefs are device-wide.
+- **A chat is a `ChatID` (server + profile + session id), a cron job a `CronJobID`** — never key
+  state or storage by a bare session id; that is for the wire only. Omitted profile = `default`;
+  `.unknown` (migrated data, a push) matches by server + session until the exact key replaces it,
+  so sets that can hold it use `containsMatch`/`insertMatching`/`removeMatching`.
+- **Never `HTTPCookieStorage.shared`, `URLSession.shared` or a `.default` configuration**: they
+  share one jar between servers. Only `ServerMigration.swift` touches that jar, to empty it.
+- **An unreadable Keychain (`KeychainRead.unreadable`) is retried, never a sign-out.** Clear data
+  only through `ServerDataCleaner` (`clear` one server, `clearAll` = full sign-out). Details:
+  `docs/features/servers.md`.
+
 ## Gateway & session lifecycle
 
 - **Gateway socket**: one long-running cancellable effect funnels every frame through
@@ -112,11 +128,11 @@ bullets below are the compressed rules.
   clears identity-scoped prefs). Onboarding's Sign in layout is derived from the capability.
   Full protocol: `docs/architecture.md`.
 - **`RequestAuth` is the ONE place either auth header is written**, and **every bearer read
-  goes through `BearerTokenStore.validAccessToken()`** — the store owns the token pair and is
-  the only refresh path; never read the Keychain or `expiresAt` directly. One synchronization
+  goes through `BearerTokenStore.validAccessToken()`** — the server's store
+  (`bearerTokens.store(for:)`) owns its token pair and is the only refresh path; never read the Keychain or `expiresAt` directly. One synchronization
   domain (no state outside its lock, no `await` under it); revocation = DELIBERATE abandonment
   (`clear` requires a `BearerStoreClaim`). Ordering: `rest.logout`/`rest.unregisterPush` BEFORE
-  `bearerTokens.clear(claim:)`; `detachPersistence()` BEFORE every `keychain.deleteSession()`.
+  the store's `clear(claim:)`; `detachPersistence()` BEFORE every `keychain.deleteSession(_:)`.
   `rest.logout` is the one deliberate never-swallow exception. Details:
   `docs/features/oauth-sign-in.md`.
 - **An OAuth provider button needs positive evidence, not `?? true`**: an OAuth provider AND
@@ -296,9 +312,9 @@ bullets below are the compressed rules.
 - **`ChatSnapshotClient` (GRDB)**: snapshots + turn anchors are a NON-AUTHORITATIVE cache
   (server wins on hydrate), but its `drafts` table is the ONLY copy of unsent composer text
   (#183) — never drop or rebuild the store as a plain cache. Persistence debounced (flushed on
-  `.background`), wiped on logout and when another user signs in; behind the client boundary (no
-  reactive `@FetchAll`). Details: `docs/architecture.md`.
-- **Persistence**: secrets → `KeychainClient`; non-secret prefs (URL, seen counts, pins,
+  `.background`), wiped on logout, and one server's part when another user signs in there; behind
+  the client boundary (no reactive `@FetchAll`). Details: `docs/architecture.md`.
+- **Persistence**: secrets → `KeychainClient`; non-secret prefs (servers, seen counts, pins,
   swipe default, read-aloud toggle, profile, model-picker favorites/collapsed providers,
   push-card snooze, tips dismissal) → `PreferencesClient`. Clients over `@Shared` for test
   isolation; both have `.inMemory()`. **Logout must clear every prefs entry.**
@@ -401,8 +417,8 @@ bullets below are the compressed rules.
 
 ## Multi-profile
 
-- Device-local with per-call scoping: the selected profile *name* persists in
-  `PreferencesClient`; never `POST /api/profiles/active` (mutates the server default
+- Device-local with per-call scoping: the selected profile *name* persists per
+  server in `PreferencesClient`; never `POST /api/profiles/active` (mutates the server default
   for all clients). Thread the literal name (incl. `"default"`) into `session.create`, every
   session-scoped gateway RPC and session-scoped REST when the profiles API exists, else omit
   it — omitted = the server's LAUNCH profile, not `"default"` (#114). Every session-scoped RPC

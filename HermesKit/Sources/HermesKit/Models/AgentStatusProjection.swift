@@ -47,25 +47,28 @@ public struct AgentStatusProjection: Equatable, Sendable {
   ///     backgrounded (`AppFeature.State.pushFinishedSessionIDs`). Overrides the live slot's
   ///     running flag and its needs-input card, both stale with its socket down; the list row
   ///     was patched by the push itself.
+  ///
+  /// The two sets may hold a chat whose profile is not known (a push names only a session), so
+  /// they are matched with `ChatID.matches`.
   public static func make(
     sessions: [Session],
-    needsInput: Set<String>,
-    slotRunning: (id: String, running: Bool)?,
+    needsInput: Set<ChatID>,
+    slotRunning: (id: ChatID, running: Bool)?,
     slotSession: Session? = nil,
     showsTitles: Bool,
     profile: String?,
-    finishedByPush: Set<String> = []
+    finishedByPush: Set<ChatID> = []
   ) -> AgentStatusProjection {
     var slotRunning = slotRunning
-    if let slot = slotRunning, finishedByPush.contains(slot.id) {
+    if let slot = slotRunning, finishedByPush.containsMatch(slot.id) {
       slotRunning = (slot.id, false)
     }
     // A turn that ended has no prompt open either: the slot's card is as stale as its flag
     // (answered elsewhere while the socket was down).
-    let needsInput = needsInput.subtracting(finishedByPush)
+    let needsInput = needsInput.filter { !finishedByPush.containsMatch($0) }
     var sessions = sessions
     if let slotSession, let slotRunning, slotSession.id == slotRunning.id,
-      slotRunning.running || needsInput.contains(slotSession.id),
+      slotRunning.running || needsInput.containsMatch(slotSession.id),
       !sessions.contains(where: { $0.id == slotSession.id }) {
       sessions.append(slotSession)
     }
@@ -76,14 +79,14 @@ public struct AgentStatusProjection: Equatable, Sendable {
           ? slotRunning?.running == true
           : session.isActive == true
         let status = SessionStatus(
-          needsInput: needsInput.contains(session.id),
+          needsInput: needsInput.containsMatch(session.id),
           isWorking: isWorking,
           // The widgets paint no unread state; leaving it out keeps a read/unread flip from
           // churning the mirror.
           isUnread: false
         )
         return (offset: offset, row: WidgetSessionRow(
-          id: session.id,
+          id: session.sessionID,
           title: clamped(session.displayName),
           workspace: session.workspaceName.map(clamped),
           status: status,

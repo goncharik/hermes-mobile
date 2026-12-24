@@ -807,7 +807,7 @@ struct ChatInteractionTests {
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.continuousClock = clock
       // The drop's reconnect dials an idle socket.
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesGateway.send = { @Sendable method, _ in
         try await clock.sleep(for: .seconds(30))
         throw GatewayError.timedOut(method: method)

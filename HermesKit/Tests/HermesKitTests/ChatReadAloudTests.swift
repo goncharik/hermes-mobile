@@ -35,7 +35,7 @@ struct ChatReadAloudTests {
   }
 
   /// A socket that stays open until cancelled (the `.task` connect), so no `.gatewayClosed`.
-  private nonisolated static let idleSocket: @Sendable (URL, AuthSession) -> AsyncStream<GatewayFrame> = { _, _ in
+  private nonisolated static let idleSocket: @Sendable (ServerConnection) -> AsyncStream<GatewayFrame> = { _ in
     AsyncStream { _ in }
   }
 
@@ -701,9 +701,9 @@ struct ChatReadAloudTests {
     let store = makeStore(initial, recorder)
     store.exhaustivity = .off(showSkippedAssertions: false)
     let connects = LockIsolated(0)
-    store.dependencies.hermesGateway.connect = { @Sendable url, auth in
+    store.dependencies.hermesGateway.connect = { @Sendable connection in
       connects.withValue { $0 += 1 }
-      return Self.idleSocket(url, auth)
+      return Self.idleSocket(connection)
     }
 
     await store.send(.foreground) {

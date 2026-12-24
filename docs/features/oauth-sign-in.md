@@ -21,7 +21,7 @@ it instead of scattering regime checks.
 | Regime | REST auth | WS auth | Refresh |
 | --- | --- | --- | --- |
 | `.token(String)` | `X-Hermes-Session-Token` | `?token=` (opened synchronously) | never expires |
-| `.cookie(CookieSession)` | URLSession cookie jar | per-connect `?ticket=` mint | transparent, server-side |
+| `.cookie(CookieSession)` | the server's own cookie jar | per-connect `?ticket=` mint | transparent, server-side |
 | `.bearer(BearerSession)` | `Authorization: Bearer` | per-connect `?ticket=` mint | explicit, client-side |
 
 ```swift
@@ -141,10 +141,11 @@ UI-shaped step lives behind it so `SignInStep`/`ReauthFeature` stay pure reducer
    (the race's other legs) and stops the listener; only then does `parseLoopbackCallback` verify
    `state` and `rest.nativeTokenExchange` (15 s) redeem the code. `state` is therefore always
    verified before the code is redeemed, but the teardown happens first.
-6. The caller seeds `BearerTokenStore` **without a Keychain hook**, validates with
-   `GET /api/sessions?limit=1`, and only then arms persistence (`attachPersistence`, which
-   writes the pair the store holds — a rotation during the validating call included) and saves
-   the server URL in prefs. An unproven pair never reaches disk, so a sign-in that fails at
+6. The caller picks the server id (`PreferencesClient.serverID(forAddress:)`; attempts to one
+   address share an id, so they claim ONE store), seeds that server's `BearerTokenStore`
+   **without a Keychain hook**, validates with `GET /api/sessions?limit=1`, and only then arms
+   persistence (`attachPersistence`, which writes the pair the store holds — a rotation during the
+   validating call included) and lists the server in prefs. An unproven pair never reaches disk, so a sign-in that fails at
    validation leaves nothing restorable behind.
 
 Budgets: **300 s** for the whole browser leg (the gateway's pending authorization expires at
@@ -178,6 +179,9 @@ races three legs: the callback, the browser outcome, and the timeout.
   driver reads as `.listenerFailed` instead of sitting out the full 300 s budget.
 
 ## The `BearerTokenStore` invariant
+
+**One store per server** (`BearerTokenStores.store(for:)`), each with its own persist hook,
+ownership and refresh. Every rule in this doc holds for each store on its own.
 
 **The store is the single owner of the token pair and the only refresh path.** Every REST call
 and every WS ticket mint asks it for a token via `validAccessToken(refresh:)`; nothing else
@@ -224,10 +228,10 @@ that kept regressing while ownership sat in a lock and the pair sat in actor sto
 normative statement, and the two disciplines it needs (never `await` under the lock; never run
 re-entrant caller code — including `Task.cancel()` — under it), live on the type.
 
-`BearerTokenStore.shared` is the process-wide instance the live REST and gateway clients share
-— the "single owner" invariant is only true if there is one store. It is exposed as
-`\.bearerTokens` so reducers and tests inject their own, and `testValue` is a fresh empty
-store, never the shared one.
+`BearerTokenStores.live` is the process-wide registry the live REST, profile, file and gateway
+clients share — the "single owner" invariant is only true if a server has one store. It is exposed
+as `\.bearerTokens` so reducers and tests inject their own, and `testValue` is a fresh empty
+registry, never the live one.
 
 ## Transport wiring
 
@@ -259,7 +263,7 @@ store, never the shared one.
 ### Ordering contract
 
 **`rest.logout` and `rest.unregisterPush` both resolve auth through the store, so both MUST
-fire BEFORE `bearerTokens.clear()`.** A drained store makes either request a silent no-op —
+fire BEFORE that store's `clear(claim:)`.** A drained store makes either request a silent no-op —
 which for the unregister means this device quietly keeps receiving pushes for an account it
 just left. All three logout paths (`connectionFailed.logoutConfirmed`, `reauth.quit`,
 `.disconnect`) share one `serverSideLogout(connection:)` helper that **concatenates** unregister
@@ -268,8 +272,9 @@ cookie logout requests stay byte-identical (`tokenAndCookieLogoutSendNoLogoutReq
 `/auth/logout` fires zero times for both).
 
 **Every logout path calls `BearerTokenStore.detachPersistence()` synchronously, immediately
-before its `keychain.deleteSession()`** (`AppFeature` for `logoutConfirmed`/`reauth.quit`,
-`SettingsFeature` for `.disconnect`). Both logout hops authenticate through the store, so a
+before the server's `keychain.deleteSession(_:)`**: all three go through
+`ServerDataCleaner.clearAll` (`docs/features/servers.md`), and so does clearing one server
+(`clear`). Both logout hops authenticate through the store, so a
 pair inside its refresh leeway rotates mid-logout; with the hook still armed that rotation
 rewrites the entry the reducer just deleted and the dead pair is restored on the next launch.
 The detach is synchronous for exactly this reason — an `await`ed one runs after the delete — and
@@ -279,8 +284,8 @@ it also revokes store ownership, so an in-flight sign-in cannot re-arm the hook 
 **The logout's trailing drain carries a claim**, minted in the reducer body alongside the
 detach. Both of its hops are best-effort against a server that is often *why* the user is
 logging out, so each can stall for `URLSession`'s 60 s default while the user completes a fresh
-sign-in on the onboarding screen the same reduction landed them on; an unclaimed
-`bearerTokens.clear()` would then erase credentials that just succeeded.
+sign-in on the onboarding screen the same reduction landed them on; an unclaimed `clear()` would
+then erase credentials that just succeeded.
 
 **`AppFeature` does NOT reseed the store on `.reauthenticated`.** The sign-in leg already put
 the fresh pair there (it is what the sheet's validating call authenticated with) and may have

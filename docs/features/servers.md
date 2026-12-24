@@ -1,0 +1,134 @@
+# Servers (#63)
+
+Everything the app stores or sends belongs to one server of an ordered list. Today the app still
+runs one server, the first entry, and no screen shows the list. This doc covers the storage and
+transport under it: the list, the identity of a chat, what is per server, the migration of an
+install that had one server, and clearing one server.
+
+## The server list
+
+`PreferencesClient.loadServers` / `saveServers` keep `[Server]` (`hermes.servers-v1`): a stable
+`ServerID`, a name (may be empty) and the address. `ServerConnection` carries the `serverID`, so
+every request says which server it is for.
+
+- **The app runs the first entry.** A sign-in calls `putServerFirst(_:address:)`.
+- **One address, one entry.** `serverID(forAddress:)` returns the id of the entry with the same
+  address (`Server.isSameAddress`: the case of scheme and host and a trailing slash don't count,
+  the port does). A new address gets a new unique id.
+- **Attempts to a new address share one id.** `newServerID(address)` keeps the id it gave until
+  the server is listed. "The newest sign-in owns the credentials" (`BearerStoreClaim`) holds
+  within one token store and one Keychain item, so two attempts under two ids could both land.
+- **`ServerID.migrated`** is the fixed id of the server an install had before the list.
+
+## Identity
+
+| Type | Is |
+| --- | --- |
+| `ChatID` | server + profile + session id |
+| `CronJobID` | server + profile + job id |
+
+The same session id on another server or in another profile is another chat. Row ids, pins, unread
+counts, in-flight guards, the live slot, approval badges, push marks, snapshots, anchors and drafts
+are all keyed by `ChatID`; the bare `sessionID` is only for the wire and for Copy ID. The clients
+that load rows (`HermesRESTClient`, `HermesProfileClient`) stamp the id from the request's
+connection and profile. An omitted profile and `default` are the same key (`ProfileKey`).
+
+**A profile can be unknown** (`ProfileKey.unknown`), in two cases:
+
+- **Migrated data.** Snapshots, anchors, pins and unread counts were stored without a profile. Such
+  an entry matches by server + session id (`ChatID.matches`) until a loaded row
+  (`resolvingProfiles(from:)`) or a save (`ChatSnapshotStore.resolveProfile`) gives the profile;
+  then the exact key replaces it. An exact entry that already exists wins.
+- **A push** names only a session id. It matches the loaded row or the live slot with that id; an
+  approval entry for neither keeps the unknown profile.
+
+So a set that can hold such an entry (`pendingApprovalSessionIDs`, `needsInputSessionIDs`) is read
+with `containsMatch` and changed with `insertMatching` / `removeMatching`, never with `contains`.
+
+## What is per server
+
+| Per server | Where |
+| --- | --- |
+| Sign-in | `KeychainClient`: one item per server id |
+| Cookies and `URLSession` | `ServerTransports` |
+| Bearer tokens | `BearerTokenStores`: one `BearerTokenStore` each |
+| Pins, pin migration, unread counts | `PreferencesClient`, `hermes.server.<id>.…` |
+| Last used profile, and with it the profiles verdict | same |
+| Owned agent update | same; its `scope` (server + account) check stays |
+| Snapshots, turn anchors, drafts | `ChatSnapshotStore`; `maxSessions` and `maxDrafts` apply per server |
+
+**Device-wide:** swipe action, read aloud, Live Activity toggles, onboarding tips, app icon, model
+favorites and collapsed providers, push token, push card snooze.
+
+### Keychain
+
+A read has three answers (`KeychainRead`): `.found`, `.notFound`, `.unreadable(status)`. Only
+`.notFound` means signed out. `.unreadable` raises the connection-failed screen; its Retry sends
+`signInReadRequested`, which reads the Keychain again. It never lands on Welcome and deletes
+nothing.
+
+### Transport
+
+Cookies are scoped by host, not by port, so two servers on one host would overwrite each other's
+sign-in in one jar. `ServerTransports.session(for:)` gives each server an ephemeral `URLSession`
+with its own in-memory jar, and all four clients (REST, profiles, file preview, gateway with its
+ws-ticket mint) take their session from it. The Keychain item is the durable copy of a cookie
+sign-in; `loadSession` and `activateCookieSession` fill that one server's jar.
+
+Requests made before a server exists (status probe, provider list, OAuth token exchange) use
+`ServerTransports.probe`, whose jar no server shares.
+
+**The process-wide cookie jar is retired.** Only `ServerMigration.swift` may name it, to empty it
+once. `URLSession.shared` and a `.default` configuration use that jar silently, so no client may
+use them either.
+
+## Migration
+
+`ServerMigration.run()` runs before the first Keychain read of a launch and does nothing once the
+old address is gone. In order:
+
+1. Copy the Keychain item (`session-token`, the raw-token form included) to the item of
+   `.migrated`.
+2. Copy pins, unread counts, pin migration, last profile and owned update to its keys.
+3. List the server.
+4. Read all of it back. Anything missing or different throws, and nothing old is removed.
+5. Empty the retired cookie jar, delete the old Keychain item, the old prefs, and last
+   `hermes.server-url`.
+
+The old address goes last, so a run stopped at any step is found again, and data that is no longer
+in the old place is not written, so a repeated run can't replace moved data with nothing. An
+unreadable Keychain throws before anything is written.
+
+The chat database moves its own rows in one transaction: `v3: server and profile keys`, appended
+after v1 and v2. Snapshots and anchors get the unknown profile, stored as `''`. Drafts keep their
+profile, text and date.
+
+## Clearing
+
+`ServerDataCleaner` is the one place that knows what a server owns.
+
+- **`clear(server, replacement:)`** clears one server: tokens, Keychain item, cookies, prefs, chats
+  and drafts. Its list entry stays; `removeServer` drops it. With `replacement` (another user just
+  signed in on this server) the new credentials, already stored, stay. Used by a re-login as
+  another user and by the sign-in after rejected credentials (`docs/architecture.md`,
+  `ChatSnapshotClient`).
+- **`clearAll(signingOutOf:)`** is a full sign-out: every server, the list and the prefs a logout
+  resets. Used by Settings → Sign out, Log Out on the retry screen and Quit on the re-login sheet.
+
+`rest.unregisterPush` and `rest.logout` authenticate with the server's tokens, so they run before
+its tokens go (`docs/features/oauth-sign-in.md`, "Ordering contract"). `clearAll` leaves the tokens
+of the signed-out connection to `serverSideLogout`; a caller of `clear` without a `replacement`
+must run both requests first. `detachPersistence()` comes before every Keychain delete in both.
+
+A snapshot write that was in flight during a wipe is dropped: `unlessWiped(server, since:)`
+compares `wipeCount(server)`, which a wipe of that server and `wipeAll` both raise.
+
+## Tests
+
+- `ServerMigrationTests`: the three sign-in kinds, a repeated and an interrupted run, an unreadable
+  Keychain, the read back.
+- `ServerStorageTests`: two servers side by side (cookies, token refresh, keys, guards, limits,
+  clearing, unknown profiles).
+- `ServerTestSupport.swift` (both test targets): one-server shorthands. There a bare string is a
+  chat on the server `.test` in the `default` profile; spell the server or profile out when a test
+  is about them.

@@ -394,7 +394,7 @@ list's flag on present, and a verdict inside the sheet mirrors back via
 `ArchivedSessionsFeature.Delegate.deleteUnsupported`.
 
 **`AppFeature` on `sessionDeleted`**: ALWAYS wipe the session's cached snapshot + turn anchor
-(`ChatSnapshotClient.deleteSnapshot(sessionID:)`) — a deleted session must never repaint from
+(`ChatSnapshotClient.deleteSnapshot`) — a deleted session must never repaint from
 the non-authoritative cache. When the deleted id matches the live-chat slot, tear it down too
 with **`teardownSlot(flushSnapshot: false)`** — skipping the `persistNow` flush is the point:
 the flush would re-save the very snapshot the wipe deletes. Every other teardown keeps the
@@ -409,7 +409,7 @@ a prematurely-cleared entry.
 
 **The unsent composer draft (#183) goes on the confirmed delete too**, never at initiation: nothing
 could rebuild it after a failed delete. `sessionDeleteSucceeded` carries the profile the DELETE was
-sent with, because the draft is keyed by profile + session and the selected profile may have changed
+sent with, because the draft is keyed by server + profile + session and the selected profile may have changed
 before the reply. When the deleted session is in the slot, its composer text is saved at
 initiation, since that teardown skips the flush. A failed delete and an archive keep the draft.
 A confirmed profile rename moves the profile's drafts and a confirmed profile delete removes them:

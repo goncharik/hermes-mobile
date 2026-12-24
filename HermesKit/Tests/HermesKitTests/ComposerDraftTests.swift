@@ -80,8 +80,8 @@ struct ComposerDraftTests {
       $0.continuousClock = TestClock()
       $0.hermesGateway.send = { @Sendable _, _ in .object([:]) }
       // Regular width dials the seat from the reducer; the socket just stays silent.
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
-      $0.keychain.deleteSession = { @Sendable in }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
+      $0.keychain.deleteSession = { @Sendable _ in }
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
       $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in [] }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
@@ -192,7 +192,8 @@ struct ComposerDraftTests {
       }
     }
     let upgraded = ChatSnapshotClient.backed(by: try ChatSnapshotStore(path: file.path))
-    #expect(upgraded.loadSnapshot("s1")?.model == "cached")
+    let moved = ChatID(serverID: .migrated, profileName: nil, sessionID: "s1")
+    #expect(upgraded.loadSnapshot(moved)?.model == "cached")
     upgraded.saveDraft("s1", nil, "new table works", t0)
     #expect(upgraded.loadDraft("s1", nil) == "new table works")
   }
@@ -503,8 +504,8 @@ struct ComposerDraftTests {
     // The late snapshot write is let through to the real guard; the spy only tells when it ran.
     let lateWrites = LockIsolated(0)
     var spy = snapshots
-    spy.unlessWiped = { @Sendable [snapshots] since, write in
-      snapshots.unlessWiped(since, write)
+    spy.unlessWiped = { @Sendable [snapshots] server, since, write in
+      snapshots.unlessWiped(server, since, write)
       lateWrites.withValue { $0 += 1 }
     }
     let store = appStore(state) { [spy] in $0.chatSnapshot = spy }
@@ -531,7 +532,7 @@ struct ComposerDraftTests {
     await settle()
 
     for id in ["s1", "s2"] {
-      #expect(snapshots.loadSnapshot(id) == nil)
+      #expect(snapshots.loadSnapshot(.test(id)) == nil)
       for profile in [nil, "work"] { #expect(snapshots.loadDraft(id, profile) == nil) }
     }
     #expect(openChat().composerText == "")
@@ -584,11 +585,11 @@ struct ComposerDraftTests {
   }
 
   @Test func aWriteScheduledBeforeAWipeIsDropped() {
-    let before = snapshots.wipeCount()
-    snapshots.unlessWiped(before) { [snapshots] in snapshots.saveSnapshot("s1", ChatSnapshot()) }
+    let before = snapshots.wipeCount(.test)
+    snapshots.unlessWiped(.test, before) { [snapshots] in snapshots.saveSnapshot("s1", ChatSnapshot()) }
     #expect(snapshots.loadSnapshot("s1") != nil)
     snapshots.wipeAll()
-    snapshots.unlessWiped(before) { [snapshots] in snapshots.saveSnapshot("s1", ChatSnapshot()) }
+    snapshots.unlessWiped(.test, before) { [snapshots] in snapshots.saveSnapshot("s1", ChatSnapshot()) }
     #expect(snapshots.loadSnapshot("s1") == nil)
   }
 
@@ -640,7 +641,9 @@ struct ComposerDraftTests {
       case .passwordAfterToken:
         ServerConnection(baseURL: Self.server, auth: Self.cookie("alice"))
       case .otherServer:
-        ServerConnection(baseURL: URL(string: "http://other.tailnet:9119")!, token: "old")
+        ServerConnection(
+          serverID: .other, baseURL: URL(string: "http://other.tailnet:9119")!, auth: .token("old")
+        )
       }
     }
 
@@ -669,7 +672,7 @@ struct ComposerDraftTests {
       )
     }
     let store = appStore(state) {
-      $0.keychain.loadSession = { @Sendable _ in rejected.auth }
+      $0.keychain.loadSession = { @Sendable _ in .found(rejected.auth) }
       $0.preferences.saveServerURL(rejected.baseURL.absoluteString)
       $0.hermesREST.validateConnection = { @Sendable _ in throw RESTError.unauthorized }
     }
@@ -901,13 +904,13 @@ struct ComposerDraftTests {
     snapshots.saveDraft("s2", "work", "older, work", t0)
     snapshots.saveDraft("s2", "office", "newer, office", t1)
     snapshots.saveDraft("s3", "office", "only office", t0)
-    snapshots.moveDrafts("work", "office")
+    snapshots.moveProfile(.test, "work", "office")
     #expect(snapshots.loadDraft("s1", "office") == "newer, work")
     #expect(snapshots.loadDraft("s2", "office") == "newer, office")
     #expect(snapshots.loadDraft("s3", "office") == "only office")
     for id in ["s1", "s2"] { #expect(snapshots.loadDraft(id, "work") == nil) }
 
-    snapshots.moveDrafts("office", "office") // the same name moves nothing
+    snapshots.moveProfile(.test, "office", "office") // the same name moves nothing
     #expect(snapshots.loadDraft("s1", "office") == "newer, work")
   }
 

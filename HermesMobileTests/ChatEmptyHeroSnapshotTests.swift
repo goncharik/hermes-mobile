@@ -76,7 +76,7 @@ final class ChatEmptyHeroSnapshotTests: SnapshotTestCase {
         store: Store(initialState: ChatFeature.State(connection: connection, status: .ready)) {
           ChatFeature()
         } withDependencies: {
-          $0.hermesGateway.connect = { _, _ in AsyncStream { _ in } }
+          $0.hermesGateway.connect = { _ in AsyncStream { _ in } }
           $0.continuousClock = ImmediateClock()
         }
       )

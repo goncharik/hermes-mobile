@@ -59,7 +59,7 @@ struct ComposerFocusTests {
     } withDependencies: {
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
 
     await store.send(.home(.delegate(.createSession(initialComposerText: nil))))
@@ -241,7 +241,7 @@ struct ComposerFocusTests {
       $0.hermesREST.archive = { @Sendable _, _, _, _ in }
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
     store.exhaustivity = .off
 
@@ -272,7 +272,7 @@ struct ComposerFocusTests {
       $0.hermesREST.deleteSession = { @Sendable _, _, _ in }
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
     }
     store.exhaustivity = .off
 
@@ -315,7 +315,7 @@ struct ComposerFocusTests {
       $0.preferences = .inMemory()
       $0.chatSnapshot = .inMemory()
       $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
     }

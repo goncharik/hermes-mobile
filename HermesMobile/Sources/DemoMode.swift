@@ -35,10 +35,16 @@ enum DemoMode {
     calendar.firstWeekday = 2
     return calendar
   }()
+  private static let server = Server(id: .migrated, address: "http://mac.tailnet:9119")
   private static let connection = ServerConnection(
-    baseURL: URL(string: "http://mac.tailnet:9119")!,
-    token: "demo-token"
+    serverID: server.id,
+    baseURL: URL(string: server.address)!,
+    auth: .token("demo-token")
   )
+
+  private static func chatID(_ sessionID: String) -> ChatID {
+    ChatID(serverID: server.id, profileName: nil, sessionID: sessionID)
+  }
 
   /// The "connect" scenario's typed address: a bare Tailscale name (tailnet, so the Sign in
   /// step shows no public-cleartext warning).
@@ -72,7 +78,7 @@ enum DemoMode {
   private static func configure(_ deps: inout DependencyValues) {
     // Never open a real socket — a never-emitting stream keeps the seeded transcript /
     // ready status frozen exactly as authored.
-    deps.hermesGateway.connect = { _, _ in AsyncStream { _ in } }
+    deps.hermesGateway.connect = { _ in AsyncStream { _ in } }
     // Session-list refresh + poll return the seeded sessions unchanged — both the unscoped
     // (`rest.sessions`) and the profile-scoped (`profiles.sessions`) fetch paths. Both
     // source slices get the same page, which the list merges back to one copy.
@@ -119,14 +125,14 @@ enum DemoMode {
 
   private static var demoPreferences: PreferencesClient {
     var client = PreferencesClient.inMemory()
-    client.loadServerURL = { connection.baseURL.absoluteString }
-    client.loadPinnedIDs = { ["s0"] }
-    client.loadSeenCounts = {
+    client.loadServers = { [server] }
+    client.loadPinnedIDs = { _ in [chatID("s0")] }
+    client.loadSeenCounts = { _ in
       // s1 and the newest digest run have unread activity (seen < messageCount) — the
       // cron run lights its run row's dot under the expanded digest job.
       var seen = Dictionary(uniqueKeysWithValues: seededSessions.map { ($0.id, $0.messageCount ?? 0) })
-      seen["s1"] = 6
-      seen[newestDigestRunID] = 1
+      seen[chatID("s1")] = 6
+      seen[chatID(newestDigestRunID)] = 1
       return seen
     }
     // The App Store captures show the list itself, not the first-run tips row (#136).
@@ -190,7 +196,7 @@ enum DemoMode {
     var sessions: [Session] = rows.map { row in
       let lastActive = now.addingTimeInterval(-row.hoursAgo * 3_600)
       return Session(
-        id: row.id,
+        id: chatID(row.id),
         title: row.title,
         updatedAt: lastActive,
         startedAt: lastActive,
@@ -215,7 +221,7 @@ enum DemoMode {
     func run(_ id: String, _ title: String, at seconds: TimeInterval, messages: Int) -> Session {
       let date = Date(timeIntervalSince1970: seconds)
       return Session(
-        id: id, title: title, updatedAt: date, startedAt: date, messageCount: messages,
+        id: chatID(id), title: title, updatedAt: date, startedAt: date, messageCount: messages,
         source: Session.cronSource
       )
     }
@@ -232,16 +238,17 @@ enum DemoMode {
 
   /// The cron *jobs* the runs above belong to: the digest is live with a visible
   /// next-run countdown; the sweep is paused (amber pip, "Paused" caption).
+  private static let digestJobID = CronJobID(serverID: server.id, profileName: nil, jobID: "digest01")
   private static let seededCronJobs: [CronJob] = [
     CronJob(
-      id: "digest01",
+      id: digestJobID,
       name: "Morning news digest",
       scheduleDisplay: "every day at 07:00",
       state: "scheduled",
       nextRunAt: Date(timeIntervalSince1970: 1_749_600_000 + 7 * 3_600)  // Jun 11, 07:00: "in 7 hr."
     ),
     CronJob(
-      id: "sweep02",
+      id: CronJobID(serverID: server.id, profileName: nil, jobID: "sweep02"),
       name: "Evening inbox sweep",
       scheduleDisplay: "every day at 18:00",
       state: "paused"
@@ -254,13 +261,13 @@ enum DemoMode {
       sessions: IdentifiedArray(uniqueElements: seededSessions),
       now: now,
       calendar: calendar,
-      pinnedIDs: ["s0"],
+      pinnedIDs: [chatID("s0")],
       showsOnboardingTips: false, // matches `demoPreferences`: no tips row in the captures
       cronJobs: IdentifiedArray(uniqueElements: seededCronJobs),
       // The digest starts expanded with its runs loaded, so the panel shows job → runs at a
       // glance (the launch load refetches the same seed).
-      expandedCronJobID: "digest01",
-      expandedCronRuns: seededCronRuns["digest01"]
+      expandedCronJobID: digestJobID,
+      expandedCronRuns: seededCronRuns[digestJobID.jobID]
     )
   }
 

@@ -1,0 +1,210 @@
+import ComposableArchitecture
+import Foundation
+
+@testable import HermesKit
+
+// One-server shorthands. Most suites run one server and don't care which: here a bare session
+// id, connection or stub means the server `.test`, in the `default` profile. Suites about
+// several servers (`ServerStorageTests`, `ServerMigrationTests`) spell the server out.
+
+extension ServerID {
+  /// The first id `PreferencesClient.inMemory()` hands out, so a sign-in in a test lands on it.
+  static let test = ServerID(rawValue: "server-1")
+  static let other = ServerID(rawValue: "server-2")
+}
+
+extension ServerConnection {
+  init(baseURL: URL, auth: AuthSession) {
+    self.init(serverID: .test, baseURL: baseURL, auth: auth)
+  }
+
+  init(baseURL: URL, token: String) {
+    self.init(serverID: .test, baseURL: baseURL, auth: .token(token))
+  }
+}
+
+// MARK: - Identities
+
+extension ChatID: ExpressibleByStringLiteral {
+  public init(stringLiteral value: String) { self = .test(value) }
+
+  static func test(_ sessionID: String, profile: String? = nil) -> ChatID {
+    ChatID(serverID: .test, profileName: profile, sessionID: sessionID)
+  }
+
+  /// A chat named by a push alone, so with its profile unknown. Before any server is listed it
+  /// counts for the migrated one, until the landing gives the real server.
+  static func pushed(_ sessionID: String, on server: ServerID) -> ChatID {
+    ChatID(serverID: server, profile: .unknown, sessionID: sessionID)
+  }
+}
+
+extension ChatID: ExpressibleByStringInterpolation {}
+extension ChatID: ExpressibleByUnicodeScalarLiteral {}
+extension ChatID: ExpressibleByExtendedGraphemeClusterLiteral {}
+
+extension CronJobID: ExpressibleByStringLiteral {
+  public init(stringLiteral value: String) { self = .test(value) }
+
+  static func test(_ jobID: String, profile: String? = nil) -> CronJobID {
+    CronJobID(serverID: .test, profileName: profile, jobID: jobID)
+  }
+}
+
+extension CronJobID: ExpressibleByUnicodeScalarLiteral {}
+extension CronJobID: ExpressibleByExtendedGraphemeClusterLiteral {}
+
+// MARK: - Storage
+
+extension KeychainRead: ExpressibleByNilLiteral {
+  public init(nilLiteral: ()) { self = .notFound }
+
+  static func token(_ token: String) -> KeychainRead { .found(.token(token)) }
+  static func cookie(_ session: CookieSession) -> KeychainRead { .found(.cookie(session)) }
+  static func bearer(_ session: BearerSession) -> KeychainRead { .found(.bearer(session)) }
+}
+
+extension KeychainClient {
+  func loadSession() -> KeychainRead { loadSession(.test) }
+  func saveSession(_ session: AuthSession) throws { try saveSession(.test, session) }
+  func deleteSession() throws { try deleteSession(.test) }
+}
+
+extension PreferencesClient {
+  /// Stubs a list of one server, `.test`, with this address (`nil` = no server). A sign-in to
+  /// any other address gets `.other`.
+  var loadServerURL: @Sendable () -> String? {
+    get { { [loadServers] in loadServers().first?.address } }
+    set {
+      loadServers = { newValue().map { [Server(id: .test, address: $0)] } ?? [] }
+      newServerID = { _ in .other }
+    }
+  }
+
+  func saveServerURL(_ address: String) { saveServers([Server(id: .test, address: address)]) }
+
+  func loadPinnedIDs() -> [ChatID] { loadPinnedIDs(.test) }
+  func savePinnedIDs(_ ids: [ChatID]) { savePinnedIDs(.test, ids) }
+  func loadSeenCounts() -> [ChatID: Int] { loadSeenCounts(.test) }
+  func saveSeenCounts(_ counts: [ChatID: Int]) { saveSeenCounts(.test, counts) }
+  func loadSelectedProfileID() -> String? { loadSelectedProfileID(.test) }
+  func saveSelectedProfileID(_ name: String) { saveSelectedProfileID(.test, name) }
+  func clearSelectedProfileID() { clearSelectedProfileID(.test) }
+
+  func loadOwnedAgentUpdate(_ scope: String) -> OwnedAgentUpdate? {
+    loadOwnedAgentUpdate(.test, scope)
+  }
+
+  func saveOwnedAgentUpdate(_ owned: OwnedAgentUpdate) { saveOwnedAgentUpdate(.test, owned) }
+  func clearOwnedAgentUpdate(_ actionID: String?) { clearOwnedAgentUpdate(.test, actionID) }
+}
+
+extension ChatSnapshotClient {
+  func loadDraft(_ sessionID: String, _ profile: String?) -> String? {
+    loadDraft(.test(sessionID, profile: profile))
+  }
+
+  func saveDraft(_ sessionID: String, _ profile: String?, _ text: String, _ date: Date) {
+    saveDraft(.test(sessionID, profile: profile), text, date)
+  }
+
+  func deleteDraft(_ sessionID: String, _ profile: String?) {
+    deleteDraft(.test(sessionID, profile: profile))
+  }
+}
+
+// MARK: - Transports and tokens
+
+extension ServerTransports {
+  /// Every server and the pre-server requests over one stubbed session.
+  convenience init(session: URLSession) { self.init(makeSession: { session }) }
+}
+
+extension BearerTokenStores {
+  /// The one server's store, for suites that look into it. Every other server has its own.
+  convenience init(_ store: BearerTokenStore) { self.init([.test: store]) }
+}
+
+extension DependencyValues {
+  /// The token store of the one server.
+  var bearerTokens: BearerTokenStore {
+    get { self[BearerTokenStores.self].store(for: .test) }
+    set { self[BearerTokenStores.self] = BearerTokenStores(newValue) }
+  }
+}
+
+extension HermesRESTClient {
+  static func live(
+    session: URLSession, tokenStore: BearerTokenStore = BearerTokenStore()
+  ) -> HermesRESTClient {
+    .live(
+      transports: ServerTransports(session: session), tokenStores: BearerTokenStores(tokenStore)
+    )
+  }
+}
+
+extension HermesProfileClient {
+  static func live(session: URLSession) -> HermesProfileClient {
+    .live(transports: ServerTransports(session: session), tokenStores: BearerTokenStores())
+  }
+}
+
+extension FilePreviewClient {
+  static func live(
+    session: URLSession, tokenStore: BearerTokenStore, temporaryDirectory: URL
+  ) -> FilePreviewClient {
+    .live(
+      transports: ServerTransports(session: session), tokenStores: BearerTokenStores(tokenStore),
+      temporaryDirectory: temporaryDirectory
+    )
+  }
+}
+
+extension HermesGatewayClient {
+  func connect(_ baseURL: URL, _ auth: AuthSession) -> AsyncStream<GatewayFrame> {
+    connect(ServerConnection(baseURL: baseURL, auth: auth))
+  }
+
+  /// `make` for one server: the transport is built from the URL alone.
+  static func make(
+    requestTimeout: Duration = .seconds(30),
+    longRequestTimeout: Duration = .seconds(120),
+    clock: any Clock<Duration> = ContinuousClock(),
+    mintTicket: @escaping @Sendable (_ server: ServerConnection) async throws -> String = { _ in
+      throw GatewayError.ticketUnavailable(cause: "no ticket minter")
+    },
+    makeTransport: @escaping @Sendable (_ wsURL: URL) -> any WebSocketTransport
+  ) -> HermesGatewayClient {
+    make(
+      requestTimeout: requestTimeout, longRequestTimeout: longRequestTimeout, clock: clock,
+      mintTicket: mintTicket, makeTransport: { wsURL, _ in makeTransport(wsURL) }
+    )
+  }
+}
+
+// MARK: - Sign-in
+
+func performNativeOAuthLogin(
+  baseURL: URL, provider: String?, rest: HermesRESTClient, keychain: KeychainClient,
+  oauthLogin: OAuthLoginClient, bearerTokens: BearerTokenStore
+) async -> Result<NativeOAuthLoginSuccess, OAuthFlowError> {
+  await performNativeOAuthLogin(
+    serverID: .test, baseURL: baseURL, provider: provider, rest: rest, keychain: keychain,
+    oauthLogin: oauthLogin, bearerTokens: BearerTokenStores(bearerTokens)
+  )
+}
+
+extension ReauthFeature.State {
+  init(
+    serverURL: URL, method: AuthMethod, provider: String = "basic",
+    providerDisplayName: String = "", previousUsername: String = "", previousUserID: String = "",
+    username: String? = nil, password: String = "", token: String = "", status: Status = .idle
+  ) {
+    self.init(
+      serverID: .test, serverURL: serverURL, method: method, provider: provider,
+      providerDisplayName: providerDisplayName, previousUsername: previousUsername,
+      previousUserID: previousUserID, username: username, password: password, token: token,
+      status: status
+    )
+  }
+}

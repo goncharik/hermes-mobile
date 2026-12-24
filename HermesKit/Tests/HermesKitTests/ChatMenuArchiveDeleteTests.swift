@@ -45,7 +45,7 @@ struct ChatMenuArchiveDeleteTests {
       }
       await store.send(.confirmationDialog(.presented(.confirmDelete))) {
         $0.confirmationDialog = nil
-        $0.removingSessionID = "s1"
+        $0.removingSessionID = .test("s1", profile: "work")
       }
     } else {
       await store.send(.archiveButtonTapped) {
@@ -60,11 +60,12 @@ struct ChatMenuArchiveDeleteTests {
       }
       await store.send(.confirmationDialog(.presented(.confirmArchive))) {
         $0.confirmationDialog = nil
-        $0.removingSessionID = "s1"
+        $0.removingSessionID = .test("s1", profile: "work")
       }
     }
     await store.receive(\.delegate.removeSession, .init(
-      kind: isDelete ? .delete : .archive, id: "s1", connection: connection, profileName: "work"
+      kind: isDelete ? .delete : .archive, id: .test("s1", profile: "work"),
+      connection: connection, profileName: "work"
     ))
     // A second confirmation while in flight is inert.
     await store.send(.archiveButtonTapped)
@@ -654,7 +655,9 @@ struct ChatMenuArchiveDeleteTests {
   /// in to is dropped — no banner and no capability flip on the new server's list.
   @Test(arguments: [RESTError.unreachable, .notFound, .server(status: 405, detail: nil)])
   func removalReplyForAnotherServerIsDropped(error: RESTError) async {
-    let otherServer = ServerConnection(baseURL: URL(string: "http://other.tailnet:9119")!, token: "t2")
+    let otherServer = ServerConnection(
+      serverID: .other, baseURL: URL(string: "http://other.tailnet:9119")!, auth: .token("t2")
+    )
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(connection: otherServer, sessions: [Session(id: "s1")])

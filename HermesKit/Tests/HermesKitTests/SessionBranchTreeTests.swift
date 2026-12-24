@@ -9,7 +9,7 @@ struct SessionBranchTreeTests {
     lineageRoot: String? = nil, resetFrom: String? = nil, branchedFrom: String? = nil
   ) -> Session {
     Session(
-      id: id,
+      id: .test(id),
       updatedAt: updatedAt.map { Date(timeIntervalSince1970: $0) },
       startedAt: startedAt.map { Date(timeIntervalSince1970: $0) },
       parentSessionID: parent,
@@ -194,7 +194,7 @@ struct SessionBranchTreeTests {
       session("a", parent: "b", updatedAt: 10),
       session("b", parent: "a", updatedAt: 5),
     ])
-    #expect(entries.map(\.id).sorted() == ["a", "b"])
+    #expect(entries.map(\.id.sessionID).sorted() == ["a", "b"])
     #expect(entries.count == 2)
   }
 
@@ -208,7 +208,7 @@ struct SessionBranchTreeTests {
       session("b", parent: "a", updatedAt: 5),
       session("z", parent: "a", updatedAt: 1),
     ])
-    #expect(entries.map(\.id).sorted() == ["a", "b", "solo", "z"])
+    #expect(entries.map(\.id.sessionID).sorted() == ["a", "b", "solo", "z"])
     #expect(entries.count == 4)
     #expect(entries.first?.id == "solo")
     #expect(entries.allSatisfy { $0.branchStem == nil })
@@ -277,6 +277,6 @@ struct SessionBranchTreeTests {
       session("y", parent: "x", updatedAt: 2),
     ]
     let entries = flattenSessionsWithBranches(input)
-    #expect(entries.map(\.id).sorted() == input.map(\.id).sorted())
+    #expect(entries.map(\.id.sessionID).sorted() == input.map(\.id.sessionID).sorted())
   }
 }

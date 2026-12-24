@@ -9,7 +9,7 @@ import Foundation
 /// issues a request and awaits its `{id,result}` via an internal pending-request map.
 @DependencyClient
 public struct HermesGatewayClient: Sendable {
-  /// Open a connection to the server (base URL + auth regime) and stream decoded event
+  /// Open a connection to the server and stream decoded event
   /// frames: each `GatewayFrame` carries the event plus its `session_id` / `seq` and, on
   /// `gateway.ready`, the replay epoch (#98). Client-synthesized events are wrapped with no
   /// envelope data. The stream finishes when the socket closes or the consumer stops
@@ -25,7 +25,7 @@ public struct HermesGatewayClient: Sendable {
   ///   `Authorization: Bearer` from `BearerTokenStore` (which refreshes first when the
   ///   access token is inside its leeway). The WS URL is then identical to the cookie
   ///   regime's — the gateway accepts a ticket regardless of how it was minted.
-  public var connect: @Sendable (_ baseURL: URL, _ auth: AuthSession) -> AsyncStream<GatewayFrame> = { _, _ in
+  public var connect: @Sendable (_ connection: ServerConnection) -> AsyncStream<GatewayFrame> = { _ in
     AsyncStream { $0.finish() }
   }
   /// Send a JSON-RPC request on the current connection and await its result.
@@ -186,31 +186,38 @@ public enum GatewayError: Error, Equatable, Sendable {
 // MARK: - Live / factory
 
 public extension HermesGatewayClient {
-  /// `tokenStore` is injectable (mirroring `HermesRESTClient.live`) so bearer tests get
-  /// their own store instead of the process-wide one.
+  /// The ticket mint and the socket both run over the server's own `URLSession`. Transports
+  /// and token stores are injectable (mirroring `HermesRESTClient.live`) so tests get their
+  /// own instead of the process-wide ones.
   static func live(
-    session: URLSession = URLSession(configuration: .default),
+    transports: ServerTransports = .live,
     requestTimeout: Duration = .seconds(30),
     longRequestTimeout: Duration = .seconds(120),
-    tokenStore: BearerTokenStore = .shared
+    tokenStores: BearerTokenStores = .live
   ) -> HermesGatewayClient {
     .make(
       requestTimeout: requestTimeout,
       longRequestTimeout: longRequestTimeout,
-      mintTicket: { baseURL, auth in
-        switch auth {
+      mintTicket: { server in
+        let session = transports.session(for: server.serverID)
+        switch server.auth {
         case .token:
           // Unreachable: `connect` opens `…/api/ws?token=` synchronously and never mints
           // for the legacy regime. Answer transiently rather than inventing a ticket.
           throw GatewayError.ticketUnavailable(cause: "token sign-ins never mint")
         case let .cookie(cookieSession):
-          return try await wsTicket(baseURL: baseURL, cookieSession: cookieSession, session: session)
+          return try await wsTicket(
+            baseURL: server.baseURL, cookieSession: cookieSession, session: session
+          )
         case .bearer:
-          return try await wsTicket(baseURL: baseURL, tokenStore: tokenStore, session: session)
+          return try await wsTicket(
+            baseURL: server.baseURL, tokenStore: tokenStores.store(for: server.serverID),
+            session: session
+          )
         }
       },
-      makeTransport: { wsURL in
-        URLSessionWebSocketTransport(url: wsURL, session: session)
+      makeTransport: { wsURL, server in
+        URLSessionWebSocketTransport(url: wsURL, session: transports.session(for: server))
       }
     )
   }
@@ -231,20 +238,21 @@ public extension HermesGatewayClient {
   /// other mint failure finishes the stream like a dropped socket so the reducer's existing
   /// backoff retries.
   ///
-  /// `mintTicket` takes the whole `AuthSession` (not just the cookie jar) so the one
-  /// minter resolves the regime — the gated branches below are then literally the same code.
+  /// `mintTicket` takes the whole `ServerConnection` so the one minter resolves the server and
+  /// the regime — the gated branches below are then literally the same code.
   static func make(
     requestTimeout: Duration = .seconds(30),
     longRequestTimeout: Duration = .seconds(120),
     clock: any Clock<Duration> = ContinuousClock(),
-    mintTicket: @escaping @Sendable (_ baseURL: URL, _ auth: AuthSession) async throws -> String = { _, _ in
+    mintTicket: @escaping @Sendable (_ server: ServerConnection) async throws -> String = { _ in
       throw GatewayError.ticketUnavailable(cause: "no ticket minter")
     },
-    makeTransport: @escaping @Sendable (_ wsURL: URL) -> any WebSocketTransport
+    makeTransport: @escaping @Sendable (_ wsURL: URL, _ server: ServerID) -> any WebSocketTransport
   ) -> HermesGatewayClient {
     let store = ConnectionStore()
     return HermesGatewayClient(
-      connect: { baseURL, auth in
+      connect: { server in
+        let baseURL = server.baseURL
         let (stream, continuation) = AsyncStream<GatewayFrame>.makeStream()
         // The connection opened by this `connect` (set once the transport is built). Held in
         // a box so the single `onTermination` handler can shut it down — `onTermination` is
@@ -254,7 +262,7 @@ public extension HermesGatewayClient {
         // actor, register it for `send`/`disconnect`, and start the receive loop.
         @Sendable func open(_ wsURL: URL) {
           let connection = GatewayConnection(
-            transport: makeTransport(wsURL),
+            transport: makeTransport(wsURL, server.serverID),
             events: continuation,
             requestTimeout: requestTimeout,
             longRequestTimeout: longRequestTimeout,
@@ -264,7 +272,7 @@ public extension HermesGatewayClient {
           opened.setValue(connection)
           Task { await connection.start() }
         }
-        switch auth {
+        switch server.auth {
         case let .token(token):
           // Token mode: no async work — open synchronously so an immediate `send` finds the
           // connection (byte-identical to the legacy path). No setup task to cancel.
@@ -289,7 +297,7 @@ public extension HermesGatewayClient {
           // in both — a duplicated copy is a copy that can drift.
           let setupTask = Task {
             do {
-              let ticket = try await mintTicket(baseURL, auth)
+              let ticket = try await mintTicket(server)
               // The mint awaited above; if the consumer cancelled meanwhile, the termination
               // handler already ran (and saw no `opened` connection). Bail before `open()` so
               // we don't spawn an orphan connection nothing will ever shut down.

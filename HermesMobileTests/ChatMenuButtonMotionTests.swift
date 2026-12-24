@@ -42,7 +42,7 @@ final class ChatMenuButtonMotionTests: XCTestCase {
       $0.date = .init { Date() }
       $0.uuid = .init { UUID() }
       $0.preferences = .inMemory()
-      $0.hermesGateway.connect = { _, _ in gateway.connect() }
+      $0.hermesGateway.connect = { _ in gateway.connect() }
       $0.hermesGateway.send = { method, _ in try await gateway.send(method) }
       $0.hermesREST.cronJobs = { _, _ in [] }
       $0.hermesREST.pushPluginStatus = { _ in .unknown }

@@ -82,7 +82,7 @@ struct ReplayTests {
         $0.continuousClock = clock
         $0.date = .constant(Date(timeIntervalSince1970: 1_000))
         $0.chatSnapshot = snapshot
-        $0.hermesGateway.connect = { @Sendable [self] _, _ in
+        $0.hermesGateway.connect = { @Sendable [self] _ in
           connects.withValue { $0 += 1 }
           return AsyncStream<GatewayFrame> {
             if readyOnConnect { $0.yield(GatewayFrame(.ready, replayEpoch: "e1")) }

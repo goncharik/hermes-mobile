@@ -209,7 +209,9 @@ public struct SignInStep {
         let url = state.probe.baseURL
         let providerName = provider.name
         return .run { [bearerTokens, keychain, oauthLogin, preferences, rest] send in
+          let serverID = preferences.serverID(forAddress: url.absoluteString)
           let outcome = await performNativeOAuthLogin(
+            serverID: serverID,
             baseURL: url,
             provider: providerName,
             rest: rest,
@@ -219,7 +221,7 @@ public struct SignInStep {
           )
           switch outcome {
           case let .success(success):
-            preferences.saveServerURL(success.connection.baseURL.absoluteString)
+            preferences.putServerFirst(serverID, address: url.absoluteString)
             await send(.oauthLoginResponse(.success(success.connection)))
           case let .failure(error):
             await send(.oauthLoginResponse(.failure(error)))
@@ -264,10 +266,13 @@ public struct SignInStep {
             await send(.passwordLoginResponse(.failure(asRESTError(error))))
             return
           }
-          // Activate the captured cookies into the shared jar BEFORE the validating call —
-          // otherwise the live REST transport reads an empty `.shared` and 401s.
-          keychain.activateCookieSession(cookieSession)
-          let connection = ServerConnection(baseURL: url, auth: .cookie(cookieSession))
+          // Activate the captured cookies into the server's jar BEFORE the validating call —
+          // otherwise the live REST transport reads an empty jar and 401s.
+          let serverID = preferences.serverID(forAddress: url.absoluteString)
+          keychain.activateCookieSession(serverID, cookieSession)
+          let connection = ServerConnection(
+            serverID: serverID, baseURL: url, auth: .cookie(cookieSession)
+          )
           do {
             _ = try await rest.sessions(connection, 1, 0, .recent, .all)
           } catch {
@@ -277,8 +282,8 @@ public struct SignInStep {
           // Popped (Sign in abandoned) while validating: the success would be dropped, so
           // nothing may land on disk either.
           guard !Task.isCancelled else { return }
-          try? keychain.saveSession(.cookie(cookieSession))
-          preferences.saveServerURL(connection.baseURL.absoluteString)
+          try? keychain.saveSession(serverID, .cookie(cookieSession))
+          preferences.putServerFirst(serverID, address: url.absoluteString)
           await send(.passwordLoginResponse(.success(connection)))
         }
 
@@ -287,8 +292,13 @@ public struct SignInStep {
         // call, then persist the token + server URL and signal the parent.
         guard state.canSignInWithToken else { return .none }
         state.status = .validating(.token)
-        let connection = ServerConnection(baseURL: state.probe.baseURL, token: state.token)
+        let url = state.probe.baseURL
+        let session = AuthSession.token(state.token)
         return .run { [keychain, preferences, rest] send in
+          let connection = ServerConnection(
+            serverID: preferences.serverID(forAddress: url.absoluteString), baseURL: url,
+            auth: session
+          )
           do {
             _ = try await rest.sessions(connection, 1, 0, .recent, .all)
           } catch {
@@ -296,8 +306,8 @@ public struct SignInStep {
             return
           }
           guard !Task.isCancelled else { return }  // popped: see the password path
-          try? keychain.saveSession(.token(connection.token ?? ""))
-          preferences.saveServerURL(connection.baseURL.absoluteString)
+          try? keychain.saveSession(connection.serverID, session)
+          preferences.putServerFirst(connection.serverID, address: url.absoluteString)
           await send(.tokenValidationResponse(.success(connection)))
         }
 

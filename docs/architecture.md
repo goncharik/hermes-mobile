@@ -84,7 +84,9 @@ AppFeature                 // root nav + launch auto-connect; onboarding until c
 ## Dependency clients
 
 All side effects go through `@DependencyClient` structs (each with a `liveValue` and
-a `testValue`/`.inMemory()` variant):
+a `testValue`/`.inMemory()` variant). Storage and transport are per server: `ServerConnection`
+carries a `ServerID`, a chat is a `ChatID` (server + profile + session id), and the server list,
+migration and clearing live in `docs/features/servers.md`.
 
 - **`HermesRESTClient`** — status, sessions, archived sessions (`?archived=only`), search,
   archive/rename (`PATCH /api/sessions/{id}`), delete (`DELETE /api/sessions/{id}`), voice
@@ -131,15 +133,19 @@ a `testValue`/`.inMemory()` variant):
   injected `NativeLoginDriver` so it is testable on macOS without a browser; only
   `ASWebAuthenticationSession` sits behind `#if canImport(UIKit)` (the listener builds and is
   socket-tested on macOS). Details: `docs/features/oauth-sign-in.md`.
-- **`BearerTokenStore`** — not a `@DependencyClient` but a lock-isolated `Sendable` **class**
-  exposed as `\.bearerTokens`: the single owner of the `.bearer` token pair and the only
-  refresh path (single-flight, persist-before-publish, generation-superseded rotations).
-  `liveValue` is the process-wide `.shared`; `testValue` is a fresh empty store.
-- **`KeychainClient`** — the persisted `AuthSession` (the only secret): a static `.token`, a
-  `.cookie(CookieSession)` carrying the rotating session cookies + username + provider, or a
-  `.bearer(BearerSession)` carrying the access/refresh pair + expiry + provider + `user_id`.
-  `saveSession`/`loadSession` round-trip the whole session (cookies rehydrate into
-  `HTTPCookieStorage` on launch); the legacy `…Token` helpers remain for token-mode.
+- **`BearerTokenStore`** — not a `@DependencyClient` but a lock-isolated `Sendable` **class**:
+  the single owner of one server's `.bearer` token pair and the only refresh path
+  (single-flight, persist-before-publish, generation-superseded rotations). `\.bearerTokens` is
+  the registry `BearerTokenStores`, whose `store(for:)` gives each server its store; `liveValue`
+  is the process-wide `.live`, `testValue` a fresh registry.
+- **`ServerTransports`** — one `URLSession` with its own cookie jar per server, plus `probe` for
+  requests made before a server exists. Every live client takes its session from here.
+- **`KeychainClient`** — the persisted `AuthSession` (the only secret), one item per server: a
+  static `.token`, a `.cookie(CookieSession)` carrying the rotating session cookies + username +
+  provider, or a `.bearer(BearerSession)` carrying the access/refresh pair + expiry + provider +
+  `user_id`. `saveSession`/`loadSession` round-trip the whole session (cookies rehydrate into the
+  server's jar on launch). A read answers found, not found or unreadable (`KeychainRead`), and
+  only "not found" means signed out.
 - **`ChatSnapshotClient`** — a **non-authoritative** instant-paint cache + turn-start anchor,
   backed by GRDB (the store uses a private `DatabaseQueue` directly,
   not a shared `defaultDatabase`) and kept entirely behind the client boundary (read
@@ -148,33 +154,35 @@ a `testValue`/`.inMemory()` variant):
   server responds. The cache can only make the UI appear *faster*, never *differ* from the
   server: on hydrate the server wins, cached rows are replaced wholesale (no merge/dedup), and
   the whole store is wiped on every sign-out (Settings → Sign out, Log Out on the retry screen,
-  Quit on the re-login sheet, re-login as a different user) and when another user signs in after
-  rejected credentials (below). A snapshot write runs in an effect,
-  so it goes through `unlessWiped`: one still in flight at the wipe is dropped, never written back.
-  `.inMemory()` test variant.
+  Quit on the re-login sheet). One server's part is wiped when another user signs in there: a
+  re-login as a different user, or a sign-in after rejected credentials (below). A snapshot write
+  runs in an effect, so it goes through `unlessWiped`: one still in flight at the wipe of its
+  server is dropped, never written back. `.inMemory()` test variant.
 
   The same store holds the **unsent composer drafts** (#183): the `drafts` table, keyed by
-  profile + stored session id (a missing profile name is stored as `default`), text only, no
+  server + profile + stored session id (a missing profile name is stored as `default`), text only, no
   staged attachments. A draft is not a cache: it never goes to the server, so this is the only
   copy. It is saved with the snapshot (`persistSnapshotNow`) exactly as typed; blank text
   removes it, and an edge on the composer becoming blank removes it at once, whatever emptied
   it. Draft writes run synchronously in the reducer, so a late save can't bring a sent draft
   back. A new chat with no saved session stores none. The 50-session eviction and
-  `deleteSnapshot` leave drafts alone; they have their own cap (the 200 newest) and go on the
+  `deleteSnapshot` leave drafts alone; they have their own cap (the 200 newest; both caps count
+  per server) and go on the
   server-confirmed delete (`docs/features/session-list.md`).
 
   **Rejected credentials (401/403 at launch or on Retry) wipe nothing** (#62): the same person
   often comes back with a new password or token. `AppFeature.fallBackToOnboarding` remembers the
   connection in `rejectedConnection`, and the next onboarding sign-in is compared with it before
   the list is built (a replayed push tap opens a chat, and so reads the store, during the landing).
-  Anything but the same server and the same user calls `wipeAll`: cookie → username, bearer →
-  `user_id` (an unknown id is another user), token → always the same user (token mode has no
-  identity, as in `ReauthFeature`), another auth regime → another user. Every landing and every
+  Anything but the same server and the same user clears the rejected server
+  (`ServerDataCleaner.clear`; another server also drops it from the list): cookie → username,
+  bearer → `user_id` (an unknown id is another user), token → always the same user (token mode has
+  no identity, as in `ReauthFeature`), another auth regime → another user. Every landing and every
   logout forgets it.
 
   **Drafts follow a profile rename or delete made in the app**, once the server confirms it.
-  Rename: `moveDrafts` gives them the new name (both names hold a draft for one session → the newer
-  stays), and in the same reduction a live slot's `profileName` changes, so its next save can't go
+  Rename: `moveProfile` gives them and the snapshots the new name (both names hold a draft for one
+  session → the newer stays), and in the same reduction a live slot's `profileName` changes, so its next save can't go
   under the old name. The rename itself is confirmed-first, not optimistic: the list, the selection
   and the saved preference keep the old name until the reply, so a session opened meanwhile saves
   under the old name and a failed rename leaves its text in reach. Nothing is ever moved back: the
@@ -182,10 +190,10 @@ a `testValue`/`.inMemory()` variant):
   reply; a blank composer opened under it takes in the moved draft.) Delete: `deleteDrafts` removes
   that profile's drafts, and a live slot of it saves none from then on (`isProfileDeleted`). A
   failed rename or delete changes nothing.
-- **`PreferencesClient`** — non-secret prefs: server URL (for auto-login), per-session
-  seen counts, client-side pinned session ids, the default swipe action, the read-aloud
-  toggle (`hermes.auto-speak-replies`, #74), the selected profile name
-  (`hermes.selected-profile-id`), the push-card snooze, and the hidden onboarding tips
+- **`PreferencesClient`** — non-secret prefs. The server list (the first entry is the one the app
+  signs into at launch). Per server: per-chat seen counts, pinned chats, the last used profile,
+  the owned agent update. Device-wide: the default swipe action, the read-aloud toggle
+  (`hermes.auto-speak-replies`, #74), the push-card snooze, the hidden onboarding tips
   (`hermes.onboarding-tips-dismissed`, #136). All cleared/reset on logout.
 - **`TTSClient`** — read-aloud playback (#74): `play(data, mimeType)` plays one
   `AVAudioPlayer` clip on a `.playback` session (15 s stall watchdog; an audio-session
@@ -255,7 +263,8 @@ URL and to probe capability before login).
 - **Gated mode** (`.cookie`) — public-bind servers with `auth_required=true` and a
   password-capable provider. Login is `POST /auth/password-login` `{provider, username,
   password}`; the server returns rotating session cookies via `Set-Cookie` (`hermes_session_at`
-  ~12h, `hermes_session_rt` 30d, HttpOnly). REST then authenticates via the cookie jar; the
+  ~12h, `hermes_session_rt` 30d, HttpOnly). REST then authenticates via the server's own cookie
+  jar (`ServerTransports`); the
   WebSocket rejects `?token=`, so each connect mints a fresh single-use `?ticket=` via
   `POST /api/auth/ws-ticket` (cookie-authed, 30s TTL) — **never cached**. Token refresh is
   **transparent**: the server middleware re-mints the access cookie whenever a valid refresh
@@ -277,15 +286,15 @@ resolved per request by `resolveAuth(for:session:tokenStore:)`: `.token` →
 .unauthorized` so the existing 401 routing holds. `HermesProfileClient` shares the same
 resolver.
 
-**`BearerTokenStore` is the single owner of the bearer pair** and the only refresh path:
+**`BearerTokenStore` is the single owner of a server's bearer pair** and the only refresh path:
 single-flight (the portal's refresh-token reuse detection revokes the session on a concurrent
 double-refresh), persists the rotated pair *before* publishing it, and supersedes in-flight
 rotations via a generation counter on `seed`/`clear`. It has exactly one synchronization
 domain — see the rule stated on the type itself. A refresh 401
 clears the store and throws `GatewayError.authExpired`; anything else (503, transport) rethrows
 with the tokens intact so backoff can retry. **Ordering contract:** `rest.logout` and
-`rest.unregisterPush` both authenticate through the store, so both must fire BEFORE
-`bearerTokens.clear()`.
+`rest.unregisterPush` both authenticate through the store, so both must fire BEFORE the store's
+`clear(claim:)`.
 
 **Capability probe.** `ServerAuthCapability(from: status, providers:)` is a pure mapper over
 `/api/status` (`auth_required` / `auth_flows`) + `GET /api/auth/providers` into a struct:
@@ -308,7 +317,8 @@ Local Network hint, the push card and the tips: `docs/features/onboarding.md`.
 
 **Persistence + re-auth.** The `AuthSession` (cookies + username + provider, the bearer pair, or
 the bare token) is stored in `KeychainClient` and rehydrated on launch — a `.bearer` restore
-seeds `BearerTokenStore` BEFORE the probe. When the gated WS ticket mint returns `401`, or a
+seeds the server's `BearerTokenStore` BEFORE the probe. A Keychain that can't be read raises the
+retry screen, whose Retry reads it again (`docs/features/servers.md`). When the gated WS ticket mint returns `401`, or a
 bearer refresh does, the session is fully dead → `ChatFeature` raises `.sessionExpired`;
 `AppFeature` pauses reconnect and presents `ReauthFeature`. Outcome routing uses a pure identity
 compare (normalized username for `.cookie`, `user_id` for `.bearer`): **same user** → dismiss +
@@ -382,8 +392,8 @@ not assumed):
   it as an ephemeral system row — the next hydrate (`session.resume`) replaces the
   transcript wholesale and the row disappears, until an upstream hermes-agent change
   persists it.
-- **Pins are device-local** (Hermes has no pin API) — an ordered `[String]` of session
-  ids in `PreferencesClient`. **Archive is server-side**
+- **Pin order is device-local** — an ordered `[ChatID]` per server in `PreferencesClient`;
+  membership syncs with the server (`docs/features/session-list.md`). **Archive is server-side**
   (`PATCH /api/sessions/{id}` `{"archived": …}`), done optimistically.
 - **Rename is server-side**, optimistic with rollback (mirrors archive): the session
   list uses `PATCH /api/sessions/{id}` `{"title": …}` over REST; the chat screen uses
@@ -391,7 +401,7 @@ not assumed):
   (`DELETE /api/sessions/{id}`, capability-gated); the full contract lives in
   `docs/features/session-list.md`.
 - **Profiles are device-local with per-call scoping** — the selected profile *name* lives
-  in `PreferencesClient`; we never call `POST /api/profiles/active`. Instead the scoped list
+  per server in `PreferencesClient`; we never call `POST /api/profiles/active`. Instead the scoped list
   comes from `GET /api/profiles/sessions?profile=`, and an optional `profile` param threads
   into `session.create` and every session-scoped gateway RPC, the archived sheet, search, cron,
   session-scoped archive/rename/delete/unread (REST), and the three `/api/fs/*` file preview

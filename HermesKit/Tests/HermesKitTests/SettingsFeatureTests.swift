@@ -11,13 +11,17 @@ struct SettingsFeatureTests {
   @Test func clearTokenDeletesAndEmitsDisconnect() async {
     let deleted = LockIsolated(false)
     let preferences = PreferencesClient.inMemory()
-    preferences.saveServerURL("http://mac.tailnet:9119")
+    // Two servers: a full sign-out clears every one of them.
+    preferences.saveServers([
+      Server(id: .test, address: "http://mac.tailnet:9119"),
+      Server(id: .other, address: "http://other.tailnet:9119"),
+    ])
     preferences.savePinnedIDs(["s1"])
     preferences.saveSeenCounts(["s1": 4])
     preferences.saveDefaultSessionSwipeAction(.delete)
     preferences.saveSelectedProfileID("staging")
-    preferences.savePinMigration("https://first", PinMigration(pendingIDs: ["legacy"]))
-    preferences.savePinMigration("https://second", PinMigration(pendingIDs: []))
+    preferences.savePinMigration(.test,PinMigration(pendingIDs: ["legacy"]))
+    preferences.savePinMigration(.other,PinMigration(pendingIDs: []))
     preferences.saveAutoSpeakReplies(true)
     preferences.saveCollapsedModelProviders(["openrouter"])
     preferences.saveFavoriteModels([FavoriteModel(providerID: "anthropic", model: "claude-opus-4-6")])
@@ -28,7 +32,7 @@ struct SettingsFeatureTests {
       SettingsFeature()
     } withDependencies: {
       // Logout deletes the full session (token + any gated cookies), not just the token.
-      $0.keychain.deleteSession = { @Sendable in deleted.setValue(true) }
+      $0.keychain.deleteSession = { @Sendable _ in deleted.setValue(true) }
       $0.preferences = preferences
       $0.dismiss = DismissEffect {}
     }
@@ -41,8 +45,8 @@ struct SettingsFeatureTests {
     #expect(preferences.loadSeenCounts() == [:]) // unread state cleared too
     #expect(preferences.loadDefaultSessionSwipeAction() == .archive) // swipe pref reset on logout
     #expect(preferences.loadSelectedProfileID() == nil) // selected profile cleared on logout
-    #expect(preferences.loadPinMigration("https://first") == nil)
-    #expect(preferences.loadPinMigration("https://second") == nil)
+    #expect(preferences.loadPinMigration(.test) == nil)
+    #expect(preferences.loadPinMigration(.other) == nil)
     #expect(preferences.loadAutoSpeakReplies() == false) // read-aloud toggle off after logout
     #expect(preferences.loadCollapsedModelProviders() == []) // model picker prefs (#130)
     #expect(preferences.loadFavoriteModels() == [])
@@ -59,7 +63,7 @@ struct SettingsFeatureTests {
     let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
       SettingsFeature()
     } withDependencies: {
-      $0.keychain.deleteSession = { @Sendable in }
+      $0.keychain.deleteSession = { @Sendable _ in }
       $0.preferences = .inMemory()
       $0.chatSnapshot = .inMemory()
       $0.debugLog = debugLog
@@ -85,7 +89,7 @@ struct SettingsFeatureTests {
     let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
       SettingsFeature()
     } withDependencies: {
-      $0.keychain.deleteToken = { @Sendable in }
+      $0.keychain.deleteSession = { @Sendable _ in }
       $0.preferences = PreferencesClient.inMemory()
       $0.chatSnapshot = chatSnapshot
       $0.dismiss = DismissEffect {}
@@ -114,7 +118,7 @@ struct SettingsFeatureTests {
     let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
       SettingsFeature()
     } withDependencies: {
-      $0.keychain.saveToken = { @Sendable token in saved.setValue(token) }
+      $0.keychain.saveSession = { @Sendable _, session in saved.setValue(session.token) }
     }
 
     // Edit the token so it differs from the stored one.
@@ -462,7 +466,7 @@ struct SettingsFeatureTests {
     ) {
       SettingsFeature()
     } withDependencies: {
-      $0.keychain.deleteSession = { @Sendable in }
+      $0.keychain.deleteSession = { @Sendable _ in }
       $0.preferences = .inMemory()
       $0.chatSnapshot = .inMemory()
       $0.appIcon.set = { @Sendable _ in setCalled.setValue(true) }

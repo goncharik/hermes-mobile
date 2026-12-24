@@ -16,7 +16,7 @@ struct SessionListCronTests {
     _ id: String, messageCount: Int = 1, updatedAt: TimeInterval? = nil
   ) -> Session {
     Session(
-      id: id,
+      id: .test(id),
       updatedAt: updatedAt.map(Date.init(timeIntervalSince1970:)),
       messageCount: messageCount,
       source: "cron"
@@ -1087,7 +1087,7 @@ struct SessionListCronTests {
   /// confirm sent without it).
   private func confirmingDelete(
     _ jobs: IdentifiedArrayOf<CronJob>, sessions: IdentifiedArrayOf<Session> = [],
-    expandedCronJobID: String? = nil, expandedCronRuns: [Session]? = nil
+    expandedCronJobID: CronJobID? = nil,expandedCronRuns: [Session]? = nil
   ) -> SessionListFeature.State {
     var state = SessionListFeature.State(
       connection: connection, sessions: sessions, cronJobs: jobs,
@@ -1097,7 +1097,7 @@ struct SessionListCronTests {
     return state
   }
 
-  private func deleteDialog(title: String, id: String) -> ConfirmationDialogState<SessionListFeature.Action.Dialog> {
+  private func deleteDialog(title: String, id: CronJobID) -> ConfirmationDialogState<SessionListFeature.Action.Dialog> {
     ConfirmationDialogState {
       TextState("Delete “\(title)”?")
     } actions: {

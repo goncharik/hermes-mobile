@@ -16,7 +16,7 @@ struct WidgetSurfacesTests {
   private let updatedAt = Date(timeIntervalSince1970: 1_749_590_000)
 
   private func session(_ id: String, active: Bool = false) -> Session {
-    Session(id: id, title: "Title \(id)", updatedAt: updatedAt, isActive: active)
+    Session(id: .test(id), title: "Title \(id)", updatedAt: updatedAt, isActive: active)
   }
 
   private func row(_ id: String, _ status: SessionStatus) -> WidgetSessionRow {

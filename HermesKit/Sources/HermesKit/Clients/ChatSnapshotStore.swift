@@ -35,14 +35,18 @@ public struct ChatSnapshot: Equatable, Sendable {
 ///
 /// It also holds the unsent composer drafts (#183). Those are NOT a cache: the server never
 /// sees them, so this table is the only copy.
+///
+/// Every table is keyed by server + profile + session id (`ChatID`). Snapshots and anchors
+/// written before that key existed carry the empty profile = "not known": a read falls back to
+/// them, and the next write under the exact profile takes their place.
 struct ChatSnapshotStore {
   let queue: DatabaseQueue
 
   /// Hard caps so a runaway transcript can't bloat the cache. We persist only the tail of a
-  /// session and only a bounded number of sessions (LRU by `updated_at`).
+  /// session and only a bounded number of sessions per server (LRU by `updated_at`).
   static let maxRowsPerSession = 200
   static let maxSessions = 50
-  /// Drafts have their own cap: the session eviction never touches them.
+  /// Drafts have their own cap per server: the session eviction never touches them.
   static let maxDrafts = 200
 
   /// File-backed store under Application Support. Throwing on disk failure is fine — the
@@ -115,7 +119,146 @@ struct ChatSnapshotStore {
         ) STRICT
         """)
     }
+    // Everything stored so far belongs to the one server of that time. The literal
+    // `'migrated'` is `ServerID.migrated`, spelled out because a shipped migration must not
+    // follow a constant that could change.
+    migrator.registerMigration("v3: server and profile keys") { db in
+      for table in ["sessions", "turn_anchors", "snapshot_rows", "drafts"] {
+        try db.execute(sql: #"ALTER TABLE "\#(table)" RENAME TO "old_\#(table)""#)
+      }
+      try db.execute(sql: """
+        CREATE TABLE "sessions" (
+          "server_id" TEXT NOT NULL,
+          "profile" TEXT NOT NULL,
+          "session_id" TEXT NOT NULL,
+          "model" TEXT,
+          "reasoning_effort" TEXT,
+          "usage_json" TEXT,
+          "updated_at" REAL NOT NULL DEFAULT 0,
+          PRIMARY KEY ("server_id", "profile", "session_id")
+        ) STRICT
+        """)
+      try db.execute(sql: """
+        INSERT INTO "sessions"
+        SELECT 'migrated', '', "id", "model", "reasoning_effort", "usage_json", "updated_at"
+        FROM "old_sessions"
+        """)
+      try db.execute(sql: """
+        CREATE TABLE "turn_anchors" (
+          "server_id" TEXT NOT NULL,
+          "profile" TEXT NOT NULL,
+          "session_id" TEXT NOT NULL,
+          "started_at" REAL NOT NULL,
+          PRIMARY KEY ("server_id", "profile", "session_id")
+        ) STRICT
+        """)
+      try db.execute(sql: """
+        INSERT INTO "turn_anchors"
+        SELECT 'migrated', '', "session_id", "started_at" FROM "old_turn_anchors"
+        """)
+      try db.execute(sql: """
+        CREATE TABLE "snapshot_rows" (
+          "server_id" TEXT NOT NULL,
+          "profile" TEXT NOT NULL,
+          "session_id" TEXT NOT NULL,
+          "idx" INTEGER NOT NULL,
+          "row_json" TEXT NOT NULL,
+          PRIMARY KEY ("server_id", "profile", "session_id", "idx")
+        ) STRICT
+        """)
+      try db.execute(sql: """
+        INSERT INTO "snapshot_rows"
+        SELECT 'migrated', '', "session_id", "idx", "row_json" FROM "old_snapshot_rows"
+        """)
+      try db.execute(sql: """
+        CREATE TABLE "drafts" (
+          "server_id" TEXT NOT NULL,
+          "profile" TEXT NOT NULL,
+          "session_id" TEXT NOT NULL,
+          "text" TEXT NOT NULL,
+          "updated_at" REAL NOT NULL,
+          PRIMARY KEY ("server_id", "profile", "session_id")
+        ) STRICT
+        """)
+      // In rowid order: it breaks ties in the draft cap.
+      try db.execute(sql: """
+        INSERT INTO "drafts"
+        SELECT 'migrated', "profile", "session_id", "text", "updated_at"
+        FROM "old_drafts" ORDER BY "rowid"
+        """)
+      for table in ["sessions", "turn_anchors", "snapshot_rows", "drafts"] {
+        try db.execute(sql: #"DROP TABLE "old_\#(table)""#)
+      }
+    }
     return migrator
+  }
+
+  // MARK: - Keys
+
+  /// The stored profile; the empty string is "not known".
+  private static func column(_ profile: ProfileKey) -> String { profile.name ?? "" }
+
+  /// The rows `ChatID.matches` a chat: its exact key and the one with no known profile. For an
+  /// id whose own profile is unknown, every profile.
+  private static func matching(_ id: ChatID) -> (sql: String, arguments: StatementArguments) {
+    let sql = #""server_id" = ? AND "session_id" = ?"#
+    guard case let .named(profile) = id.profile else {
+      return (sql, [id.serverID.rawValue, id.sessionID])
+    }
+    return (
+      sql + #" AND "profile" IN (?, '')"#, [id.serverID.rawValue, id.sessionID, profile]
+    )
+  }
+
+  /// The profile column under which `table` holds this chat, the exact one first.
+  private static func storedProfile(
+    of id: ChatID, in table: String, _ db: Database
+  ) throws -> String? {
+    let match = matching(id)
+    return try String.fetchOne(
+      db,
+      sql: """
+        SELECT "profile" FROM "\(table)" WHERE \(match.sql) ORDER BY "profile" = '' LIMIT 1
+        """,
+      arguments: match.arguments
+    )
+  }
+
+  private static func delete(_ id: ChatID, from tables: [String], _ db: Database) throws {
+    let match = matching(id)
+    for table in tables {
+      try db.execute(
+        sql: #"DELETE FROM "\#(table)" WHERE \#(match.sql)"#, arguments: match.arguments
+      )
+    }
+  }
+
+  private static let snapshotTables = ["sessions", "snapshot_rows", "turn_anchors"]
+
+  /// A write under a known profile gives the old data of the same chat its profile: move it to
+  /// the exact key, unless that key already holds something.
+  private static func resolveProfile(of id: ChatID, _ db: Database) throws {
+    guard case let .named(profile) = id.profile else { return }
+    let server = id.serverID.rawValue
+    // An exact snapshot already there wins whole: never mix its rows with the old ones.
+    let hasExact = try storedProfile(of: id, in: "sessions", db) == profile
+    for table in snapshotTables {
+      if table == "turn_anchors" || !hasExact {
+        try db.execute(
+          sql: """
+            UPDATE OR IGNORE "\(table)" SET "profile" = ?
+            WHERE "server_id" = ? AND "session_id" = ? AND "profile" = ''
+            """,
+          arguments: [profile, server, id.sessionID]
+        )
+      }
+      try db.execute(
+        sql: """
+          DELETE FROM "\(table)" WHERE "server_id" = ? AND "session_id" = ? AND "profile" = ''
+          """,
+        arguments: [server, id.sessionID]
+      )
+    }
   }
 
   // MARK: - Codec
@@ -125,16 +268,18 @@ struct ChatSnapshotStore {
 
   // MARK: - Snapshot read/write
 
-  func loadSnapshot(_ sessionID: String) throws -> ChatSnapshot? {
+  func loadSnapshot(_ id: ChatID) throws -> ChatSnapshot? {
     try queue.read { db in
+      guard let profile = try Self.storedProfile(of: id, in: "sessions", db) else { return nil }
+      let key: StatementArguments = [id.serverID.rawValue, profile, id.sessionID]
       guard
         let row = try Row.fetchOne(
           db,
           sql: """
             SELECT "model", "reasoning_effort", "usage_json", "updated_at"
-            FROM "sessions" WHERE "id" = ?
+            FROM "sessions" WHERE "server_id" = ? AND "profile" = ? AND "session_id" = ?
             """,
-          arguments: [sessionID]
+          arguments: key
         )
       else { return nil }
 
@@ -146,9 +291,9 @@ struct ChatSnapshotStore {
         db,
         sql: """
           SELECT "row_json" FROM "snapshot_rows"
-          WHERE "session_id" = ? ORDER BY "idx" ASC
+          WHERE "server_id" = ? AND "profile" = ? AND "session_id" = ? ORDER BY "idx" ASC
           """,
-        arguments: [sessionID]
+        arguments: key
       )
       let rows: [ChatRow] = rowJSONs.compactMap { json in
         json.data(using: .utf8).flatMap { try? Self.decoder.decode(ChatRow.self, from: $0) }
@@ -164,34 +309,41 @@ struct ChatSnapshotStore {
     }
   }
 
-  func saveSnapshot(_ sessionID: String, _ snapshot: ChatSnapshot) throws {
+  func saveSnapshot(_ id: ChatID, _ snapshot: ChatSnapshot) throws {
     // Cap the persisted tail to the most-recent rows.
     let tail = snapshot.rows.suffix(Self.maxRowsPerSession)
     let usageJSON = snapshot.usage
       .flatMap { try? Self.encoder.encode($0) }
       .flatMap { String(data: $0, encoding: .utf8) }
+    let server = id.serverID.rawValue
+    let profile = Self.column(id.profile)
 
     try queue.write { db in
+      try Self.resolveProfile(of: id, db)
       try db.execute(
         sql: """
           INSERT INTO "sessions"
-            ("id", "model", "reasoning_effort", "usage_json", "updated_at")
-          VALUES (?, ?, ?, ?, ?)
-          ON CONFLICT("id") DO UPDATE SET
+            ("server_id", "profile", "session_id",
+             "model", "reasoning_effort", "usage_json", "updated_at")
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT("server_id", "profile", "session_id") DO UPDATE SET
             "model" = excluded."model",
             "reasoning_effort" = excluded."reasoning_effort",
             "usage_json" = excluded."usage_json",
             "updated_at" = excluded."updated_at"
           """,
         arguments: [
-          sessionID, snapshot.model, snapshot.reasoningEffort, usageJSON,
+          server, profile, id.sessionID, snapshot.model, snapshot.reasoningEffort, usageJSON,
           snapshot.updatedAt.timeIntervalSince1970,
         ]
       )
 
       try db.execute(
-        sql: #"DELETE FROM "snapshot_rows" WHERE "session_id" = ?"#,
-        arguments: [sessionID]
+        sql: """
+          DELETE FROM "snapshot_rows"
+          WHERE "server_id" = ? AND "profile" = ? AND "session_id" = ?
+          """,
+        arguments: [server, profile, id.sessionID]
       )
       for (idx, chatRow) in tail.enumerated() {
         guard
@@ -200,67 +352,79 @@ struct ChatSnapshotStore {
         else { continue }
         try db.execute(
           sql: """
-            INSERT INTO "snapshot_rows" ("session_id", "idx", "row_json")
-            VALUES (?, ?, ?)
+            INSERT INTO "snapshot_rows" ("server_id", "profile", "session_id", "idx", "row_json")
+            VALUES (?, ?, ?, ?, ?)
             """,
-          arguments: [sessionID, idx, json]
+          arguments: [server, profile, id.sessionID, idx, json]
         )
       }
 
-      try Self.evictExcessSessions(db)
+      try Self.evictExcessSessions(of: server, db)
     }
   }
 
-  /// Keep only the `maxSessions` most-recently-updated sessions; drop the rest (and their
-  /// rows + anchors) so the cache stays bounded.
-  private static func evictExcessSessions(_ db: Database) throws {
-    let count = try Int.fetchOne(db, sql: #"SELECT COUNT(*) FROM "sessions""#) ?? 0
-    guard count > maxSessions else { return }
-    let stale = try String.fetchAll(
+  /// Keep only the server's `maxSessions` most-recently-updated sessions; drop the rest (and
+  /// their rows + anchors) so the cache stays bounded. Another server's are never touched.
+  private static func evictExcessSessions(of server: String, _ db: Database) throws {
+    let stale = try Row.fetchAll(
       db,
       sql: """
-        SELECT "id" FROM "sessions"
+        SELECT "profile", "session_id" FROM "sessions" WHERE "server_id" = ?
         ORDER BY "updated_at" DESC
         LIMIT -1 OFFSET ?
         """,
-      arguments: [maxSessions]
+      arguments: [server, maxSessions]
     )
-    for id in stale {
-      try db.execute(sql: #"DELETE FROM "sessions" WHERE "id" = ?"#, arguments: [id])
-      try db.execute(sql: #"DELETE FROM "snapshot_rows" WHERE "session_id" = ?"#, arguments: [id])
-      try db.execute(sql: #"DELETE FROM "turn_anchors" WHERE "session_id" = ?"#, arguments: [id])
+    for row in stale {
+      let key: StatementArguments = [
+        server, row["profile"] as String, row["session_id"] as String,
+      ]
+      for table in snapshotTables {
+        try db.execute(
+          sql: """
+            DELETE FROM "\(table)"
+            WHERE "server_id" = ? AND "profile" = ? AND "session_id" = ?
+            """,
+          arguments: key
+        )
+      }
     }
   }
 
   // MARK: - Turn anchor
 
-  func setTurnAnchor(_ sessionID: String, _ startedAt: Date) throws {
+  func setTurnAnchor(_ id: ChatID, _ startedAt: Date) throws {
     try queue.write { db in
+      try Self.resolveProfile(of: id, db)
       try db.execute(
         sql: """
-          INSERT INTO "turn_anchors" ("session_id", "started_at") VALUES (?, ?)
-          ON CONFLICT("session_id") DO UPDATE SET "started_at" = excluded."started_at"
+          INSERT INTO "turn_anchors" ("server_id", "profile", "session_id", "started_at")
+          VALUES (?, ?, ?, ?)
+          ON CONFLICT("server_id", "profile", "session_id")
+            DO UPDATE SET "started_at" = excluded."started_at"
           """,
-        arguments: [sessionID, startedAt.timeIntervalSince1970]
+        arguments: [
+          id.serverID.rawValue, Self.column(id.profile), id.sessionID,
+          startedAt.timeIntervalSince1970,
+        ]
       )
     }
   }
 
-  func clearTurnAnchor(_ sessionID: String) throws {
-    try queue.write { db in
-      try db.execute(
-        sql: #"DELETE FROM "turn_anchors" WHERE "session_id" = ?"#,
-        arguments: [sessionID]
-      )
-    }
+  func clearTurnAnchor(_ id: ChatID) throws {
+    try queue.write { db in try Self.delete(id, from: ["turn_anchors"], db) }
   }
 
-  func turnAnchor(_ sessionID: String) throws -> Date? {
-    try queue.read { db in
+  func turnAnchor(_ id: ChatID) throws -> Date? {
+    let match = Self.matching(id)
+    return try queue.read { db in
       let ts = try Double.fetchOne(
         db,
-        sql: #"SELECT "started_at" FROM "turn_anchors" WHERE "session_id" = ?"#,
-        arguments: [sessionID]
+        sql: """
+          SELECT "started_at" FROM "turn_anchors" WHERE \(match.sql)
+          ORDER BY "profile" = '' LIMIT 1
+          """,
+        arguments: match.arguments
       )
       return ts.map { Date(timeIntervalSince1970: $0) }
     }
@@ -268,94 +432,104 @@ struct ChatSnapshotStore {
 
   // MARK: - Composer drafts (#183)
 
-  /// The stored profile key: an omitted profile and the literal `default` are the same one
-  /// (the rule of `AppFeature.isSameProfile`).
-  private static func draftProfile(_ name: String?) -> String {
-    name ?? SessionListFeature.State.defaultProfileName
-  }
-
-  func loadDraft(_ sessionID: String, profile: String?) throws -> String? {
-    try queue.read { db in
+  func loadDraft(_ id: ChatID) throws -> String? {
+    let match = Self.matching(id)
+    return try queue.read { db in
       try String.fetchOne(
         db,
-        sql: #"SELECT "text" FROM "drafts" WHERE "profile" = ? AND "session_id" = ?"#,
-        arguments: [Self.draftProfile(profile), sessionID]
+        sql: """
+          SELECT "text" FROM "drafts" WHERE \(match.sql) ORDER BY "profile" = '' LIMIT 1
+          """,
+        arguments: match.arguments
       )
     }
   }
 
   /// Save `text` exactly as typed; blank text removes the draft instead. Re-saving the same
   /// text writes nothing, so `updated_at` is when the text last changed.
-  func saveDraft(
-    _ sessionID: String, profile: String?, text: String, updatedAt: Date
-  ) throws {
-    guard text.trimmedNonEmpty != nil else { return try deleteDraft(sessionID, profile: profile) }
+  func saveDraft(_ id: ChatID, text: String, updatedAt: Date) throws {
+    guard text.trimmedNonEmpty != nil else { return try deleteDraft(id) }
+    let server = id.serverID.rawValue
     try queue.write { db in
       try db.execute(
         sql: """
-          INSERT INTO "drafts" ("profile", "session_id", "text", "updated_at")
-          VALUES (?, ?, ?, ?)
-          ON CONFLICT("profile", "session_id") DO UPDATE SET
+          INSERT INTO "drafts" ("server_id", "profile", "session_id", "text", "updated_at")
+          VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT("server_id", "profile", "session_id") DO UPDATE SET
             "text" = excluded."text",
             "updated_at" = excluded."updated_at"
           WHERE "text" <> excluded."text"
           """,
         arguments: [
-          Self.draftProfile(profile), sessionID, text, updatedAt.timeIntervalSince1970,
+          server, Self.column(id.profile), id.sessionID, text, updatedAt.timeIntervalSince1970,
         ]
       )
       try db.execute(
         sql: """
           DELETE FROM "drafts" WHERE "rowid" IN (
-            SELECT "rowid" FROM "drafts"
+            SELECT "rowid" FROM "drafts" WHERE "server_id" = ?
             ORDER BY "updated_at" DESC, "rowid" DESC
             LIMIT -1 OFFSET ?
           )
           """,
-        arguments: [Self.maxDrafts]
+        arguments: [server, Self.maxDrafts]
       )
     }
   }
 
-  func deleteDraft(_ sessionID: String, profile: String?) throws {
-    try queue.write { db in
-      try db.execute(
-        sql: #"DELETE FROM "drafts" WHERE "profile" = ? AND "session_id" = ?"#,
-        arguments: [Self.draftProfile(profile), sessionID]
-      )
-    }
+  func deleteDraft(_ id: ChatID) throws {
+    try queue.write { db in try Self.delete(id, from: ["drafts"], db) }
   }
 
-  /// Move every draft of `old` to `new` (a confirmed profile rename). When both names hold a
-  /// draft for one session, the newer one stays; on a tie, the renamed profile's.
-  func moveDrafts(from old: String?, to new: String?) throws {
-    let old = Self.draftProfile(old)
-    let new = Self.draftProfile(new)
+  // MARK: - Profile rename and delete
+
+  /// Move everything one server's profile `old` holds to `new` (a confirmed rename). When both
+  /// names hold a draft for one session, the newer one stays; on a tie, the renamed profile's.
+  /// Of two snapshots or anchors the renamed profile's stays (the server replaces them anyway).
+  func moveProfile(on server: ServerID, from old: String?, to new: String?) throws {
+    let old = Self.column(ProfileKey(old))
+    let new = Self.column(ProfileKey(new))
     guard old != new else { return }
     try queue.write { db in
       try db.execute(
         sql: """
-          DELETE FROM "drafts" WHERE "profile" = ? AND EXISTS (
+          DELETE FROM "drafts" WHERE "server_id" = ? AND "profile" = ? AND EXISTS (
             SELECT 1 FROM "drafts" AS "kept"
-            WHERE "kept"."profile" = ? AND "kept"."session_id" = "drafts"."session_id"
+            WHERE "kept"."server_id" = "drafts"."server_id" AND "kept"."profile" = ?
+              AND "kept"."session_id" = "drafts"."session_id"
               AND "kept"."updated_at" > "drafts"."updated_at"
           )
           """,
-        arguments: [old, new]
+        arguments: [server.rawValue, old, new]
       )
+      // A moved snapshot replaces the other one's rows as a whole, not index by index.
       try db.execute(
-        sql: #"UPDATE OR REPLACE "drafts" SET "profile" = ? WHERE "profile" = ?"#,
-        arguments: [new, old]
+        sql: """
+          DELETE FROM "snapshot_rows" WHERE "server_id" = ? AND "profile" = ?
+            AND "session_id" IN (
+              SELECT "session_id" FROM "sessions" WHERE "server_id" = ? AND "profile" = ?
+            )
+          """,
+        arguments: [server.rawValue, new, server.rawValue, old]
       )
+      for table in Self.snapshotTables + ["drafts"] {
+        try db.execute(
+          sql: """
+            UPDATE OR REPLACE "\(table)" SET "profile" = ?
+            WHERE "server_id" = ? AND "profile" = ?
+            """,
+          arguments: [new, server.rawValue, old]
+        )
+      }
     }
   }
 
-  /// Remove every draft of one profile (a confirmed profile delete).
-  func deleteDrafts(profile: String?) throws {
+  /// Remove every draft of one server's profile (a confirmed profile delete).
+  func deleteDrafts(on server: ServerID, profile: String?) throws {
     try queue.write { db in
       try db.execute(
-        sql: #"DELETE FROM "drafts" WHERE "profile" = ?"#,
-        arguments: [Self.draftProfile(profile)]
+        sql: #"DELETE FROM "drafts" WHERE "server_id" = ? AND "profile" = ?"#,
+        arguments: [server.rawValue, Self.column(ProfileKey(profile))]
       )
     }
   }
@@ -365,24 +539,26 @@ struct ChatSnapshotStore {
   /// Drop ONE session's cached snapshot, rows, and turn anchor (permanent session
   /// deletion — the cache must not repaint a session the server no longer has). The draft
   /// stays: this runs when a delete STARTS, and the delete may still fail.
-  func deleteSnapshot(_ sessionID: String) throws {
+  func deleteSnapshot(_ id: ChatID) throws {
+    try queue.write { db in try Self.delete(id, from: Self.snapshotTables, db) }
+  }
+
+  /// Drop everything of one server.
+  func wipe(_ server: ServerID) throws {
     try queue.write { db in
-      try db.execute(sql: #"DELETE FROM "sessions" WHERE "id" = ?"#, arguments: [sessionID])
-      try db.execute(
-        sql: #"DELETE FROM "snapshot_rows" WHERE "session_id" = ?"#, arguments: [sessionID]
-      )
-      try db.execute(
-        sql: #"DELETE FROM "turn_anchors" WHERE "session_id" = ?"#, arguments: [sessionID]
-      )
+      for table in Self.snapshotTables + ["drafts"] {
+        try db.execute(
+          sql: #"DELETE FROM "\#(table)" WHERE "server_id" = ?"#, arguments: [server.rawValue]
+        )
+      }
     }
   }
 
   func wipeAll() throws {
     try queue.write { db in
-      try db.execute(sql: #"DELETE FROM "sessions""#)
-      try db.execute(sql: #"DELETE FROM "snapshot_rows""#)
-      try db.execute(sql: #"DELETE FROM "turn_anchors""#)
-      try db.execute(sql: #"DELETE FROM "drafts""#)
+      for table in Self.snapshotTables + ["drafts"] {
+        try db.execute(sql: #"DELETE FROM "\#(table)""#)
+      }
     }
   }
 }

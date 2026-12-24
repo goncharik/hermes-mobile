@@ -5,7 +5,7 @@ import Testing
 
 struct CronJobTests {
   private func decode(_ json: String) throws -> CronJob {
-    try JSONDecoder().decode(CronJob.self, from: Data(json.utf8))
+    try JSONDecoder().decode(CronJobDTO.self, from: Data(json.utf8)).job(on: .test, profile: nil)
   }
 
   // MARK: Decoding

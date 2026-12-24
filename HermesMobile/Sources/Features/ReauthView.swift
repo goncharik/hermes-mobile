@@ -97,6 +97,7 @@ struct ReauthView: View {
   ReauthView(
     store: Store(
       initialState: ReauthFeature.State(
+        serverID: .migrated,
         serverURL: URL(string: "http://mac.tailnet:9119")!,
         method: .password,
         previousUsername: "alice"

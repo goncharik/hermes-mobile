@@ -149,7 +149,9 @@ public struct AgentUpdateFeature {
           return .cancel(id: CancelID.reads)
         }
         state.idleObservations = 0
-        state.owned = preferences.loadOwnedAgentUpdate(state.connection.agentUpdateScope)
+        state.owned = preferences.loadOwnedAgentUpdate(
+          state.connection.serverID, state.connection.agentUpdateScope
+        )
         if state.owned != nil {
           // Our update from an earlier visit: observe it read-only, never replay the POST,
           // and offer no start until it settles.
@@ -218,7 +220,7 @@ public struct AgentUpdateFeature {
             owned = OwnedAgentUpdate(
               scope: connection.agentUpdateScope, actionID: actionID, requestedAt: requestedAt
             )
-            preferences.saveOwnedAgentUpdate(owned!)
+            preferences.saveOwnedAgentUpdate(connection.serverID, owned!)
           }
           await send(.started(result, owned: owned))
         })
@@ -371,7 +373,7 @@ public struct AgentUpdateFeature {
 
   /// Drop ownership (persisted slot included) and cancel late polls.
   private func release(_ state: inout State, _ owned: OwnedAgentUpdate) -> Effect<Action> {
-    preferences.clearOwnedAgentUpdate(owned.actionID)
+    preferences.clearOwnedAgentUpdate(state.connection.serverID, owned.actionID)
     state.owned = nil
     state.idleObservations = 0
     return .cancel(id: CancelID.reads)

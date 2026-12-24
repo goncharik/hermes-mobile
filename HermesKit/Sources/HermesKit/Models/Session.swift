@@ -5,8 +5,11 @@ import Foundation
 /// verified against the live endpoint — kept out of this domain type to avoid
 /// speculative `CodingKeys`.
 public struct Session: Equatable, Sendable, Identifiable {
+  /// Server + profile + persisted id. The client that fetched the row fills it in; the server
+  /// itself reports only `sessionID`.
+  public var id: ChatID
   /// The persisted id (`stored_session_id`) used by REST endpoints.
-  public var id: String
+  public var sessionID: String { id.sessionID }
   public var title: String?
   public var updatedAt: Date?
   public var preview: String?
@@ -60,7 +63,7 @@ public struct Session: Equatable, Sendable, Identifiable {
   }
 
   public init(
-    id: String,
+    id: ChatID,
     title: String? = nil,
     updatedAt: Date? = nil,
     preview: String? = nil,
@@ -114,10 +117,10 @@ public struct Session: Equatable, Sendable, Identifiable {
   public var resolvedPreview: String? { preview?.trimmedNonEmpty }
 
   /// The human-readable name for the session: a real title, else the first-message
-  /// preview, else the raw `id` as an absolute last resort (a real session almost always
-  /// has a preview, so the id should rarely surface). One shared rule for the list rows,
-  /// search, and the chat header so they never diverge.
-  public var displayName: String { resolvedTitle ?? resolvedPreview ?? id }
+  /// preview, else the raw `sessionID` as an absolute last resort (a real session almost
+  /// always has a preview, so the id should rarely surface). One shared rule for the list
+  /// rows, search, and the chat header so they never diverge.
+  public var displayName: String { resolvedTitle ?? resolvedPreview ?? sessionID }
 }
 
 /// Result of `session.create` / `session.resume` over the WebSocket. Verified shape

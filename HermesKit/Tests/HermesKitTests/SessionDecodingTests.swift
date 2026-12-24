@@ -212,24 +212,24 @@ struct SessionDecodingTests {
       SessionListDTO.self,
       #"{ "id": "s1", "model": "anthropic/claude-sonnet-4.5", "message_count": 3 }"#
     )
-    #expect(row.asSession.model == "anthropic/claude-sonnet-4.5")
-    #expect(row.asSession.messageCount == 3)
+    #expect(row.session(on: .test, profile: nil).model == "anthropic/claude-sonnet-4.5")
+    #expect(row.session(on: .test, profile: nil).messageCount == 3)
   }
 
   @Test func listRowModelIsNilWhenAbsent() throws {
     // Older agents omit the key entirely; the row must still decode.
     let row = try decode(SessionListDTO.self, #"{ "id": "s1" }"#)
-    #expect(row.asSession.model == nil)
+    #expect(row.session(on: .test, profile: nil).model == nil)
   }
 
   @Test func listRowModelIsNilWhenEmpty() throws {
     let row = try decode(SessionListDTO.self, #"{ "id": "s1", "model": "" }"#)
-    #expect(row.asSession.model == nil)
+    #expect(row.session(on: .test, profile: nil).model == nil)
   }
 
   @Test func listRowModelIsNilWhenNull() throws {
     let row = try decode(SessionListDTO.self, #"{ "id": "s1", "model": null }"#)
-    #expect(row.asSession.model == nil)
+    #expect(row.session(on: .test, profile: nil).model == nil)
   }
 
   // MARK: Wire-generation signal + open requests (#97)

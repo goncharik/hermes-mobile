@@ -130,8 +130,8 @@ sees one module.
   opens directly under the row's profile without changing the list's selection; a `nil`
   profile or an agent without the profiles API routes exactly like a push tap.
 - **Its stash remembers the server.** Before `home` exists, `.openSession` records
-  `pendingLaunchIntentServerURL`; a landing on a different server drops it (the same guard as
-  `pendingPushTapServerURL`). New-chat intents stay origin-free.
+  `pendingLaunchIntentServerID`; a landing on a different server drops it (the same guard as
+  `pendingPushTapServerID`). New-chat intents stay origin-free.
 - **Camera and photos** seat a new chat with a one-shot `pendingLaunchAction`
   (`docs/features/app-intents.md`).
 

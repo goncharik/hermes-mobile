@@ -442,7 +442,7 @@ private func requestID(_ frame: String) -> Int? {
     let captured = LockIsolated<URL?>(nil)
     let minted = LockIsolated(false)
     let client = HermesGatewayClient.make(
-      mintTicket: { _, _ in minted.setValue(true); return "should-not-mint" },
+      mintTicket: { _ in minted.setValue(true); return "should-not-mint" },
       makeTransport: { wsURL in captured.setValue(wsURL); return FakeTransport() }
     )
     let stream = client.connect(url, .token("sekret"))
@@ -464,7 +464,7 @@ private func requestID(_ frame: String) -> Int? {
       username: "alice", provider: "basic"
     )
     let client = HermesGatewayClient.make(
-      mintTicket: { base, cs in mintArgs.setValue((base, cs)); return "T1CKET" },
+      mintTicket: { mintArgs.setValue(($0.baseURL, $0.auth)); return "T1CKET" },
       makeTransport: { wsURL in captured.setValue(wsURL); return FakeTransport() }
     )
     let stream = client.connect(url, .cookie(cookieSession))
@@ -482,7 +482,7 @@ private func requestID(_ frame: String) -> Int? {
   @Test func cookieModeMintAuthExpiredYieldsAuthExpiredAndFinishes() async throws {
     let built = LockIsolated(false)
     let client = HermesGatewayClient.make(
-      mintTicket: { _, _ in throw GatewayError.authExpired },
+      mintTicket: { _ in throw GatewayError.authExpired },
       makeTransport: { _ in built.setValue(true); return FakeTransport() }
     )
     let stream = client.connect(url, .cookie(CookieSession(cookies: [], username: "u", provider: "basic")))
@@ -497,7 +497,7 @@ private func requestID(_ frame: String) -> Int? {
   /// so the reducer's existing backoff re-calls `connect` and re-mints.
   @Test func cookieModeTransientMintFinishesStreamWithoutAuthExpired() async throws {
     let client = HermesGatewayClient.make(
-      mintTicket: { _, _ in throw GatewayError.ticketUnavailable(cause: "URLError -1004 cannotConnectToHost") },
+      mintTicket: { _ in throw GatewayError.ticketUnavailable(cause: "URLError -1004 cannotConnectToHost") },
       makeTransport: { _ in FakeTransport() }
     )
     let stream = client.connect(url, .cookie(CookieSession(cookies: [], username: "u", provider: "basic")))
@@ -517,7 +517,7 @@ private func requestID(_ frame: String) -> Int? {
     let captured = LockIsolated<URL?>(nil)
     let transport = FakeTransport()
     let client = HermesGatewayClient.make(
-      mintTicket: { _, _ in "T1CKET" },
+      mintTicket: { _ in "T1CKET" },
       makeTransport: { wsURL in captured.setValue(wsURL); return transport }
     )
     // Scope the stream so it's fully released (its `onTermination` then fires) after connect.
@@ -541,7 +541,7 @@ private func requestID(_ frame: String) -> Int? {
     let mintEntered = LockIsolated(false)
     let (gate, release) = AsyncStream<Void>.makeStream()
     let client = HermesGatewayClient.make(
-      mintTicket: { _, _ in
+      mintTicket: { _ in
         mintEntered.setValue(true)
         var it = gate.makeAsyncIterator()
         _ = await it.next() // block until the test releases the gate
@@ -579,7 +579,7 @@ private func requestID(_ frame: String) -> Int? {
     let captured = LockIsolated<URL?>(nil)
     let mintArgs = LockIsolated<(URL, AuthSession)?>(nil)
     let client = HermesGatewayClient.make(
-      mintTicket: { base, auth in mintArgs.setValue((base, auth)); return "B34RER" },
+      mintTicket: { mintArgs.setValue(($0.baseURL, $0.auth)); return "B34RER" },
       makeTransport: { wsURL in captured.setValue(wsURL); return FakeTransport() }
     )
     let stream = client.connect(url, .bearer(bearerSession))
@@ -599,7 +599,7 @@ private func requestID(_ frame: String) -> Int? {
   @Test func bearerModeMintAuthExpiredYieldsAuthExpiredAndFinishes() async throws {
     let built = LockIsolated(false)
     let client = HermesGatewayClient.make(
-      mintTicket: { _, _ in throw GatewayError.authExpired },
+      mintTicket: { _ in throw GatewayError.authExpired },
       makeTransport: { _ in built.setValue(true); return FakeTransport() }
     )
     let stream = client.connect(url, .bearer(bearerSession))
@@ -615,7 +615,7 @@ private func requestID(_ frame: String) -> Int? {
   /// user out over a momentarily unreachable provider.
   @Test func bearerModeTransientMintFinishesStreamWithoutAuthExpired() async throws {
     let client = HermesGatewayClient.make(
-      mintTicket: { _, _ in throw GatewayError.ticketUnavailable(cause: "HTTP 503") },
+      mintTicket: { _ in throw GatewayError.ticketUnavailable(cause: "HTTP 503") },
       makeTransport: { _ in FakeTransport() }
     )
     let stream = client.connect(url, .bearer(bearerSession))
@@ -632,7 +632,7 @@ private func requestID(_ frame: String) -> Int? {
     let captured = LockIsolated<URL?>(nil)
     let transport = FakeTransport()
     let client = HermesGatewayClient.make(
-      mintTicket: { _, _ in "B34RER" },
+      mintTicket: { _ in "B34RER" },
       makeTransport: { wsURL in captured.setValue(wsURL); return transport }
     )
     do {
@@ -652,7 +652,7 @@ private func requestID(_ frame: String) -> Int? {
     let mintEntered = LockIsolated(false)
     let (gate, release) = AsyncStream<Void>.makeStream()
     let client = HermesGatewayClient.make(
-      mintTicket: { _, _ in
+      mintTicket: { _ in
         mintEntered.setValue(true)
         var it = gate.makeAsyncIterator()
         _ = await it.next() // block until the test releases the gate

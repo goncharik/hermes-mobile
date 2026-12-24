@@ -60,6 +60,8 @@ public struct ConnectionFailure: Error, Equatable, Sendable {
 /// The connection steps a failure can be pinned to. Labels name the method and path only —
 /// never the query, which is where the WebSocket credential travels.
 public enum ConnectionStep: String, Equatable, Sendable {
+  /// Reading the saved sign-in at launch, before any request.
+  case keychain
   /// The launch / retry-screen check that the stored sign-in still works.
   case sessionsProbe
   /// `POST /api/auth/ws-ticket` (gated sign-ins mint one per connect).
@@ -69,6 +71,7 @@ public enum ConnectionStep: String, Equatable, Sendable {
 
   public var label: String {
     switch self {
+    case .keychain: "Keychain"
     case .sessionsProbe: "GET /api/sessions"
     case .ticketMint: "POST /api/auth/ws-ticket"
     case .webSocket: "WebSocket /api/ws"
@@ -91,6 +94,9 @@ public enum ConnectionDiagnostics {
     }
     if let gateway = error as? GatewayError {
       return gatewayCause(gateway)
+    }
+    if case let KeychainError.unhandled(status) = error {
+      return "OSStatus \(status)"
     }
     if error is DecodingError {
       return "response did not decode"

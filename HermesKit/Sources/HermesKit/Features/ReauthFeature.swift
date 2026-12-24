@@ -17,6 +17,7 @@ public struct ReauthFeature {
   @ObservableState
   public struct State: Equatable {
     /// The server we re-authenticate against (fixed — the user is already onboarded).
+    public var serverID: ServerID
     public var serverURL: URL
     /// The auth regime to re-authenticate with (mirrors the expired session's regime).
     public var method: AuthMethod
@@ -41,6 +42,7 @@ public struct ReauthFeature {
     public var status: Status
 
     public init(
+      serverID: ServerID,
       serverURL: URL,
       method: AuthMethod,
       provider: String = "basic",
@@ -52,6 +54,7 @@ public struct ReauthFeature {
       token: String = "",
       status: Status = .idle
     ) {
+      self.serverID = serverID
       self.serverURL = serverURL
       self.method = method
       self.provider = provider
@@ -139,12 +142,14 @@ public struct ReauthFeature {
 
       case .signInTapped:
         state.status = .validating
+        let serverID = state.serverID
         let url = state.serverURL
         switch state.method {
         case .token:
           // Token re-auth: validate the new token with one authenticated call, persist it,
           // then bubble up. Identity compare is skipped (token mode has no username).
-          let connection = ServerConnection(baseURL: url, token: state.token)
+          let session = AuthSession.token(state.token)
+          let connection = ServerConnection(serverID: serverID, baseURL: url, auth: session)
           return .run { [rest, keychain] send in
             do {
               _ = try await rest.sessions(connection, 1, 0, .recent, .all)
@@ -152,7 +157,7 @@ public struct ReauthFeature {
               await send(.reauthResponse(.failure(asRESTError(error))))
               return
             }
-            try? keychain.saveSession(.token(connection.token ?? ""))
+            try? keychain.saveSession(serverID, session)
             await send(.reauthResponse(.success(.init(connection: connection, sameUser: true))))
           }
 
@@ -171,17 +176,19 @@ public struct ReauthFeature {
               await send(.reauthResponse(.failure(asRESTError(error))))
               return
             }
-            // Swap the new rotated cookies into the shared jar BEFORE validating — otherwise
+            // Swap the new rotated cookies into the server's jar BEFORE validating — otherwise
             // the validating call would send the stale (dead) cookies that triggered expiry.
-            keychain.activateCookieSession(cookieSession)
-            let connection = ServerConnection(baseURL: url, auth: .cookie(cookieSession))
+            keychain.activateCookieSession(serverID, cookieSession)
+            let connection = ServerConnection(
+              serverID: serverID, baseURL: url, auth: .cookie(cookieSession)
+            )
             do {
               _ = try await rest.sessions(connection, 1, 0, .recent, .all)
             } catch {
               await send(.reauthResponse(.failure(asRESTError(error))))
               return
             }
-            try? keychain.saveSession(.cookie(cookieSession))
+            try? keychain.saveSession(serverID, .cookie(cookieSession))
             let sameUser = isSameUser(previous, cookieSession.username)
             await send(.reauthResponse(.success(.init(connection: connection, sameUser: sameUser))))
           }
@@ -196,6 +203,7 @@ public struct ReauthFeature {
           let previous = state.previousUserID
           return .run { [rest, keychain, oauthLogin, bearerTokens] send in
             let outcome = await performNativeOAuthLogin(
+              serverID: serverID,
               baseURL: url,
               provider: provider,
               rest: rest,

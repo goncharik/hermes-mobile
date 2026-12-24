@@ -240,7 +240,7 @@ struct HydrateTests {
       $0.uuid = .incrementing
       $0.continuousClock = TestClock()
       $0.chatSnapshot = snapshotClient
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         connectCalls.withValue { $0 += 1 }
         return AsyncStream { _ in }
       }
@@ -288,7 +288,7 @@ struct HydrateTests {
     } withDependencies: {
       $0.continuousClock = clock
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         connectCalls.withValue { $0 += 1 }
         return AsyncStream { _ in }
       }
@@ -1243,7 +1243,7 @@ struct HydrateTests {
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = snapshotClient
       // Reconnect yields a single `.ready`, then idles.
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         AsyncStream { continuation in
           continuation.yield(GatewayFrame(.ready))
           // keep the stream open so the socket effect doesn't send `.gatewayClosed`
@@ -1309,7 +1309,7 @@ struct HydrateTests {
       $0.continuousClock = TestClock()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         connectCalls.withValue { $0 += 1 }
         return AsyncStream { _ in }
       }
@@ -1371,7 +1371,7 @@ struct HydrateTests {
       $0.continuousClock = TestClock()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         connectCalls.withValue { $0 += 1 }
         return AsyncStream { continuation in continuation.yield(GatewayFrame(.ready)) }
       }
@@ -1420,7 +1420,7 @@ struct HydrateTests {
       $0.continuousClock = TestClock()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         connectCalls.withValue { $0 += 1 }
         return AsyncStream { _ in }
       }
@@ -1470,7 +1470,7 @@ struct HydrateTests {
       $0.continuousClock = TestClock()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesGateway.send = { @Sendable method, params in
         guard method == "session.resume" else { return .object([:]) }
         resumeParams.setValue(params)
@@ -1517,7 +1517,7 @@ struct HydrateTests {
       $0.continuousClock = TestClock()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         connectCalls.withValue { $0 += 1 }
         return AsyncStream { _ in }
       }
@@ -1566,7 +1566,7 @@ struct HydrateTests {
       $0.continuousClock = TestClock()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         connectCalls.withValue { $0 += 1 }
         return AsyncStream { _ in }
       }
@@ -1685,7 +1685,7 @@ struct HydrateTests {
     let store = TestStore(initialState: initial) {
       ChatFeature()
     } withDependencies: {
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         connectCalls.withValue { $0 += 1 }
         return AsyncStream { _ in }
       }
@@ -1714,7 +1714,7 @@ struct HydrateTests {
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = snapshotClient
       // Reconnect yields a single `.ready` then idles, so `.foreground` drives a second hydrate.
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         AsyncStream { continuation in continuation.yield(GatewayFrame(.ready)) }
       }
       $0.hermesGateway.send = { @Sendable _, _ in

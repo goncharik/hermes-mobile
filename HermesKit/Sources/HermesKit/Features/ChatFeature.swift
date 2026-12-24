@@ -229,12 +229,12 @@ public struct ChatFeature {
     /// and `AppFeature` flips the list's flag (`sessionRemovalFinished`). Default `true`,
     /// like the list.
     public var deleteSupported: Bool = true
-    /// The session id an Archive/Delete from the ⋯ menu is in flight for (the PARENT runs the
+    /// The chat an Archive/Delete from the ⋯ menu is in flight for (the PARENT runs the
     /// REST call — see `Delegate.removeSession`). Kept as the id, not a flag, so the parent
     /// can route the reply to this chat even if the #17 heal recreated the session meanwhile
-    /// (`sessionKey` no longer matches). Cleared when the parent re-injects a failure; on
+    /// (`chatID` no longer matches). Cleared when the parent re-injects a failure; on
     /// success the parent tears the slot down.
-    public var removingSessionID: String?
+    public var removingSessionID: ChatID?
     /// Both ⋯ menu items disable while a removal is in flight, so a second confirmation
     /// can't double-fire.
     public var isRemovingSession: Bool { removingSessionID != nil }
@@ -583,11 +583,11 @@ public struct ChatFeature {
         && transcript.isEmpty
     }
 
-    /// The session the composer text is saved under as a draft (#183), with the slot's
-    /// `profileName`. `nil` = no draft: a new chat with no saved session could never be
-    /// reopened to show it. Nor is one kept once the slot's profile was deleted.
-    var draftSessionID: String? {
-      isNewChatWithoutRows || isProfileDeleted ? nil : sessionKey
+    /// The chat the composer text is saved under as a draft (#183). `nil` = no draft: a new
+    /// chat with no saved session could never be reopened to show it. Nor is one kept once the
+    /// slot's profile was deleted.
+    var draftID: ChatID? {
+      isNewChatWithoutRows || isProfileDeleted ? nil : chatID
     }
 
     /// The server confirmed the delete of this slot's profile while the chat was live. Its
@@ -882,12 +882,18 @@ public struct ChatFeature {
     /// and handed to `Delegate.branchCreated` on success (so the replacement chat can
     /// carry it as `branchSeed`). Distinct from `branchSeed`, which lives on the CHILD.
     var pendingBranchSeed: BranchSeed?
-    /// The stable key this chat's session is addressed by (`storedSessionID ??
-    /// liveSessionID`) — what the parent's slot routing (push-tap dedup, re-open compare,
-    /// archive matching, push suppression) and the snapshot/anchor store key on. `nil`
-    /// until a brand-new chat's `session.create` resolves. Public (read-only) so the app
-    /// target can mirror `fillLiveChat`'s marker construction (demo mode).
+    /// The stable session id this chat is addressed by on its server (`storedSessionID ??
+    /// liveSessionID`). `nil` until a brand-new chat's `session.create` resolves. Public
+    /// (read-only) so the app target can mirror `fillLiveChat`'s marker construction (demo
+    /// mode).
     public var sessionKey: String? { storedSessionID ?? liveSessionID }
+    /// `sessionKey` on this chat's server and profile — what the parent's slot routing
+    /// (re-open compare, archive matching, status sets) and the chat store key on.
+    public var chatID: ChatID? {
+      sessionKey.map {
+        ChatID(serverID: connection.serverID, profileName: profileName, sessionID: $0)
+      }
+    }
     var streamingRowID: ChatRow.ID?
     /// The open reasoning burst reasoning deltas append to — only while it is still the LAST
     /// row; anything appended after it ends the burst.
@@ -1177,8 +1183,11 @@ public struct ChatFeature {
       // the dependency context into `State.init` (the store/preview supplies the client), which
       // only holds for this synchronous path. Do NOT copy this pattern into other feature inits;
       // everywhere else, read dependencies from the reducer (`@Dependency`), not from `init`.
+      let storedID = resumeStoredID.map {
+        ChatID(serverID: connection.serverID, profileName: profileName, sessionID: $0)
+      }
       var resolvedTranscript = transcript
-      if transcript.isEmpty, let storedID = resumeStoredID,
+      if transcript.isEmpty, let storedID,
          let snapshot = Dependency(\.chatSnapshot).wrappedValue.loadSnapshot(storedID) {
         resolvedTranscript = IdentifiedArrayOf(uniqueElements: snapshot.rows)
         self.transcript = resolvedTranscript
@@ -1190,8 +1199,8 @@ public struct ChatFeature {
       // The unsent draft (#183), on its own read: a session can have one without a cached
       // snapshot. Text passed by the caller wins. No focus request — a prefilled composer
       // never raises the keyboard.
-      if composerText.isEmpty, let storedID = resumeStoredID,
-         let draft = Dependency(\.chatSnapshot).wrappedValue.loadDraft(storedID, profileName) {
+      if composerText.isEmpty, let storedID,
+         let draft = Dependency(\.chatSnapshot).wrappedValue.loadDraft(storedID) {
         self.composerText = draft
       }
 
@@ -1624,8 +1633,8 @@ public struct ChatFeature {
     case archiveButtonTapped
     case deleteButtonTapped
     case confirmationDialog(PresentationAction<Dialog>)
-    case archiveFailed(id: String, error: RESTError)
-    case deleteFailed(id: String, error: RESTError)
+    case archiveFailed(id: ChatID, error: RESTError)
+    case deleteFailed(id: ChatID, error: RESTError)
     // Attachments (#8)
     case attachPhotosTapped
     case attachCameraTapped
@@ -1716,7 +1725,7 @@ public struct ChatFeature {
       /// session list so the row's working glow clears/sets INSTANTLY (event-driven),
       /// rather than waiting for the next poll. Always server-confirmed — never a cached
       /// guess (the SQLite `running-guess` must never start a glow on its own).
-      case runningChanged(sessionID: String, running: Bool)
+      case runningChanged(sessionID: ChatID, running: Bool)
       /// A new chat's first send (r11) stopped before any turn started — its `session.create`
       /// failed, or a pending model/effort write failed or needs confirmation. `isSending`
       /// just cleared, but there may be no session id for `runningChanged`, so the parent gets
@@ -1744,11 +1753,11 @@ public struct ChatFeature {
       public struct SessionRemoval: Equatable, Sendable {
         public enum Kind: Equatable, Sendable { case archive, delete }
         public var kind: Kind
-        public var id: String
+        public var id: ChatID
         public var connection: ServerConnection
         public var profileName: String?
 
-        public init(kind: Kind, id: String, connection: ServerConnection, profileName: String?) {
+        public init(kind: Kind, id: ChatID, connection: ServerConnection, profileName: String?) {
           self.kind = kind
           self.id = id
           self.connection = connection
@@ -1848,9 +1857,7 @@ public struct ChatFeature {
         // The ONE place a draft is cleared, whatever emptied the composer (a send, a queued
         // submit, a slash command, a landed attachment send, the user).
         Reduce { state, _ in
-          if isBlank, let key = state.sessionKey {
-            chatSnapshot.deleteDraft(key, state.profileName)
-          }
+          if isBlank, let id = state.chatID { chatSnapshot.deleteDraft(id) }
           return .none
         }
       }
@@ -3511,7 +3518,7 @@ public struct ChatFeature {
       case .confirmationDialog(.presented(.confirmArchive)):
         // Re-checked: the session state can change while the dialog is up.
         guard state.canArchiveOrDelete, !state.isRemovingSession,
-          let id = state.storedSessionID
+          state.storedSessionID != nil, let id = state.chatID
         else { return .none }
         state.removingSessionID = id
         state.errorBanner = nil
@@ -3523,7 +3530,7 @@ public struct ChatFeature {
 
       case .confirmationDialog(.presented(.confirmDelete)):
         guard state.deleteSupported, state.canArchiveOrDelete, !state.isRemovingSession,
-          let id = state.storedSessionID
+          state.storedSessionID != nil, let id = state.chatID
         else { return .none }
         state.removingSessionID = id
         state.errorBanner = nil
@@ -5055,7 +5062,7 @@ public struct ChatFeature {
     .run { [gateway, debugLog] send in
       // Pass the full auth regime: `.token` → `?token=` (byte-identical); `.cookie` mints a
       // fresh single-use ws-ticket per connect. A dead session surfaces as `.authExpired`.
-      for await frame in gateway.connect(connection.baseURL, connection.auth) {
+      for await frame in gateway.connect(connection) {
         debugLog.append(frame.event) // mirror into the app-wide debug buffer (Task 12)
         await send(.gatewayFrame(frame))
       }
@@ -6477,7 +6484,7 @@ public struct ChatFeature {
   /// could land after the clear of a send. The snapshot write is large, so it stays in an
   /// effect, and `unlessWiped` keeps one still in flight at sign-out from landing after the wipe.
   private func persistSnapshotNow(_ state: State) -> Effect<Action> {
-    guard let sessionID = state.sessionKey, !state.isUnpromptedNewChat else { return .none }
+    guard let id = state.chatID, !state.isUnpromptedNewChat else { return .none }
     saveDraft(state)
     let snapshot = ChatSnapshot(
       model: state.model,
@@ -6486,10 +6493,10 @@ public struct ChatFeature {
       updatedAt: now,
       rows: Array(state.transcript)
     )
-    let wipeCount = chatSnapshot.wipeCount()
+    let wipeCount = chatSnapshot.wipeCount(id.serverID)
     return .run { [chatSnapshot] _ in
-      chatSnapshot.unlessWiped(wipeCount) {
-        chatSnapshot.saveSnapshot(sessionID, snapshot)
+      chatSnapshot.unlessWiped(id.serverID, wipeCount) {
+        chatSnapshot.saveSnapshot(id, snapshot)
       }
     }
   }
@@ -6498,23 +6505,23 @@ public struct ChatFeature {
 
   /// Save the composer text as the session's draft (blank text removes it).
   private func saveDraft(_ state: State) {
-    guard let sessionID = state.draftSessionID else { return }
-    chatSnapshot.saveDraft(sessionID, state.profileName, state.composerText, now)
+    guard let id = state.draftID else { return }
+    chatSnapshot.saveDraft(id, state.composerText, now)
   }
 
   /// A hydrate or a #17 heal gave the slot another id: what the composer holds goes under the
   /// new one and the old key is dropped. A blank composer has nothing to move, so a draft the
   /// new session already has comes into it — the next save would erase it otherwise. A `nil`
   /// side (a new chat's first create, an id dropped before a recreate) moves nothing.
-  /// `AppFeature.moveDrafts(of:to:_:)` follows the same rule for a profile rename.
+  /// `AppFeature.moveChats(of:to:_:)` follows the same rule for a profile rename.
   private func moveDraft(from oldKey: String?, to newKey: String?, _ state: inout State) {
-    guard let oldKey, let newKey else { return }
+    guard let oldKey, newKey != nil, let id = state.chatID else { return }
     if !state.isComposerBlank {
       saveDraft(state)
-    } else if let draft = chatSnapshot.loadDraft(newKey, state.profileName) {
+    } else if let draft = chatSnapshot.loadDraft(id) {
       state.composerText = draft
     }
-    chatSnapshot.deleteDraft(oldKey, state.profileName)
+    chatSnapshot.deleteDraft(id.with(sessionID: oldKey))
   }
 
   // MARK: - Turn-start anchor (timer continuity)
@@ -6522,8 +6529,8 @@ public struct ChatFeature {
   /// The key the turn-start anchor is stored under. Mirrors the snapshot key
   /// (`storedSessionID ?? liveSessionID`) so the anchor written on submit is read back by
   /// `hydrate` (which keys on the stored id) on the next open.
-  private func anchorKey(_ state: State) -> String? {
-    state.sessionKey
+  private func anchorKey(_ state: State) -> ChatID? {
+    state.chatID
   }
 
   /// Emit `delegate(.runningChanged)` for the session list so the row's working glow

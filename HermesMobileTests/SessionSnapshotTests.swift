@@ -702,7 +702,7 @@ final class SessionSnapshotTests: SnapshotTestCase {
   /// (active "Next in 7 hr.", "Paused", "Error", "Overdue · 2 hr. ago"), plus their run
   /// sessions under upstream's `local-*` ids (the job binding is NOT in the id). The newest
   /// backup run has unseen output, so its run row carries the unread dot when expanded.
-  private func cronFixtures() -> (sessions: [Session], jobs: [CronJob], seen: [String: Int]) {
+  private func cronFixtures() -> (sessions: [Session], jobs: [CronJob], seen: [ChatID: Int]) {
     let interactive = Session(
       id: "m0", title: "Refactor the streaming parser",
       updatedAt: Date(timeIntervalSince1970: 1_749_556_800),
@@ -751,7 +751,7 @@ final class SessionSnapshotTests: SnapshotTestCase {
   /// The Cron Jobs tab hosted over `cronFixtures()` with the given cron state.
   private func cronTabHost(
     cronJobsSupported: Bool = true,
-    expandedCronJobID: String? = nil,
+    expandedCronJobID: CronJobID? = nil,
     expandedCronRuns: [Session]? = nil,
     expandedCronRunsFailed: Bool = false
   ) -> some View {

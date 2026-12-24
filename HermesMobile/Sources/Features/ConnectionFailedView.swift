@@ -179,8 +179,9 @@ struct ConnectionFailedView: View {
     store: Store(
       initialState: ConnectionFailedFeature.State(
         connection: ServerConnection(
+          serverID: .migrated,
           baseURL: URL(string: "http://mac.tailnet:9119")!,
-          token: "t"
+          auth: .token("t")
         ),
         reason: .unreachable,
         details: "GET /api/sessions: URLError -1001 timedOut"

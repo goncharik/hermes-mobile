@@ -12,7 +12,7 @@ struct SessionDateSectionTests {
   }
 
   private func entry(_ id: String, _ date: Date?, stem: String? = nil) -> SessionBranchEntry {
-    SessionBranchEntry(session: Session(id: id, updatedAt: date), branchStem: stem)
+    SessionBranchEntry(session: Session(id: .test(id), updatedAt: date), branchStem: stem)
   }
 
   private func group(_ entries: [SessionBranchEntry]) -> [SessionDateSection] {

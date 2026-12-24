@@ -117,34 +117,37 @@ public struct FilePreviewClient: Sendable {
 }
 
 public extension FilePreviewClient {
-  /// Live implementation over `URLSession`. The session and token store are injectable like
-  /// `HermesRESTClient.live`; `temporaryDirectory` is the root the per-download folders go
-  /// under (tests point it at their own scratch directory).
+  /// Live implementation over each server's `URLSession`. The transports and token stores are
+  /// injectable like `HermesRESTClient.live`; `temporaryDirectory` is the root the per-download
+  /// folders go under (tests point it at their own scratch directory).
   static func live(
-    session: URLSession = .shared,
-    tokenStore: BearerTokenStore = .shared,
+    transports: ServerTransports = .live,
+    tokenStores: BearerTokenStores = .live,
     temporaryDirectory: URL = FileManager.default.temporaryDirectory
   ) -> FilePreviewClient {
+    let session: @Sendable (ServerConnection) -> URLSession = { transports.session(for: $0.serverID) }
     let authFor: @Sendable (ServerConnection) async throws -> RequestAuth = { conn in
-      try await resolveAuth(for: conn, session: session, tokenStore: tokenStore)
+      try await resolveAuth(
+        for: conn, session: session(conn), tokenStore: tokenStores.store(for: conn.serverID)
+      )
     }
     let downloadsRoot = temporaryDirectory
       .appendingPathComponent(downloadsDirectoryName, isDirectory: true)
     return FilePreviewClient(
       readText: { conn, path, sessionID, profile in
         let url = try fsURL(conn.baseURL, "/api/fs/read-text", path: path, sessionID: sessionID, profile: profile)
-        return try await fsGet(url, auth: authFor(conn), session: session)
+        return try await fsGet(url, auth: authFor(conn), session: session(conn))
       },
       readData: { conn, path, sessionID, profile in
         let url = try fsURL(conn.baseURL, "/api/fs/read-data-url", path: path, sessionID: sessionID, profile: profile)
-        let response: DataURLResponse = try await fsGet(url, auth: authFor(conn), session: session)
+        let response: DataURLResponse = try await fsGet(url, auth: authFor(conn), session: session(conn))
         guard let parsed = DataURL.parse(response.dataUrl) else { throw RESTError.decoding }
         return FileDataRead(mimeType: parsed.mimeType, data: parsed.data)
       },
       download: { conn, path, sessionID, profile, fileName in
         downloadStream(
           conn, path: path, sessionID: sessionID, profile: profile, fileName: fileName,
-          root: downloadsRoot, authFor: authFor, session: session
+          root: downloadsRoot, authFor: authFor, session: session(conn)
         )
       },
       removeTemp: { url in

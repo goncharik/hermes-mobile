@@ -35,7 +35,7 @@ final class ChatSnapshotTests: SnapshotTestCase {
           ChatFeature()
         } withDependencies: {
           // Don't open a real socket during render.
-          $0.hermesGateway.connect = { _, _ in AsyncStream { _ in } }
+          $0.hermesGateway.connect = { _ in AsyncStream { _ in } }
           $0.continuousClock = ImmediateClock()
         }
       )
@@ -82,7 +82,7 @@ final class ChatSnapshotTests: SnapshotTestCase {
           store: Store(initialState: DemoMode.workChat) {
             ChatFeature()
           } withDependencies: {
-            $0.hermesGateway.connect = { _, _ in AsyncStream { _ in } }
+            $0.hermesGateway.connect = { _ in AsyncStream { _ in } }
             $0.continuousClock = ImmediateClock()
           }
         )
@@ -190,7 +190,7 @@ final class ChatSnapshotTests: SnapshotTestCase {
         store: Store(initialState: state) {
           ChatFeature()
         } withDependencies: {
-          $0.hermesGateway.connect = { _, _ in AsyncStream { _ in } }
+          $0.hermesGateway.connect = { _ in AsyncStream { _ in } }
           $0.continuousClock = ImmediateClock()
         }
       )
@@ -247,7 +247,7 @@ final class ChatSnapshotTests: SnapshotTestCase {
       ) {
         ChatFeature()
       } withDependencies: {
-        $0.hermesGateway.connect = { _, _ in AsyncStream { _ in } }
+        $0.hermesGateway.connect = { _ in AsyncStream { _ in } }
         $0.continuousClock = ImmediateClock()
       }
     )
@@ -276,7 +276,7 @@ final class ChatSnapshotTests: SnapshotTestCase {
       store: Store(initialState: state) {
         ChatFeature()
       } withDependencies: {
-        $0.hermesGateway.connect = { _, _ in AsyncStream { _ in } }
+        $0.hermesGateway.connect = { _ in AsyncStream { _ in } }
         $0.continuousClock = ImmediateClock()
       }
     )
@@ -304,7 +304,7 @@ final class ChatSnapshotTests: SnapshotTestCase {
       store: Store(initialState: state) {
         ChatFeature()
       } withDependencies: {
-        $0.hermesGateway.connect = { _, _ in AsyncStream { _ in } }
+        $0.hermesGateway.connect = { _ in AsyncStream { _ in } }
         $0.continuousClock = ImmediateClock()
       }
     )
@@ -332,7 +332,7 @@ final class ChatSnapshotTests: SnapshotTestCase {
       ) {
         ChatFeature()
       } withDependencies: {
-        $0.hermesGateway.connect = { _, _ in AsyncStream { _ in } }
+        $0.hermesGateway.connect = { _ in AsyncStream { _ in } }
         $0.continuousClock = ImmediateClock()
       }
     )
@@ -370,7 +370,7 @@ final class ChatSnapshotTests: SnapshotTestCase {
       ) {
         ChatFeature()
       } withDependencies: {
-        $0.hermesGateway.connect = { _, _ in AsyncStream { _ in } }
+        $0.hermesGateway.connect = { _ in AsyncStream { _ in } }
         $0.continuousClock = ImmediateClock()
       }
     )
@@ -413,7 +413,7 @@ final class ChatSnapshotTests: SnapshotTestCase {
       store: Store(initialState: state) {
         ChatFeature()
       } withDependencies: {
-        $0.hermesGateway.connect = { _, _ in AsyncStream { _ in } }
+        $0.hermesGateway.connect = { _ in AsyncStream { _ in } }
         $0.continuousClock = ImmediateClock()
       }
     )

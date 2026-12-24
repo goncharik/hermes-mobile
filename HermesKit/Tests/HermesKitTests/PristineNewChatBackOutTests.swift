@@ -24,7 +24,7 @@ struct PristineNewChatBackOutTests {
       $0.continuousClock = TestClock()
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesGateway.connect = { @Sendable _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesGateway.send = { @Sendable _, _ in .object([:]) }
     }
 

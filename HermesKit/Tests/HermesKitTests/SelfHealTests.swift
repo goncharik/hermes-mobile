@@ -363,7 +363,7 @@ struct SelfHealTests {
     let store = TestStore(initialState: healableState()) { ChatFeature() } withDependencies: {
       $0.uuid = .incrementing
       $0.chatSnapshot = .inMemory()
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         connectCalls.withValue { $0 += 1 }
         return AsyncStream { _ in }
       }

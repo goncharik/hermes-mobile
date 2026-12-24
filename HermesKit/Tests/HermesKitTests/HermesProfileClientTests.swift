@@ -157,7 +157,7 @@ struct HermesProfileClientTests {
     let sessions = try await makeClient().sessions(connection, "work", .exclude, .recent, 20, 0, .all)
     #expect(sessions.count == 1)
     let s = try #require(sessions.first)
-    #expect(s.id == "20260610_120231_afcca6")
+    #expect(s.id == .test("20260610_120231_afcca6", profile: "work"))
     #expect(s.title == "Work chat")
     #expect(s.preview == "hi")
     #expect(s.cwd == "/w")

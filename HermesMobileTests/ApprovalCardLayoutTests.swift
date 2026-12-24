@@ -1043,7 +1043,7 @@ final class ApprovalCardLayoutTests: XCTestCase {
     }
     let store = Store(initialState: state) { ChatFeature() } withDependencies: {
       // Don't open a real socket during layout.
-      $0.hermesGateway.connect = { _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { _ in AsyncStream { _ in } }
       $0.continuousClock = ImmediateClock()
     }
     let root = AnyView(

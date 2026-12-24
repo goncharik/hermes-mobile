@@ -5,21 +5,19 @@ import os
 
 // MARK: - Connection & status
 
-/// Where and how to reach a Hermes server. `auth` carries the regime (token, cookie, or
-/// bearer); the unauthenticated reachability probe (`/api/status`) goes through
-/// `status(baseURL:)` without a `ServerConnection`.
+/// Where and how to reach a Hermes server. `serverID` picks the server's `URLSession`, cookie
+/// jar and token store; `auth` carries the regime (token, cookie, or bearer). The
+/// unauthenticated reachability probe (`/api/status`) goes through `status(baseURL:)` without
+/// a `ServerConnection`.
 public struct ServerConnection: Equatable, Sendable {
+  public let serverID: ServerID
   public var baseURL: URL
   public var auth: AuthSession
 
-  public init(baseURL: URL, auth: AuthSession) {
+  public init(serverID: ServerID, baseURL: URL, auth: AuthSession) {
+    self.serverID = serverID
     self.baseURL = baseURL
     self.auth = auth
-  }
-
-  /// Convenience for the common token-mode case so existing call sites stay byte-identical.
-  public init(baseURL: URL, token: String) {
-    self.init(baseURL: baseURL, auth: .token(token))
   }
 
   /// The session token when authenticating in `.token` mode; `nil` in `.cookie` mode (which
@@ -388,33 +386,38 @@ public struct HermesRESTClient: Sendable {
 }
 
 public extension HermesRESTClient {
-  /// Live implementation over `URLSession`. The session is injectable so tests can
-  /// supply a `URLProtocol` mock; `tokenStore` is injectable so bearer tests get their own
-  /// store instead of the process-wide one.
+  /// Live implementation over each server's `URLSession`. `transports` is injectable so tests
+  /// can supply a `URLProtocol` mock; `tokenStores` so bearer tests get their own stores
+  /// instead of the process-wide ones. An endpoint that takes only a `baseURL` runs before a
+  /// server exists and uses `transports.probe`.
   static func live(
-    session: URLSession = .shared,
-    tokenStore: BearerTokenStore = .shared
+    transports: ServerTransports = .live,
+    tokenStores: BearerTokenStores = .live
   ) -> HermesRESTClient {
-    // A dedicated session for password login so captured cookies live in their own jar,
-    // isolated from `.shared`. Inherits the injected session's `protocolClasses` so test
-    // mocks still intercept; gets a fresh `HTTPCookieStorage` and accepts all cookies.
-    let cookieSession = makeCookieSession(from: session)
+    let probe = transports.probe
+    // A dedicated session for password login so captured cookies stay out of every server's
+    // jar until the login is accepted. Inherits the injected session's `protocolClasses` so
+    // test mocks still intercept.
+    let cookieSession = makeCookieSession(from: probe)
+    let session: @Sendable (ServerConnection) -> URLSession = { transports.session(for: $0.serverID) }
     // One resolution point for the regime → header mapping. For `.bearer` this is where a
     // near-expiry token gets refreshed (single-flight, inside the store) before the call.
     let authFor: @Sendable (ServerConnection) async throws -> RequestAuth = { conn in
-      try await resolveAuth(for: conn, session: session, tokenStore: tokenStore)
+      try await resolveAuth(
+        for: conn, session: session(conn), tokenStore: tokenStores.store(for: conn.serverID)
+      )
     }
     return HermesRESTClient(
       status: { baseURL in
-        try await get(makeURL(baseURL, "/api/status"), auth: .none, session: session)
+        try await get(makeURL(baseURL, "/api/status"), auth: .none, session: probe)
       },
       probeStatus: { baseURL in
-        await HermesKit.probeStatus(baseURL: baseURL, session: session)
+        await HermesKit.probeStatus(baseURL: baseURL, session: probe)
       },
       authProviders: { baseURL in
         do {
           let response: AuthProvidersResponse = try await get(
-            makeURL(baseURL, "/api/auth/providers"), auth: .none, session: session
+            makeURL(baseURL, "/api/auth/providers"), auth: .none, session: probe
           )
           return response.providers
         } catch RESTError.notFound {
@@ -431,12 +434,12 @@ public extension HermesRESTClient {
       nativeTokenExchange: { baseURL, code, verifier in
         // `HermesKit.` disambiguates the free function from the property being initialized.
         try await HermesKit.nativeTokenExchange(
-          baseURL: baseURL, code: code, verifier: verifier, session: session
+          baseURL: baseURL, code: code, verifier: verifier, session: probe
         )
       },
       nativeRefresh: { baseURL, expiring in
         try await HermesKit.nativeRefresh(
-          baseURL: baseURL, expiring: expiring, session: session
+          baseURL: baseURL, expiring: expiring, session: probe
         )
       },
       logout: { conn in
@@ -451,7 +454,7 @@ public extension HermesRESTClient {
         do {
           let url = try makeURL(conn.baseURL, "/auth/logout")
           try await send(
-            url, method: "POST", body: Data("{}".utf8), auth: authFor(conn), session: session
+            url, method: "POST", body: Data("{}".utf8), auth: authFor(conn), session: session(conn)
           )
         } catch {
           authLog.info("POST /auth/logout failed (best-effort, ignored): \(error)")
@@ -465,8 +468,8 @@ public extension HermesRESTClient {
           // Without it the server lists untouched new chats (and marks them active) — #213.
           .init(name: "min_messages", value: "1"),
         ] + source.queryItems)
-        let response: SessionsResponse = try await get(url, auth: authFor(conn), session: session)
-        return response.sessions.map(\.asSession)
+        let response: SessionsResponse = try await get(url, auth: authFor(conn), session: session(conn))
+        return response.sessions.map { $0.session(on: conn.serverID, profile: nil) }
       },
       validateConnection: { conn in
         // `get` minus its transport funnel, so the raw `URLError` reaches `ConnectionFailure`.
@@ -478,7 +481,7 @@ public extension HermesRESTClient {
           ])
           var request = URLRequest(url: url)
           try await authFor(conn).apply(to: &request)
-          let (data, response) = try await session.data(for: request)
+          let (data, response) = try await session(conn).data(for: request)
           try validate(response, data: data)
           do {
             _ = try JSONDecoder().decode(SessionsResponse.self, from: data)
@@ -496,15 +499,15 @@ public extension HermesRESTClient {
           .init(name: "order", value: SessionOrder.recent.rawValue),
           .init(name: "archived", value: "only"),
         ])
-        let response: SessionsResponse = try await get(url, auth: authFor(conn), session: session)
-        return response.sessions.map(\.asSession)
+        let response: SessionsResponse = try await get(url, auth: authFor(conn), session: session(conn))
+        return response.sessions.map { $0.session(on: conn.serverID, profile: nil) }
       },
       search: { conn, query, profile in
         let items = [URLQueryItem(name: "q", value: query)]
           + (profile.map { [URLQueryItem(name: "profile", value: $0)] } ?? [])
         let url = try makeURL(conn.baseURL, "/api/sessions/search", query: items)
-        let response: SearchResponse = try await get(url, auth: authFor(conn), session: session)
-        return response.results.map(\.asSession)
+        let response: SearchResponse = try await get(url, auth: authFor(conn), session: session(conn))
+        return response.results.map { $0.session(on: conn.serverID, profile: profile) }
       },
       // Every session write goes through `mutateSession` (fenced on v0.22.1+ agents, see its
       // doc). Interpolate the RAW id — `makeURL` percent-encodes `comps.path`, so
@@ -512,26 +515,26 @@ public extension HermesRESTClient {
       archive: { conn, id, archived, profile in
         try await mutateSession(
           conn.baseURL, id: id, profile: profile, method: "PATCH",
-          payload: ["archived": archived], auth: authFor(conn), session: session
+          payload: ["archived": archived], auth: authFor(conn), session: session(conn)
         )
       },
       setUnread: { conn, id, unread, profile in
         try await mutateSession(
           conn.baseURL, id: id, profile: profile, method: "PATCH",
-          payload: ["unread": unread], auth: authFor(conn), session: session
+          payload: ["unread": unread], auth: authFor(conn), session: session(conn)
         )
       },
       setPinned: { conn, id, pinned, profile in
         try await mutateSession(
           conn.baseURL, id: id, profile: profile, method: "PATCH",
-          payload: ["pinned": pinned], auth: authFor(conn), session: session
+          payload: ["pinned": pinned], auth: authFor(conn), session: session(conn)
         )
       },
       rename: { conn, id, title, profile in
         // An empty string clears the title server-side.
         try await mutateSession(
           conn.baseURL, id: id, profile: profile, method: "PATCH",
-          payload: ["title": title], auth: authFor(conn), session: session
+          payload: ["title": title], auth: authFor(conn), session: session(conn)
         )
       },
       deleteSession: { conn, id, profile in
@@ -541,7 +544,7 @@ public extension HermesRESTClient {
         // `.server(status: 405, …)` — the missing-endpoint verdict.
         try await mutateSession(
           conn.baseURL, id: id, profile: profile, method: "DELETE",
-          payload: nil, auth: authFor(conn), session: session
+          payload: nil, auth: authFor(conn), session: session(conn)
         )
       },
       transcribe: { conn, dataURL, mimeType in
@@ -550,7 +553,7 @@ public extension HermesRESTClient {
         if let mimeType { payload["mime_type"] = mimeType }
         let body = try JSONSerialization.data(withJSONObject: payload)
         let response: TranscriptionResponse = try await postJSON(
-          url, body: body, auth: authFor(conn), session: session
+          url, body: body, auth: authFor(conn), session: session(conn)
         )
         guard response.ok, let transcript = response.transcript else {
           throw RESTError.transcriptionFailed(response.error ?? "")
@@ -562,7 +565,7 @@ public extension HermesRESTClient {
         let url = try makeURL(conn.baseURL, "/api/audio/speak", query: query)
         let body = try JSONSerialization.data(withJSONObject: ["text": text])
         let response: SpeakResponse = try await postJSON(
-          url, body: body, auth: authFor(conn), session: session,
+          url, body: body, auth: authFor(conn), session: session(conn),
           timeout: HermesRESTClient.speakTimeout(forCharacterCount: text.count),
           notFoundMeansNoRoute: true
         )
@@ -587,19 +590,19 @@ public extension HermesRESTClient {
         ] as [String: Any])
         // 404 → `RESTError.notFound` (plugin not installed); the caller capability-gates.
         // The response body carries nothing the app needs (no secret), so we discard it.
-        try await send(url, method: "POST", body: body, auth: authFor(conn), session: session)
+        try await send(url, method: "POST", body: body, auth: authFor(conn), session: session(conn))
       },
       unregisterPush: { conn, deviceToken in
         let url = try makeURL(conn.baseURL, "/api/plugins/hermes-push/unregister")
         let body = try JSONSerialization.data(withJSONObject: ["device_token": deviceToken])
         // 404 → `RESTError.notFound` (plugin not installed); the caller capability-gates.
-        try await send(url, method: "POST", body: body, auth: authFor(conn), session: session)
+        try await send(url, method: "POST", body: body, auth: authFor(conn), session: session(conn))
       },
       sendTestPush: { conn in
         let url = try makeURL(conn.baseURL, "/api/plugins/hermes-push/test")
         // No body needed — the plugin looks up the caller's registered device(s).
         // 404 → `RESTError.notFound` (plugin not installed); the caller capability-gates.
-        try await send(url, method: "POST", body: Data("{}".utf8), auth: authFor(conn), session: session)
+        try await send(url, method: "POST", body: Data("{}".utf8), auth: authFor(conn), session: session(conn))
       },
       cronJobs: { conn, profile in
         // `nil` profile omits the param entirely — the server then aggregates all profiles
@@ -608,45 +611,46 @@ public extension HermesRESTClient {
         let url = try makeURL(conn.baseURL, "/api/cron/jobs", query: query)
         // The caller reads `.notFound` as "no cron API", so an unknown `?profile=` (a rename
         // in progress) must not look like one.
-        return try await get(
-          url, auth: authFor(conn), session: session, notFoundMeansNoRoute: true
+        let response: [CronJobDTO] = try await get(
+          url, auth: authFor(conn), session: session(conn), notFoundMeansNoRoute: true
         )
+        return response.map { $0.job(on: conn.serverID, profile: profile) }
       },
       triggerCronJob: { conn, id, profile in
         try await cronJobAction(
           conn, id: id, action: "trigger", profile: profile,
-          auth: authFor(conn), session: session
+          auth: authFor(conn), session: session(conn)
         )
       },
       pauseCronJob: { conn, id, profile in
         try await cronJobAction(
           conn, id: id, action: "pause", profile: profile,
-          auth: authFor(conn), session: session
+          auth: authFor(conn), session: session(conn)
         )
       },
       resumeCronJob: { conn, id, profile in
         try await cronJobAction(
           conn, id: id, action: "resume", profile: profile,
-          auth: authFor(conn), session: session
+          auth: authFor(conn), session: session(conn)
         )
       },
       deleteCronJob: { conn, id, profile in
         let query = profile.map { [URLQueryItem(name: "profile", value: $0)] } ?? []
         let url = try makeURL(conn.baseURL, "/api/cron/jobs/\(id)", query: query)
-        try await send(url, method: "DELETE", body: nil, auth: authFor(conn), session: session)
+        try await send(url, method: "DELETE", body: nil, auth: authFor(conn), session: session(conn))
       },
       cronJobRuns: { conn, id, profile, limit in
         var query = [URLQueryItem(name: "limit", value: String(limit))]
         if let profile { query.append(URLQueryItem(name: "profile", value: profile)) }
         let url = try makeURL(conn.baseURL, "/api/cron/jobs/\(id)/runs", query: query)
-        let response: CronRunsResponse = try await get(url, auth: authFor(conn), session: session)
-        return response.runs
+        let response: CronRunsResponse = try await get(url, auth: authFor(conn), session: session(conn))
+        return response.runs.map { $0.session(on: conn.serverID, profile: profile) }
       },
       pushPluginStatus: { conn in
-        await fetchPushPluginInfo(conn, authFor: authFor, session: session).status
+        await fetchPushPluginInfo(conn, authFor: authFor, session: session(conn)).status
       },
       pushPluginInfo: { conn in
-        await fetchPushPluginInfo(conn, authFor: authFor, session: session)
+        await fetchPushPluginInfo(conn, authFor: authFor, session: session(conn))
       },
       updatePushPlugin: { conn in
         // The plugin name is a fixed literal, but it still rides in the path — percent-encode
@@ -655,7 +659,7 @@ public extension HermesRESTClient {
           .addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? PushSetup.pluginName
         let url = try makeURL(conn.baseURL, "/api/dashboard/agent-plugins/\(encoded)/update")
         let response: PluginUpdateResponse = try await postJSON(
-          url, body: Data("{}".utf8), auth: authFor(conn), session: session
+          url, body: Data("{}".utf8), auth: authFor(conn), session: session(conn)
         )
         // The agent answers 400 (→ `RESTError.server` with `detail`) for a real failure, so a
         // 2xx `{"ok": false}` shouldn't happen. Treat it as a failure anyway rather than
@@ -670,12 +674,12 @@ public extension HermesRESTClient {
         let url = try makeURL(conn.baseURL, "/api/hermes/update/check", query: [
           URLQueryItem(name: "force", value: "true")
         ])
-        return try await get(url, auth: authFor(conn), session: session)
+        return try await get(url, auth: authFor(conn), session: session(conn))
       },
       startAgentUpdate: { conn in
         let url = try makeURL(conn.baseURL, "/api/hermes/update")
         let response: AgentUpdateStartResponse = try await postJSON(
-          url, body: Data("{}".utf8), auth: authFor(conn), session: session
+          url, body: Data("{}".utf8), auth: authFor(conn), session: session(conn)
         )
         // A refusal (commit build, docker/nix/apt install, externally managed runtime) is a
         // 2xx `{ok:false, message}` — a failure, never an accepted update.
@@ -690,7 +694,7 @@ public extension HermesRESTClient {
         let url = try makeURL(conn.baseURL, "/api/actions/hermes-update/status", query: [
           URLQueryItem(name: "lines", value: "1")
         ])
-        return try await get(url, auth: authFor(conn), session: session)
+        return try await get(url, auth: authFor(conn), session: session(conn))
       }
     )
   }
@@ -753,9 +757,9 @@ private let authLog = Logger(subsystem: "me.honcharenko.HermesKit", category: "a
 // (e.g. `HermesProfileClient`) can reuse the exact same request/decoding/validation
 // path rather than duplicating it.
 
-/// Build a dedicated `URLSession` for password login with its own cookie jar so captured
-/// cookies never bleed into `.shared`. Inherits the source session's `protocolClasses`
-/// (so test mocks still intercept) and accepts all cookies.
+/// Build a dedicated `URLSession` for password login whose jar no server shares: `login` reads
+/// the cookies from the response, and no attempt sends an earlier one's. Inherits the source
+/// session's `protocolClasses` (so test mocks still intercept).
 func makeCookieSession(from source: URLSession) -> URLSession {
   let config = URLSessionConfiguration.ephemeral
   config.protocolClasses = source.configuration.protocolClasses
@@ -1216,13 +1220,13 @@ private struct SessionsResponse: Decodable {
 /// through `SessionListDTO`: a row that fails (a script-only `cron_output` row without an `id`)
 /// is dropped instead of failing the whole list. A missing `runs` key yields `[]`.
 private struct CronRunsResponse: Decodable {
-  let runs: [Session]
+  let runs: [SessionListDTO]
 
   enum CodingKeys: String, CodingKey { case runs }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
-    runs = (try c.decodeIfPresent([LenientRow].self, forKey: .runs) ?? []).compactMap { $0.dto?.asSession }
+    runs = (try c.decodeIfPresent([LenientRow].self, forKey: .runs) ?? []).compactMap(\.dto)
   }
 
   /// Swallows a single row's decoding failure so the array decode carries on past it.
@@ -1293,9 +1297,10 @@ struct SessionListDTO: Decodable {
     case branchedFrom = "_branched_from"
   }
 
-  var asSession: Session {
+  /// The row as asked for: `profile` is the scope of the request (`nil` = none sent).
+  func session(on server: ServerID, profile: String?) -> Session {
     Session(
-      id: id,
+      id: ChatID(serverID: server, profileName: profile, sessionID: id),
       title: title?.nonEmpty,
       updatedAt: (lastActive ?? startedAt).map { Date(timeIntervalSince1970: $0) },
       preview: preview?.nonEmpty,
@@ -1332,9 +1337,9 @@ private struct SearchResultDTO: Decodable {
     case sessionStarted = "session_started"
   }
 
-  var asSession: Session {
+  func session(on server: ServerID, profile: String?) -> Session {
     Session(
-      id: sessionID,
+      id: ChatID(serverID: server, profileName: profile, sessionID: sessionID),
       title: nil,
       updatedAt: sessionStarted.map { Date(timeIntervalSince1970: $0) },
       preview: snippet?.nonEmpty,

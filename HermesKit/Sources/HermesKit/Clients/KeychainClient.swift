@@ -3,38 +3,47 @@ import DependenciesMacros
 import Foundation
 import Security
 
-/// Stores the Hermes auth session (a bare token in `.token` mode, or the cookie payload +
-/// username in `.cookie` mode). Live implementation backs onto the iOS Keychain; an
-/// in-memory variant is used for previews and feature tests.
+/// What reading one Keychain item said. "Not there" and "could not be read" are different
+/// answers: the first means signed out, the second (a locked or failing Keychain) says nothing
+/// about the sign-in and must be retried, never treated as a sign-out.
+public enum KeychainRead: Equatable, Sendable {
+  case found(AuthSession)
+  case notFound
+  case unreadable(OSStatus)
+
+  /// The stored session; `nil` for both other answers.
+  public var session: AuthSession? {
+    if case let .found(session) = self { return session }
+    return nil
+  }
+}
+
+/// Stores the Hermes auth session of each server: a bare token in `.token` mode, the cookie
+/// payload + username in `.cookie` mode, or the token pair in `.bearer` mode. Live
+/// implementation backs onto the iOS Keychain; an in-memory variant is used for previews and
+/// feature tests.
 ///
-/// The session is persisted as a JSON-encoded `AuthSession` under a single Keychain item.
-/// `loadSession`/`saveSession`/`deleteSession` are the full-session API; the `…Token`
-/// closures are thin token-mode shims (kept as first-class dependency endpoints so the
-/// existing token-mode call sites and their test overrides stay unchanged).
+/// A session is persisted as a JSON-encoded `AuthSession`, one Keychain item per `ServerID`.
 @DependencyClient
 public struct KeychainClient: Sendable {
-  /// Load the full persisted session. For a `.cookie` session this also rehydrates the
-  /// captured cookies into the supplied `HTTPCookieStorage` so the REST/WS transports pick
-  /// them up on a fresh launch.
-  public var loadSession: @Sendable (_ storage: HTTPCookieStorage) -> AuthSession? = { _ in nil }
-  /// Persist the full session (token payload, or cookie jar + username).
-  public var saveSession: @Sendable (_ session: AuthSession) throws -> Void
-  /// Clear the persisted session. The live implementation also flushes any gated-session
-  /// cookies rehydrated into `HTTPCookieStorage.shared` (used by the REST/WS transports) so
-  /// no stale cookie outlives logout — call this, not `deleteToken`, on logout.
-  public var deleteSession: @Sendable () throws -> Void
-  /// Activate a freshly-captured `.cookie` session by rehydrating its cookies into
-  /// `HTTPCookieStorage.shared` — the jar the live REST/WS transports read. Call this right
-  /// after `passwordLogin` (BEFORE the first authenticated REST call): the login cookies are
-  /// otherwise captured only in an isolated jar, so `.shared` stays empty and authenticated
-  /// REST calls 401 until the next launch (when `loadSession` rehydrates). Flushes any prior
-  /// shared cookies first so a user-switch / re-auth can't mix old and new jars.
-  public var activateCookieSession: @Sendable (_ session: CookieSession) -> Void = { _ in }
+  /// Load one server's session. For a `.cookie` session this also fills the server's cookie
+  /// jar (`ServerTransports`), so its requests authenticate on a fresh launch.
+  public var loadSession: @Sendable (_ server: ServerID) -> KeychainRead = { _ in .notFound }
+  /// Persist one server's full session (token payload, or cookies + username).
+  public var saveSession: @Sendable (_ server: ServerID, _ session: AuthSession) throws -> Void
+  /// Clear one server's session. The live implementation also empties the server's cookie jar,
+  /// so no stale cookie outlives the logout.
+  public var deleteSession: @Sendable (_ server: ServerID) throws -> Void
+  /// Put a freshly-captured `.cookie` session into the server's jar. Call this right after
+  /// `passwordLogin` (BEFORE the first authenticated REST call): the login cookies are captured
+  /// in an isolated jar, so authenticated calls would otherwise 401 until the next launch.
+  /// Replaces what the jar held, so a user switch can't mix old and new cookies.
+  public var activateCookieSession:
+    @Sendable (_ server: ServerID, _ session: CookieSession) -> Void = { _, _ in }
 
-  // Token-mode shims — retained as dependency endpoints for byte-identical token behaviour.
-  public var loadToken: @Sendable () -> String? = { nil }
-  public var saveToken: @Sendable (_ token: String) throws -> Void
-  public var deleteToken: @Sendable () throws -> Void
+  /// The one item an install had before the server list (`ServerMigration` moves it).
+  public var loadLegacySession: @Sendable () -> KeychainRead = { .notFound }
+  public var deleteLegacySession: @Sendable () throws -> Void
 }
 
 public enum KeychainError: Error, Equatable, Sendable {
@@ -42,127 +51,111 @@ public enum KeychainError: Error, Equatable, Sendable {
 }
 
 public extension KeychainClient {
-  /// Keychain-backed implementation (generic password item).
+  /// Keychain-backed implementation (generic password items).
   static func live(
     service: String = "dev.honcharenko.HermesMobile",
-    account: String = "session-token"
+    transports: ServerTransports = .live
   ) -> KeychainClient {
     // Capture only the Sendable strings; build the (non-Sendable) query dicts inside
     // each closure so nothing non-Sendable crosses the @Sendable boundary.
-    @Sendable func load(_ storage: HTTPCookieStorage) -> AuthSession? {
-      let query: [String: Any] = [
+    @Sendable func identity(_ account: String) -> [String: Any] {
+      [
         kSecClass as String: kSecClassGenericPassword,
         kSecAttrService as String: service,
         kSecAttrAccount as String: account,
-        kSecReturnData as String: true,
-        kSecMatchLimit as String: kSecMatchLimitOne,
       ]
-      var item: CFTypeRef?
-      guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
-            let data = item as? Data
-      else { return nil }
-      guard let session = decodeSession(data) else { return nil }
-      rehydrate(session, into: storage)
-      return session
     }
-    @Sendable func save(_ session: AuthSession) throws {
+    @Sendable func load(_ account: String) -> KeychainRead {
+      var query = identity(account)
+      query[kSecReturnData as String] = true
+      query[kSecMatchLimit as String] = kSecMatchLimitOne
+      var item: CFTypeRef?
+      let status = SecItemCopyMatching(query as CFDictionary, &item)
+      switch status {
+      case errSecSuccess: return decodeSession(item as? Data)
+      case errSecItemNotFound: return .notFound
+      default: return .unreadable(status)
+      }
+    }
+    @Sendable func save(_ account: String, _ session: AuthSession) throws {
       let data = try JSONEncoder().encode(session)
-      let identity: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: service,
-        kSecAttrAccount as String: account,
-      ]
-      SecItemDelete(identity as CFDictionary) // upsert: clear any existing item first
-      var add = identity
+      // Update in place, so a failed write never costs the item that was there.
+      let updated = SecItemUpdate(
+        identity(account) as CFDictionary, [kSecValueData as String: data] as CFDictionary
+      )
+      if updated == errSecSuccess { return }
+      guard updated == errSecItemNotFound else { throw KeychainError.unhandled(updated) }
+      var add = identity(account)
       add[kSecValueData as String] = data
       add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-      let status = SecItemAdd(add as CFDictionary, nil)
-      guard status == errSecSuccess else { throw KeychainError.unhandled(status) }
+      let added = SecItemAdd(add as CFDictionary, nil)
+      guard added == errSecSuccess else { throw KeychainError.unhandled(added) }
     }
-    @Sendable func delete() throws {
-      let identity: [String: Any] = [
-        kSecClass as String: kSecClassGenericPassword,
-        kSecAttrService as String: service,
-        kSecAttrAccount as String: account,
-      ]
-      let status = SecItemDelete(identity as CFDictionary)
+    @Sendable func delete(_ account: String) throws {
+      let status = SecItemDelete(identity(account) as CFDictionary)
       guard status == errSecSuccess || status == errSecItemNotFound else {
         throw KeychainError.unhandled(status)
       }
-      // Flush gated-session cookies rehydrated into the shared jar (where the REST/WS live
-      // transports read them) so logout leaves nothing behind for the next user.
-      clearSharedCookies()
     }
     return KeychainClient(
-      loadSession: { load($0) },
-      saveSession: { try save($0) },
-      deleteSession: { try delete() },
-      activateCookieSession: { activateSharedCookieSession($0) },
-      loadToken: { load(.shared)?.token },
-      saveToken: { try save(.token($0)) },
-      deleteToken: { try delete() }
+      loadSession: { server in
+        let read = load(account(of: server))
+        if case let .found(.cookie(session)) = read { transports.activate(session, for: server) }
+        return read
+      },
+      saveSession: { try save(account(of: $0), $1) },
+      deleteSession: { server in
+        // The jar goes first: a failing Keychain must not leave live cookies behind.
+        transports.flushCookies(of: server)
+        try delete(account(of: server))
+      },
+      activateCookieSession: { transports.activate($1, for: $0) },
+      loadLegacySession: { load(legacyAccount) },
+      deleteLegacySession: { try delete(legacyAccount) }
     )
   }
 
-  /// Deterministic in-memory store for previews and tests.
-  static func inMemory() -> KeychainClient {
-    let box = SessionBox()
-    @Sendable func load(_ storage: HTTPCookieStorage) -> AuthSession? {
-      guard let session = box.get() else { return nil }
-      rehydrate(session, into: storage)
-      return session
-    }
+  /// Deterministic in-memory store for previews and tests. `legacyItem` is the raw data of the
+  /// pre-server-list item. Cookies go only into the `transports` a test hands over.
+  static func inMemory(
+    legacyItem: Data? = nil, transports: ServerTransports? = nil
+  ) -> KeychainClient {
+    let sessions = LockIsolated<[ServerID: AuthSession]>([:])
+    let legacy = LockIsolated(legacyItem)
     return KeychainClient(
-      loadSession: { load($0) },
-      saveSession: { box.set($0) },
-      deleteSession: { box.set(nil) },
-      // No-op for the in-memory variant: feature tests don't drive the live `.shared` jar, and
-      // mutating the process-global jar here would race across parallel suites. Tests that
-      // need to assert activation override this endpoint with a spy.
-      activateCookieSession: { _ in },
-      loadToken: { box.get()?.token },
-      saveToken: { box.set(.token($0)) },
-      deleteToken: { box.set(nil) }
+      loadSession: { server in
+        guard let session = sessions.value[server] else { return .notFound }
+        if case let .cookie(cookies) = session { transports?.activate(cookies, for: server) }
+        return .found(session)
+      },
+      saveSession: { server, session in sessions.withValue { $0[server] = session } },
+      deleteSession: { server in
+        transports?.flushCookies(of: server)
+        sessions.withValue { $0[server] = nil }
+      },
+      activateCookieSession: { transports?.activate($1, for: $0) },
+      loadLegacySession: { legacy.value.map { decodeSession($0) } ?? .notFound },
+      deleteLegacySession: { legacy.setValue(nil) }
     )
   }
 }
 
-/// Rehydrate a freshly-captured `.cookie` session into `HTTPCookieStorage.shared` (flushing
-/// any prior cookies first) so the live REST/WS transports authenticate immediately after an
-/// in-app login — not just on the next launch.
-func activateSharedCookieSession(_ session: CookieSession) {
-  clearSharedCookies()
-  rehydrate(.cookie(session), into: .shared)
-}
+private let legacyAccount = "session-token"
 
-/// Remove every cookie from `HTTPCookieStorage.shared` — the jar the live REST/WS transports
-/// read (and into which a `.cookie` session is rehydrated). Called on session deletion so a
-/// gated logout leaves no cookie behind. (We own the shared jar in this app — no third-party
-/// cookies share it — so clearing all of them is safe and avoids domain-matching guesswork.)
-func clearSharedCookies() {
-  let storage = HTTPCookieStorage.shared
-  for cookie in storage.cookies ?? [] { storage.deleteCookie(cookie) }
-}
+private func account(of server: ServerID) -> String { "server-session.\(server.rawValue)" }
 
 /// Decode a persisted `AuthSession`. Falls back to treating a legacy raw-string payload
 /// (a bare token written by older builds) as `.token` so existing installs keep working.
-private func decodeSession(_ data: Data) -> AuthSession? {
+/// Data that is neither is unreadable, not absent: something is stored there.
+private func decodeSession(_ data: Data?) -> KeychainRead {
+  guard let data else { return .unreadable(errSecDecode) }
   if let session = try? JSONDecoder().decode(AuthSession.self, from: data) {
-    return session
+    return .found(session)
   }
   if let token = String(data: data, encoding: .utf8), !token.isEmpty {
-    return .token(token)
+    return .found(.token(token))
   }
-  return nil
-}
-
-/// Rehydrate a `.cookie` session's cookies into the cookie storage so the transports
-/// authenticate on a fresh launch. `.token` sessions need no cookie work.
-private func rehydrate(_ session: AuthSession, into storage: HTTPCookieStorage) {
-  guard case let .cookie(cookieSession) = session else { return }
-  for cookie in cookieSession.cookies.compactMap(\.httpCookie) {
-    storage.setCookie(cookie)
-  }
+  return .unreadable(errSecDecode)
 }
 
 extension KeychainClient: DependencyKey {
@@ -176,12 +169,4 @@ public extension DependencyValues {
     get { self[KeychainClient.self] }
     set { self[KeychainClient.self] = newValue }
   }
-}
-
-/// Lock-guarded box backing the in-memory keychain.
-private final class SessionBox: @unchecked Sendable {
-  private let lock = NSLock()
-  private var value: AuthSession?
-  func get() -> AuthSession? { lock.withLock { value } }
-  func set(_ newValue: AuthSession?) { lock.withLock { value = newValue } }
 }

@@ -1,10 +1,12 @@
 import Foundation
 
 /// A cron job as returned by `GET /api/cron/jobs` (present on hermes-agent v0.16+).
-/// Decoded leniently — only `id` is required; unknown fields and unknown `state`
-/// strings pass through untouched so a newer agent never crashes the list.
-public struct CronJob: Equatable, Sendable, Identifiable, Decodable {
-  public var id: String
+/// Decoding goes through `CronJobDTO`; unknown `state` strings pass through untouched.
+public struct CronJob: Equatable, Sendable, Identifiable {
+  /// Server + profile + job id. The client that fetched the job fills it in.
+  public var id: CronJobID
+  /// The job's id on its server, used by REST paths.
+  public var jobID: String { id.jobID }
   public var name: String?
   public var prompt: String?
   /// Human-readable schedule (`schedule_display`, e.g. "every day at 09:00").
@@ -20,7 +22,7 @@ public struct CronJob: Equatable, Sendable, Identifiable, Decodable {
   public var profile: String?
 
   public init(
-    id: String,
+    id: CronJobID,
     name: String? = nil,
     prompt: String? = nil,
     scheduleDisplay: String? = nil,
@@ -43,30 +45,6 @@ public struct CronJob: Equatable, Sendable, Identifiable, Decodable {
     self.profile = profile
   }
 
-  enum CodingKeys: String, CodingKey {
-    case id, name, prompt, enabled, state, profile
-    case scheduleDisplay = "schedule_display"
-    case nextRunAt = "next_run_at"
-    case lastRunAt = "last_run_at"
-    case lastStatus = "last_status"
-  }
-
-  public init(from decoder: Decoder) throws {
-    let c = try decoder.container(keyedBy: CodingKeys.self)
-    id = (try? c.decode(String.self, forKey: .id)) ?? ""
-    name = try? c.decodeIfPresent(String.self, forKey: .name)
-    prompt = try? c.decodeIfPresent(String.self, forKey: .prompt)
-    scheduleDisplay = try? c.decodeIfPresent(String.self, forKey: .scheduleDisplay)
-    enabled = try? c.decodeIfPresent(Bool.self, forKey: .enabled)
-    state = try? c.decodeIfPresent(String.self, forKey: .state)
-    // Run timestamps are Python `datetime.isoformat()` strings (offset-aware, with or
-    // without fractional seconds); an unparseable value degrades to nil, never throws.
-    nextRunAt = Self.parseISODate((try? c.decodeIfPresent(String.self, forKey: .nextRunAt)) ?? nil)
-    lastRunAt = Self.parseISODate((try? c.decodeIfPresent(String.self, forKey: .lastRunAt)) ?? nil)
-    lastStatus = try? c.decodeIfPresent(String.self, forKey: .lastStatus)
-    profile = try? c.decodeIfPresent(String.self, forKey: .profile)
-  }
-
   /// Human label: name → 60-char prompt clip → id (mirrors the desktop's `jobTitle`
   /// fallback chain so the two clients never label a job differently).
   public var title: String {
@@ -74,7 +52,7 @@ public struct CronJob: Equatable, Sendable, Identifiable, Decodable {
     if let prompt = prompt?.trimmedNonEmpty {
       return prompt.count > 60 ? String(prompt.prefix(60)) + "…" : prompt
     }
-    return id
+    return jobID
   }
 
   /// Effective lifecycle state: the explicit `state` wins; otherwise inferred from the
@@ -153,6 +131,57 @@ public struct CronJob: Equatable, Sendable, Identifiable, Decodable {
       return ("Next \(label)", false)
     }
     return scheduleDisplay?.trimmedNonEmpty.map { ($0, false) }
+  }
+
+}
+
+/// The wire form of a cron job, without the identity only the caller knows. Decoded leniently —
+/// every field degrades on its own — so a newer agent never crashes the list.
+struct CronJobDTO: Decodable {
+  let id: String
+  let name: String?
+  let prompt: String?
+  let scheduleDisplay: String?
+  let enabled: Bool?
+  let state: String?
+  let nextRunAt: Date?
+  let lastRunAt: Date?
+  let lastStatus: String?
+  let profile: String?
+
+  enum CodingKeys: String, CodingKey {
+    case id, name, prompt, enabled, state, profile
+    case scheduleDisplay = "schedule_display"
+    case nextRunAt = "next_run_at"
+    case lastRunAt = "last_run_at"
+    case lastStatus = "last_status"
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    id = (try? c.decode(String.self, forKey: .id)) ?? ""
+    name = try? c.decodeIfPresent(String.self, forKey: .name)
+    prompt = try? c.decodeIfPresent(String.self, forKey: .prompt)
+    scheduleDisplay = try? c.decodeIfPresent(String.self, forKey: .scheduleDisplay)
+    enabled = try? c.decodeIfPresent(Bool.self, forKey: .enabled)
+    state = try? c.decodeIfPresent(String.self, forKey: .state)
+    // Run timestamps are Python `datetime.isoformat()` strings (offset-aware, with or
+    // without fractional seconds); an unparseable value degrades to nil, never throws.
+    nextRunAt = Self.parseISODate((try? c.decodeIfPresent(String.self, forKey: .nextRunAt)) ?? nil)
+    lastRunAt = Self.parseISODate((try? c.decodeIfPresent(String.self, forKey: .lastRunAt)) ?? nil)
+    lastStatus = try? c.decodeIfPresent(String.self, forKey: .lastStatus)
+    profile = try? c.decodeIfPresent(String.self, forKey: .profile)
+  }
+
+  /// The job's identity takes the profile the server reports for it (an unscoped request lists
+  /// every profile's jobs), else `scope`, the one the request was made with.
+  func job(on server: ServerID, profile scope: String?) -> CronJob {
+    CronJob(
+      id: CronJobID(serverID: server, profileName: profile ?? scope, jobID: id),
+      name: name, prompt: prompt, scheduleDisplay: scheduleDisplay, enabled: enabled,
+      state: state, nextRunAt: nextRunAt, lastRunAt: lastRunAt, lastStatus: lastStatus,
+      profile: profile
+    )
   }
 
   private static func parseISODate(_ raw: String?) -> Date? {

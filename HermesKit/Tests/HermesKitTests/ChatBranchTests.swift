@@ -996,7 +996,7 @@ struct ChatBranchTests {
         }
         throw GatewayError.timedOut(method: "session.create") // the seeded replay itself
       }
-      $0.hermesGateway.connect = { @Sendable _, _ in
+      $0.hermesGateway.connect = { @Sendable _ in
         dialed.setValue(true)
         let (stream, cont) = AsyncStream<GatewayFrame>.makeStream()
         continuation.setValue(cont) // hold the socket open — the fresh `.ready` is live's

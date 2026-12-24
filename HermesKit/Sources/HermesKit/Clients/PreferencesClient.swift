@@ -6,43 +6,99 @@ import Foundation
 private let ownedUpdateLock = NSLock()
 
 /// Legacy pins not yet reconciled with server membership.
-/// Server-keyed pending IDs survive incomplete lists, profile switches, and failed
-/// writes. Retire them only on explicit server true or an acknowledged upload.
-public struct PinMigration: Codable, Equatable, Sendable {
-  public var pendingIDs: [String]
+/// Pending IDs survive incomplete lists, profile switches, and failed writes. Retire them only
+/// on explicit server true or an acknowledged upload.
+public struct PinMigration: Equatable, Sendable {
+  public var pendingIDs: [ChatID]
 
-  public init(pendingIDs: [String]) { self.pendingIDs = pendingIDs }
+  public init(pendingIDs: [ChatID]) { self.pendingIDs = pendingIDs }
 }
 
-/// Non-secret, persisted app preferences. Currently just the last server URL, kept so
-/// the app can auto-reconnect on launch without re-running onboarding (the token lives
-/// in `KeychainClient`). Live implementation backs onto `UserDefaults`; an in-memory
-/// variant is used for previews and tests.
+/// The prefs of the one server an install had before the server list, as `ServerMigration`
+/// reads them. A field is `nil` when its key was never written, so a repeated migration never
+/// overwrites moved data with "nothing".
+public struct LegacyServerPrefs: Equatable, Sendable {
+  public var address: String
+  public var pinnedIDs: [String]?
+  public var seenCounts: [String: Int]?
+  /// The pending ids of the pin migration recorded for `address`.
+  public var pinMigration: [String]?
+  public var selectedProfile: String?
+  public var ownedUpdate: OwnedAgentUpdate?
+
+  public init(
+    address: String, pinnedIDs: [String]? = nil, seenCounts: [String: Int]? = nil,
+    pinMigration: [String]? = nil, selectedProfile: String? = nil,
+    ownedUpdate: OwnedAgentUpdate? = nil
+  ) {
+    self.address = address
+    self.pinnedIDs = pinnedIDs
+    self.seenCounts = seenCounts
+    self.pinMigration = pinMigration
+    self.selectedProfile = selectedProfile
+    self.ownedUpdate = ownedUpdate
+  }
+}
+
+/// Non-secret, persisted app preferences: the server list (so the app can auto-reconnect on
+/// launch; the sign-ins live in `KeychainClient`), the data of each server, and the device-wide
+/// settings. Live implementation backs onto `UserDefaults`; an in-memory variant is used for
+/// previews and tests. What is per server and what is device-wide: `docs/features/servers.md`.
 @DependencyClient
 public struct PreferencesClient: Sendable {
-  public var loadServerURL: @Sendable () -> String? = { nil }
-  public var saveServerURL: @Sendable (_ url: String) -> Void
-  public var clearServerURL: @Sendable () -> Void
-  /// Last-seen message count per session id — used to flag unread activity.
-  public var loadSeenCounts: @Sendable () -> [String: Int] = { [:] }
-  public var saveSeenCounts: @Sendable (_ counts: [String: Int]) -> Void
-  /// Pinned session ids, ordered = display order in the top "Pinned" section.
-  public var loadPinnedIDs: @Sendable () -> [String] = { [] }
-  public var savePinnedIDs: @Sendable (_ ids: [String]) -> Void
-  /// Legacy pin migration snapshots keyed by stable server URL, never by bearer token.
-  public var loadPinMigration: @Sendable (_ server: String) -> PinMigration? = { _ in nil }
-  public var savePinMigration: @Sendable (_ server: String, _ migration: PinMigration) -> Void
-  public var clearPinMigrations: @Sendable () -> Void
+  /// The servers, in the user's order. The app runs the first one.
+  public var loadServers: @Sendable () -> [Server] = { [] }
+  public var saveServers: @Sendable (_ servers: [Server]) -> Void
+  /// The unique id for a server signed in for the first time: the same one for every attempt to
+  /// one address until the server is listed. Use `serverID(forAddress:)`, which reuses the
+  /// entry of a known address.
+  public var newServerID: @Sendable (_ address: String) -> ServerID = { _ in .new() }
+
+  // Per server. Every endpoint takes the server first.
+
+  /// Last-seen message count per chat — used to flag unread activity.
+  public var loadSeenCounts: @Sendable (_ server: ServerID) -> [ChatID: Int] = { _ in [:] }
+  public var saveSeenCounts: @Sendable (_ server: ServerID, _ counts: [ChatID: Int]) -> Void
+  /// Pinned chats, ordered = display order in the top "Pinned" section.
+  public var loadPinnedIDs: @Sendable (_ server: ServerID) -> [ChatID] = { _ in [] }
+  public var savePinnedIDs: @Sendable (_ server: ServerID, _ ids: [ChatID]) -> Void
+  /// Legacy pin migration snapshot of one server.
+  public var loadPinMigration: @Sendable (_ server: ServerID) -> PinMigration? = { _ in nil }
+  public var savePinMigration: @Sendable (_ server: ServerID, _ migration: PinMigration) -> Void
+  public var clearPinMigration: @Sendable (_ server: ServerID) -> Void
+  /// The profile last used on a server. Device-local — we never change the server's sticky
+  /// active profile. Also carries the profiles capability verdict — read it through
+  /// `SessionListFeature.State.persistedProfileName` / `persistedProfilesSupported`.
+  public var loadSelectedProfileID: @Sendable (_ server: ServerID) -> String? = { _ in nil }
+  public var saveSelectedProfileID: @Sendable (_ server: ServerID, _ id: String) -> Void
+  public var clearSelectedProfileID: @Sendable (_ server: ServerID) -> Void
+  /// The agent update THIS phone started (`OwnedAgentUpdate`: action id + POST time, no
+  /// secret), so reopening Settings or relaunching re-observes it instead of losing it. One
+  /// slot per server: loading it under a different `scope` (server + account) drops it.
+  public var loadOwnedAgentUpdate:
+    @Sendable (_ server: ServerID, _ scope: String) -> OwnedAgentUpdate? = { _, _ in nil }
+  public var saveOwnedAgentUpdate:
+    @Sendable (_ server: ServerID, _ owned: OwnedAgentUpdate) -> Void
+  /// Compare-and-clear: drops the slot only while it still names `actionID`, so settling an
+  /// old run can't erase a newer one; `nil` clears whatever is stored.
+  public var clearOwnedAgentUpdate: @Sendable (_ server: ServerID, _ actionID: String?) -> Void
+
+  // What an install had before the server list. Only `ServerMigration` and a full sign-out use
+  // these.
+
+  /// `nil` when there is no old address, so nothing to move.
+  public var loadLegacyServer: @Sendable () -> LegacyServerPrefs? = { nil }
+  /// Drops the old per-server prefs but keeps the old address, which marks the migration as
+  /// unfinished.
+  public var clearLegacyServerData: @Sendable () -> Void
+  public var clearLegacyServerAddress: @Sendable () -> Void
+
+  // Device-wide.
+
   /// Which destructive action the session list's trailing swipe defaults to
   /// (archive vs permanent delete). Device-local UI pref; reset on logout.
   public var loadDefaultSessionSwipeAction: @Sendable () -> SessionSwipeAction = { .default }
   public var saveDefaultSessionSwipeAction: @Sendable (_ action: SessionSwipeAction) -> Void
-  /// Currently selected Hermes profile name. Device-local — we never change the server's
-  /// sticky active profile. Also carries the profiles capability verdict — read it through
-  /// `SessionListFeature.State.persistedProfileName` / `persistedProfilesSupported`.
-  public var loadSelectedProfileID: @Sendable () -> String? = { nil }
-  public var saveSelectedProfileID: @Sendable (_ id: String) -> Void
-  public var clearSelectedProfileID: @Sendable () -> Void
   /// Last APNs device token we registered with the agent (lowercase hex). Non-secret — it's
   /// just the routing address. Persisted so logout can `unregisterPush` with the right token
   /// even if the live `register()` stream isn't currently producing one. Cleared on logout.
@@ -79,14 +135,6 @@ public struct PreferencesClient: Sendable {
   public var saveLiveActivityShowsTitles: @Sendable (_ shows: Bool) -> Void
   /// Resets both Live Activity prefs to their defaults (on). Called on logout.
   public var clearLiveActivityPrefs: @Sendable () -> Void
-  /// The agent update THIS phone started (`OwnedAgentUpdate`: action id + POST time, no
-  /// secret), so reopening Settings or relaunching re-observes it instead of losing it. One
-  /// slot: loading under a different `scope` (server + account) drops it. Cleared on logout.
-  public var loadOwnedAgentUpdate: @Sendable (_ scope: String) -> OwnedAgentUpdate? = { _ in nil }
-  public var saveOwnedAgentUpdate: @Sendable (_ owned: OwnedAgentUpdate) -> Void
-  /// Compare-and-clear: drops the slot only while it still names `actionID`, so settling an
-  /// old run can't erase a newer one; `nil` clears whatever is stored (logout).
-  public var clearOwnedAgentUpdate: @Sendable (_ actionID: String?) -> Void
   /// Whether the user hid the session list's onboarding tips row (#136). Device-local UI pref,
   /// default `false` (tips shown). Cleared on logout, so the next sign-in shows them again;
   /// deliberately NOT identity-scoped — a re-auth user switch keeps it.
@@ -97,7 +145,7 @@ public struct PreferencesClient: Sendable {
 
 public extension PreferencesClient {
   /// Drop the model picker's collapse + favorites prefs. Part of every logout ("logout clears
-  /// every prefs entry"); deliberately NOT in `clearIdentityScopedPrefs` — like the read-aloud
+  /// every prefs entry"); deliberately NOT in `clearServerPrefs` — like the read-aloud
   /// toggle they are device-global UI prefs, not tied to an account.
   func clearModelPickerPrefs() {
     saveCollapsedModelProviders([])
@@ -106,27 +154,114 @@ public extension PreferencesClient {
 }
 
 public extension PreferencesClient {
-  /// Drop the prefs that are scoped to a *specific user/account* — pins, per-session unread
-  /// counts, and the selected profile. Used on a re-auth **user-switch** (different account
-  /// signs in mid-session) where the prior user's device-local state must not leak across.
-  /// The server URL (and the list's UI prefs) survive — the user stays on the same server.
-  func clearIdentityScopedPrefs() {
-    savePinnedIDs([])
-    clearPinMigrations()
-    saveSeenCounts([:])
-    clearSelectedProfileID()
+  /// The list entry with this address, if any.
+  func server(atAddress address: String) -> Server? {
+    loadServers().first { Server.isSameAddress($0.address, address) }
+  }
+
+  /// The id to sign in under: a known address keeps its entry's id, a new one gets a new id.
+  /// Writes nothing; `putServerFirst` lists the server once the sign-in worked.
+  func serverID(forAddress address: String) -> ServerID {
+    server(atAddress: address)?.id ?? newServerID(address)
+  }
+
+  /// List a server that just signed in as the first entry, the one the app runs. A known id
+  /// keeps its name and takes the new address.
+  func putServerFirst(_ id: ServerID, address: String) {
+    var servers = loadServers()
+    var entry = servers.first { $0.id == id } ?? Server(id: id, address: address)
+    entry.address = address
+    servers.removeAll { $0.id == id }
+    saveServers([entry] + servers)
+  }
+
+  func removeServer(_ id: ServerID) {
+    saveServers(loadServers().filter { $0.id != id })
+  }
+
+  /// Drop every pref of one server: pins, unread counts, the last used profile and the owned
+  /// update. Its list entry and the device-wide prefs stay. Part of `ServerDataCleaner`.
+  func clearServerPrefs(_ server: ServerID) {
+    savePinnedIDs(server, [])
+    clearPinMigration(server)
+    saveSeenCounts(server, [:])
+    clearSelectedProfileID(server)
+    clearOwnedAgentUpdate(server, nil)
+  }
+}
+
+/// The ids of sign-ins under way to servers not listed yet, one per address. A second attempt
+/// to the same address must get the id of the first: "the newest attempt owns the credentials"
+/// (`BearerStoreClaim`) holds within ONE server's token store and Keychain item. In memory only
+/// — an attempt that never listed its server stored nothing.
+private final class ReservedServerIDs: Sendable {
+  private let make: @Sendable () -> ServerID
+  private let ids = LockIsolated<[String: ServerID]>([:])
+
+  init(make: @escaping @Sendable () -> ServerID) { self.make = make }
+
+  func id(for address: String) -> ServerID {
+    ids.withValue { ids in
+      let key = Server.normalizedAddress(address)
+      let id = ids[key] ?? make()
+      ids[key] = id
+      return id
+    }
+  }
+
+  /// The listed servers no longer need a reservation.
+  func release(_ servers: [Server]) {
+    let listed = Set(servers.map(\.id))
+    ids.withValue { ids in ids = ids.filter { !listed.contains($0.value) } }
+  }
+}
+
+/// A `ChatID` as stored under its server's key. No `profile` = not known.
+private struct StoredChat: Codable {
+  var profile: String?
+  var session: String
+  /// The seen message count, in the seen-counts list only.
+  var count: Int?
+
+  init(_ id: ChatID, count: Int? = nil) {
+    self.profile = id.profile.name
+    self.session = id.sessionID
+    self.count = count
+  }
+
+  func id(on server: ServerID) -> ChatID {
+    ChatID(
+      serverID: server, profile: profile.map(ProfileKey.named) ?? .unknown, sessionID: session
+    )
+  }
+}
+
+/// How older builds stored a pin migration, one per server URL.
+private struct LegacyPinMigration: Decodable { var pendingIDs: [String] }
+
+private extension UserDefaults {
+  /// `nil` when the key is missing or its value does not decode.
+  func json<Value: Decodable>(_ type: Value.Type, _ key: String) -> Value? {
+    data(forKey: key).flatMap { try? JSONDecoder().decode(type, from: $0) }
+  }
+
+  func setJSON(_ value: some Encodable, _ key: String) {
+    guard let data = try? JSONEncoder().encode(value) else { return }
+    set(data, forKey: key)
   }
 }
 
 public extension PreferencesClient {
   /// `UserDefaults`-backed implementation.
   static func live(defaults: UserDefaults = .standard) -> PreferencesClient {
-    let key = "hermes.server-url"
-    let seenKey = "hermes.seen-message-counts"
-    let pinnedKey = "hermes.pinned-session-ids"
-    let migrationKey = "hermes.pin-migrations-v1"
+    let serversKey = "hermes.servers-v1"
+    let legacyAddressKey = "hermes.server-url"
+    let legacySeenKey = "hermes.seen-message-counts"
+    let legacyPinnedKey = "hermes.pinned-session-ids"
+    let legacyMigrationKey = "hermes.pin-migrations-v1"
+    let legacyProfileKey = "hermes.selected-profile-id"
+    let legacyOwnedUpdateKey = "hermes.agent-update-owned"
     let swipeActionKey = "hermes.default-session-swipe-action"
-    let selectedProfileKey = "hermes.selected-profile-id"
     let pushTokenKey = "hermes.push-device-token"
     let pushSnoozeCountKey = "hermes.push-prompt-snooze-count"
     let pushSnoozeUntilKey = "hermes.push-prompt-snooze-until"
@@ -135,10 +270,19 @@ public extension PreferencesClient {
     let favoriteModelsKey = "hermes.model-picker.favorite-models"
     let liveActivityKey = "hermes.live-activity-enabled"
     let liveActivityTitlesKey = "hermes.live-activity-shows-titles"
-    let ownedUpdateKey = "hermes.agent-update-owned"
     let onboardingTipsDismissedKey = "hermes.onboarding-tips-dismissed"
     // UserDefaults is documented thread-safe but not Sendable.
     nonisolated(unsafe) let store = defaults
+
+    // The per-server keys: one value per server and kind.
+    @Sendable func key(_ server: ServerID, _ kind: String) -> String {
+      "hermes.server.\(server.rawValue).\(kind)"
+    }
+    @Sendable func seenKey(_ server: ServerID) -> String { key(server, "seen-message-counts") }
+    @Sendable func pinnedKey(_ server: ServerID) -> String { key(server, "pinned-chats") }
+    @Sendable func migrationKey(_ server: ServerID) -> String { key(server, "pin-migration") }
+    @Sendable func profileKey(_ server: ServerID) -> String { key(server, "last-profile") }
+    @Sendable func ownedUpdateKey(_ server: ServerID) -> String { key(server, "agent-update-owned") }
 
     // Retired prefs, dropped once when the client is built so an upgrade leaves no orphaned
     // default behind: the workspace/chronological grouping mode (the list is always
@@ -148,32 +292,108 @@ public extension PreferencesClient {
       store.removeObject(forKey: retired)
     }
 
+    let reservedIDs = ReservedServerIDs { .new() }
     return PreferencesClient(
-      loadServerURL: { store.string(forKey: key) },
-      saveServerURL: { store.set($0, forKey: key) },
-      clearServerURL: { store.removeObject(forKey: key) },
-      loadSeenCounts: { (store.dictionary(forKey: seenKey) as? [String: Int]) ?? [:] },
-      saveSeenCounts: { store.set($0, forKey: seenKey) },
-      loadPinnedIDs: { (store.array(forKey: pinnedKey) as? [String]) ?? [] },
-      savePinnedIDs: { store.set($0, forKey: pinnedKey) },
+      loadServers: { store.json([Server].self, serversKey) ?? [] },
+      saveServers: { servers in
+        reservedIDs.release(servers)
+        // An empty list removes the key, so a logout leaves no default behind.
+        if servers.isEmpty {
+          store.removeObject(forKey: serversKey)
+        } else {
+          store.setJSON(servers, serversKey)
+        }
+      },
+      newServerID: { reservedIDs.id(for: $0) },
+      loadSeenCounts: { server in
+        let stored = store.json([StoredChat].self, seenKey(server)) ?? []
+        return Dictionary(
+          stored.compactMap { chat in chat.count.map { (chat.id(on: server), $0) } },
+          uniquingKeysWith: { first, _ in first }
+        )
+      },
+      saveSeenCounts: { server, counts in
+        if counts.isEmpty {
+          store.removeObject(forKey: seenKey(server))
+        } else {
+          store.setJSON(counts.map { StoredChat($0.key, count: $0.value) }, seenKey(server))
+        }
+      },
+      loadPinnedIDs: { server in
+        (store.json([StoredChat].self, pinnedKey(server)) ?? []).map { $0.id(on: server) }
+      },
+      savePinnedIDs: { server, ids in
+        if ids.isEmpty {
+          store.removeObject(forKey: pinnedKey(server))
+        } else {
+          store.setJSON(ids.map { StoredChat($0) }, pinnedKey(server))
+        }
+      },
       loadPinMigration: { server in
-        guard let data = store.dictionary(forKey: migrationKey)?[server] as? Data else { return nil }
-        return try? JSONDecoder().decode(PinMigration.self, from: data)
+        store.json([StoredChat].self, migrationKey(server)).map { stored in
+          PinMigration(pendingIDs: stored.map { $0.id(on: server) })
+        }
       },
+      // Saved even when nothing is pending: an empty migration means "done", a missing one
+      // "not started".
       savePinMigration: { server, migration in
-        guard let data = try? JSONEncoder().encode(migration) else { return }
-        var migrations = store.dictionary(forKey: migrationKey) ?? [:]
-        migrations[server] = data
-        store.set(migrations, forKey: migrationKey)
+        store.setJSON(migration.pendingIDs.map { StoredChat($0) }, migrationKey(server))
       },
-      clearPinMigrations: { store.removeObject(forKey: migrationKey) },
+      clearPinMigration: { store.removeObject(forKey: migrationKey($0)) },
+      loadSelectedProfileID: { store.string(forKey: profileKey($0)) },
+      saveSelectedProfileID: { store.set($1, forKey: profileKey($0)) },
+      clearSelectedProfileID: { store.removeObject(forKey: profileKey($0)) },
+      loadOwnedAgentUpdate: { server, scope in
+        ownedUpdateLock.withLock {
+          guard let owned = store.json(OwnedAgentUpdate.self, ownedUpdateKey(server)),
+                owned.scope == scope
+          else {
+            store.removeObject(forKey: ownedUpdateKey(server))
+            return nil
+          }
+          return owned
+        }
+      },
+      saveOwnedAgentUpdate: { server, owned in
+        ownedUpdateLock.withLock { store.setJSON(owned, ownedUpdateKey(server)) }
+      },
+      clearOwnedAgentUpdate: { server, actionID in
+        ownedUpdateLock.withLock {
+          if let actionID {
+            guard store.json(OwnedAgentUpdate.self, ownedUpdateKey(server))?.actionID == actionID
+            else { return }
+          }
+          store.removeObject(forKey: ownedUpdateKey(server))
+        }
+      },
+      loadLegacyServer: {
+        guard let address = store.string(forKey: legacyAddressKey) else { return nil }
+        let migrations = store.dictionary(forKey: legacyMigrationKey) ?? [:]
+        let migration = migrations.first { Server.isSameAddress($0.key, address) }?.value as? Data
+        return LegacyServerPrefs(
+          address: address,
+          pinnedIDs: store.array(forKey: legacyPinnedKey) as? [String],
+          seenCounts: store.dictionary(forKey: legacySeenKey) as? [String: Int],
+          pinMigration: migration.flatMap {
+            try? JSONDecoder().decode(LegacyPinMigration.self, from: $0).pendingIDs
+          },
+          selectedProfile: store.string(forKey: legacyProfileKey),
+          ownedUpdate: store.json(OwnedAgentUpdate.self, legacyOwnedUpdateKey)
+        )
+      },
+      clearLegacyServerData: {
+        for key in [
+          legacyPinnedKey, legacySeenKey, legacyMigrationKey, legacyProfileKey,
+          legacyOwnedUpdateKey,
+        ] {
+          store.removeObject(forKey: key)
+        }
+      },
+      clearLegacyServerAddress: { store.removeObject(forKey: legacyAddressKey) },
       loadDefaultSessionSwipeAction: {
         store.string(forKey: swipeActionKey).flatMap(SessionSwipeAction.init(rawValue:)) ?? .default
       },
       saveDefaultSessionSwipeAction: { store.set($0.rawValue, forKey: swipeActionKey) },
-      loadSelectedProfileID: { store.string(forKey: selectedProfileKey) },
-      saveSelectedProfileID: { store.set($0, forKey: selectedProfileKey) },
-      clearSelectedProfileID: { store.removeObject(forKey: selectedProfileKey) },
       loadPushDeviceToken: { store.string(forKey: pushTokenKey) },
       savePushDeviceToken: { store.set($0, forKey: pushTokenKey) },
       clearPushDeviceToken: { store.removeObject(forKey: pushTokenKey) },
@@ -226,34 +446,6 @@ public extension PreferencesClient {
         store.removeObject(forKey: liveActivityKey)
         store.removeObject(forKey: liveActivityTitlesKey)
       },
-      loadOwnedAgentUpdate: { scope in
-        ownedUpdateLock.withLock {
-          guard let data = store.data(forKey: ownedUpdateKey) else { return nil }
-          guard let owned = try? JSONDecoder().decode(OwnedAgentUpdate.self, from: data),
-                owned.scope == scope
-          else {
-            store.removeObject(forKey: ownedUpdateKey)
-            return nil
-          }
-          return owned
-        }
-      },
-      saveOwnedAgentUpdate: { owned in
-        ownedUpdateLock.withLock {
-          store.set(try? JSONEncoder().encode(owned), forKey: ownedUpdateKey)
-        }
-      },
-      clearOwnedAgentUpdate: { actionID in
-        ownedUpdateLock.withLock {
-          if let actionID {
-            guard let data = store.data(forKey: ownedUpdateKey),
-                  let owned = try? JSONDecoder().decode(OwnedAgentUpdate.self, from: data),
-                  owned.actionID == actionID
-            else { return }
-          }
-          store.removeObject(forKey: ownedUpdateKey)
-        }
-      },
       loadOnboardingTipsDismissed: { store.bool(forKey: onboardingTipsDismissedKey) }, // unset → false
       saveOnboardingTipsDismissed: { store.set($0, forKey: onboardingTipsDismissedKey) },
       clearOnboardingTipsDismissed: { store.removeObject(forKey: onboardingTipsDismissedKey) }
@@ -262,12 +454,13 @@ public extension PreferencesClient {
 
   /// Deterministic in-memory store for previews and tests.
   static func inMemory() -> PreferencesClient {
-    let box = LockIsolated<String?>(nil)
-    let seen = LockIsolated<[String: Int]>([:])
-    let pinned = LockIsolated<[String]>([])
-    let migrations = LockIsolated<[String: PinMigration]>([:])
+    let servers = LockIsolated<[Server]>([])
+    let issuedServerIDs = LockIsolated(0)
+    let seen = LockIsolated<[ServerID: [ChatID: Int]]>([:])
+    let pinned = LockIsolated<[ServerID: [ChatID]]>([:])
+    let migrations = LockIsolated<[ServerID: PinMigration]>([:])
     let swipeAction = LockIsolated<SessionSwipeAction>(.default)
-    let selectedProfile = LockIsolated<String?>(nil)
+    let selectedProfile = LockIsolated<[ServerID: String]>([:])
     let pushToken = LockIsolated<String?>(nil)
     let pushSnooze = LockIsolated<(count: Int, until: Date)?>(nil)
     let autoSpeak = LockIsolated(false)
@@ -275,24 +468,48 @@ public extension PreferencesClient {
     let favoriteModels = LockIsolated<[FavoriteModel]>([])
     let liveActivity = LockIsolated(true)
     let liveActivityTitles = LockIsolated(true)
-    let ownedUpdate = LockIsolated<OwnedAgentUpdate?>(nil)
+    let ownedUpdate = LockIsolated<[ServerID: OwnedAgentUpdate]>([:])
     let onboardingTipsDismissed = LockIsolated(false)
+    let reservedIDs = ReservedServerIDs {
+      issuedServerIDs.withValue { count in
+        count += 1
+        return ServerID(rawValue: "server-\(count)")
+      }
+    }
     return PreferencesClient(
-      loadServerURL: { box.value },
-      saveServerURL: { url in box.setValue(url) },
-      clearServerURL: { box.setValue(nil) },
-      loadSeenCounts: { seen.value },
-      saveSeenCounts: { seen.setValue($0) },
-      loadPinnedIDs: { pinned.value },
-      savePinnedIDs: { pinned.setValue($0) },
+      loadServers: { servers.value },
+      saveServers: {
+        reservedIDs.release($0)
+        servers.setValue($0)
+      },
+      newServerID: { reservedIDs.id(for: $0) },
+      loadSeenCounts: { seen.value[$0] ?? [:] },
+      saveSeenCounts: { server, counts in seen.withValue { $0[server] = counts } },
+      loadPinnedIDs: { pinned.value[$0] ?? [] },
+      savePinnedIDs: { server, ids in pinned.withValue { $0[server] = ids } },
       loadPinMigration: { migrations.value[$0] },
       savePinMigration: { server, migration in migrations.withValue { $0[server] = migration } },
-      clearPinMigrations: { migrations.setValue([:]) },
+      clearPinMigration: { server in migrations.withValue { $0[server] = nil } },
+      loadSelectedProfileID: { selectedProfile.value[$0] },
+      saveSelectedProfileID: { server, name in selectedProfile.withValue { $0[server] = name } },
+      clearSelectedProfileID: { server in selectedProfile.withValue { $0[server] = nil } },
+      loadOwnedAgentUpdate: { server, scope in
+        ownedUpdate.withValue { slots in
+          guard slots[server]?.scope == scope else { slots[server] = nil; return nil }
+          return slots[server]
+        }
+      },
+      saveOwnedAgentUpdate: { server, owned in ownedUpdate.withValue { $0[server] = owned } },
+      clearOwnedAgentUpdate: { server, actionID in
+        ownedUpdate.withValue { slots in
+          if actionID == nil || slots[server]?.actionID == actionID { slots[server] = nil }
+        }
+      },
+      loadLegacyServer: { nil },
+      clearLegacyServerData: {},
+      clearLegacyServerAddress: {},
       loadDefaultSessionSwipeAction: { swipeAction.value },
       saveDefaultSessionSwipeAction: { swipeAction.setValue($0) },
-      loadSelectedProfileID: { selectedProfile.value },
-      saveSelectedProfileID: { selectedProfile.setValue($0) },
-      clearSelectedProfileID: { selectedProfile.setValue(nil) },
       loadPushDeviceToken: { pushToken.value },
       savePushDeviceToken: { pushToken.setValue($0) },
       clearPushDeviceToken: { pushToken.setValue(nil) },
@@ -313,19 +530,6 @@ public extension PreferencesClient {
       clearLiveActivityPrefs: {
         liveActivity.setValue(true)
         liveActivityTitles.setValue(true)
-      },
-      loadOwnedAgentUpdate: { scope in
-        ownedUpdate.withValue { value in
-          guard let owned = value else { return nil }
-          guard owned.scope == scope else { value = nil; return nil }
-          return owned
-        }
-      },
-      saveOwnedAgentUpdate: { ownedUpdate.setValue($0) },
-      clearOwnedAgentUpdate: { actionID in
-        ownedUpdate.withValue { value in
-          if actionID == nil || value?.actionID == actionID { value = nil }
-        }
       },
       loadOnboardingTipsDismissed: { onboardingTipsDismissed.value },
       saveOnboardingTipsDismissed: { onboardingTipsDismissed.setValue($0) },

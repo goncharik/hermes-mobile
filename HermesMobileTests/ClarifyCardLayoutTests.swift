@@ -159,7 +159,7 @@ final class ClarifyCardLayoutTests: XCTestCase {
     // Through `present(_:)`, like the reducer: the token is the card's view identity.
     state.present(.clarify(request))
     let store = Store(initialState: state) { ChatFeature() } withDependencies: {
-      $0.hermesGateway.connect = { _, _ in AsyncStream { _ in } }
+      $0.hermesGateway.connect = { _ in AsyncStream { _ in } }
       $0.continuousClock = ImmediateClock()
     }
     let hosted = host(

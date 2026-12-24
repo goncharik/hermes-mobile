@@ -22,8 +22,8 @@ func bearerNeedsRefresh(
 
 /// An exclusive claim on ``BearerTokenStore``, held by ONE sign-in attempt.
 ///
-/// The store is process-wide, so which caller is entitled to mutate it cannot be read off the
-/// call site: a browser leg runs for minutes, and by the time it returns the attempt that
+/// The app has one store per server, shared by everything that talks to it, so which caller is
+/// entitled to mutate it cannot be read off the call site: a browser leg runs for minutes, and by the time it returns the attempt that
 /// started it may have been superseded (a second provider tap, an edited server URL) or torn
 /// down (a logout that already deleted the Keychain entry). Every "am I still cancelled?"
 /// check made *before* the hop into the store is a time-of-check/time-of-use window, and each
@@ -39,7 +39,8 @@ public struct BearerStoreClaim: Hashable, Sendable {
   fileprivate let id: Int
 }
 
-/// The single owner of the OAuth (bearer) token pair at runtime.
+/// The single owner of ONE server's OAuth (bearer) token pair at runtime. ``BearerTokenStores``
+/// hands out the store of each server; two servers never share a pair, a claim or a refresh.
 ///
 /// Every REST call and every WS ticket mint in the `.bearer` regime asks this store for a
 /// token via ``validAccessToken(refresh:)``; nothing else reads the Keychain or inspects
@@ -91,16 +92,11 @@ public struct BearerStoreClaim: Hashable, Sendable {
 ///   and writing through it have to be indivisible with the ownership verdict); it is only
 ///   ever `KeychainClient.saveSession` and must never call back into the store.
 ///
-/// Because the store is process-wide, "may this caller mutate it?" cannot be inferred from the
+/// Because everything that talks to a server shares its store, "may this caller mutate it?" cannot be inferred from the
 /// call site — see ``BearerStoreClaim``.
 public final class BearerTokenStore: Sendable {
   /// The Keychain write-through hook (`AuthSession.bearer` → `KeychainClient.saveSession`).
   public typealias PersistHook = @Sendable (BearerSession) throws -> Void
-
-  /// Process-wide instance the live REST and gateway clients share, mirroring the single
-  /// cookie jar of the `.cookie` regime — the "single owner" invariant is only true if
-  /// there is one store.
-  public static let shared = BearerTokenStore()
 
   private let now: @Sendable () -> Date
   private let refreshLeeway: TimeInterval
@@ -439,15 +435,39 @@ public final class BearerTokenStore: Sendable {
   }
 }
 
-extension BearerTokenStore: DependencyKey {
-  public static var liveValue: BearerTokenStore { .shared }
-  // A fresh, empty store per test context — never the process-wide one.
-  public static var testValue: BearerTokenStore { BearerTokenStore() }
+/// The ``BearerTokenStore`` of each server, made on first use.
+///
+/// "Single owner" holds per server: the live clients and the reducers must all reach a pair
+/// through the same instance of this type, or two stores would refresh one pair twice.
+public final class BearerTokenStores: Sendable {
+  /// The process-wide instance the live REST and gateway clients share.
+  public static let live = BearerTokenStores()
+
+  private let stores: LockIsolated<[ServerID: BearerTokenStore]>
+
+  public init(_ stores: [ServerID: BearerTokenStore] = [:]) {
+    self.stores = LockIsolated(stores)
+  }
+
+  public func store(for server: ServerID) -> BearerTokenStore {
+    stores.withValue { stores in
+      if let store = stores[server] { return store }
+      let store = BearerTokenStore()
+      stores[server] = store
+      return store
+    }
+  }
+}
+
+extension BearerTokenStores: DependencyKey {
+  public static var liveValue: BearerTokenStores { .live }
+  // Fresh, empty stores per test context — never the process-wide ones.
+  public static var testValue: BearerTokenStores { BearerTokenStores() }
 }
 
 public extension DependencyValues {
-  var bearerTokens: BearerTokenStore {
-    get { self[BearerTokenStore.self] }
-    set { self[BearerTokenStore.self] = newValue }
+  var bearerTokens: BearerTokenStores {
+    get { self[BearerTokenStores.self] }
+    set { self[BearerTokenStores.self] = newValue }
   }
 }

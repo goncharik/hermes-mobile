@@ -94,6 +94,7 @@ final class AuthSnapshotTests: SnapshotTestCase {
       of: ReauthView(
         store: Store(
           initialState: ReauthFeature.State(
+            serverID: .test,
             serverURL: URL(string: "http://mac.tailnet:9119")!,
             method: .password,
             previousUsername: "alice",
@@ -111,6 +112,7 @@ final class AuthSnapshotTests: SnapshotTestCase {
       of: ReauthView(
         store: Store(
           initialState: ReauthFeature.State(
+            serverID: .test,
             serverURL: URL(string: "http://mac.tailnet:9119")!,
             method: .token,
             token: "••••••••"
@@ -139,6 +141,7 @@ final class AuthSnapshotTests: SnapshotTestCase {
   private func oauthReauthStore() -> StoreOf<ReauthFeature> {
     Store(
       initialState: ReauthFeature.State(
+        serverID: .test,
         serverURL: URL(string: "http://mac.tailnet:9119")!,
         method: .oauth,
         provider: "nous",
