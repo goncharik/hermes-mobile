@@ -1,9 +1,0 @@
-# lorebook: the memory of this project. cm owns it: read it with `cm memory` or `lb`,
-# change it only with `cm memory`. .lorebook/ is the export; cm writes it.
-format = 1
-root = ".lorebook"
-owner = "cm"
-
-[kinds.lesson]
-folder = "lessons"
-key = "lesson-{number}"
