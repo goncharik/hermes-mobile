@@ -18,6 +18,19 @@ public struct SessionListFeature {
     }
   }
 
+  /// A profile rename the server has not answered yet: the entry under its old name and its
+  /// place in the list.
+  public struct PendingProfileRename: Equatable, Identifiable, Sendable {
+    public var profile: Profile
+    public var index: Int
+    public var id: String { profile.id }
+
+    public init(profile: Profile, index: Int) {
+      self.profile = profile
+      self.index = index
+    }
+  }
+
   @ObservableState
   public struct State: Equatable {
     public var connection: ServerConnection
@@ -97,6 +110,10 @@ public struct SessionListFeature {
     public var renamingProfileName: String?
     /// The editable text bound to the profile-rename alert's `TextField`.
     public var profileRenameDraft: String
+    /// Profile renames in flight, by old name. The server can leave the old name out of a list it
+    /// answers meanwhile, so a reload puts these entries back (`setProfiles`). They hold the entry
+    /// itself because a failed reload empties `profiles`.
+    public var pendingProfileRenames: IdentifiedArrayOf<PendingProfileRename> = []
     /// Whether the connected agent exposes the `hermes-push` plugin (push registration
     /// endpoint present). `true` once a `registerPush` succeeds; `false` on a definitive 404
     /// (plugin not installed). Threaded into Settings so the notifications UI is capability-gated.
@@ -615,7 +632,7 @@ public struct SessionListFeature {
     /// observes it to move the profile's unsent drafts and a live chat to the new name (#183).
     case renameProfileSucceeded(name: String, newName: String)
     /// Rename PATCH failed — surface the error; nothing was changed before the reply.
-    case renameProfileFailed
+    case renameProfileFailed(name: String)
     /// Ask to delete a custom profile (presents the confirmation dialog).
     case deleteProfileButtonTapped(name: String)
     /// Delete PATCH succeeded — remove the profile locally and, if it was active, re-home to
@@ -1621,8 +1638,9 @@ public struct SessionListFeature {
 
       case let .profilesResponse(.success(result)):
         state.profilesSupported = true
-        state.profiles = Self.dedupedProfiles(result)
-        // If the persisted selection no longer exists on the server, re-home to default.
+        Self.setProfiles(result, &state)
+        // If the persisted selection no longer exists on the server, re-home to default. A
+        // selection whose rename is still pending is in the list (`setProfiles`), so it stays.
         if state.profiles[id: state.selectedProfileName] == nil {
           state.selectedProfileName = Self.State.defaultProfileName
         }
@@ -1642,7 +1660,7 @@ public struct SessionListFeature {
 
       case let .profilesRefreshed(result):
         state.profilesSupported = true
-        state.profiles = Self.dedupedProfiles(result)
+        Self.setProfiles(result, &state)
         return .none
 
       case let .selectProfile(name):
@@ -1699,22 +1717,27 @@ public struct SessionListFeature {
 
       case let .renameProfileButtonTapped(name, newName):
         // The default profile is never renamable — guard even if the view slips up.
-        guard let profile = state.profiles[id: name], !profile.isDefault else { return .none }
+        guard let index = state.profiles.index(id: name), !state.profiles[index].isDefault
+        else { return .none }
         let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, trimmed != name, ProfileName.isValid(trimmed) else { return .none }
         // Confirmed-first, NOT optimistic like the session rename: a session opened before the
         // reply takes its profile name, and so its draft's key, from here (#183). After a failed
         // rename that draft would be out of reach under a name another profile may own.
+        state.pendingProfileRenames.updateOrAppend(
+          PendingProfileRename(profile: state.profiles[index], index: index)
+        )
         return .run { [profiles, connection = state.connection] send in
           do {
             try await profiles.rename(connection, name, trimmed)
             await send(.renameProfileSucceeded(name: name, newName: trimmed))
           } catch {
-            await send(.renameProfileFailed)
+            await send(.renameProfileFailed(name: name))
           }
         }
 
       case let .renameProfileSucceeded(name, newName):
+        state.pendingProfileRenames.remove(id: name)
         if let index = state.profiles.index(id: name) {
           var renamed = state.profiles.remove(at: index)
           renamed.name = newName
@@ -1726,9 +1749,13 @@ public struct SessionListFeature {
           state.selectedProfileName = newName
           preferences.saveSelectedProfileID(newName)
         }
+        // An Archived sheet opened during the request took the old name: its Restore and Delete
+        // must go out with the new one.
+        if state.archived?.profileName == name { state.archived?.profileName = newName }
         return .none
 
-      case .renameProfileFailed:
+      case let .renameProfileFailed(name):
+        state.pendingProfileRenames.remove(id: name)
         state.loadError = "Couldn’t rename the profile."
         return .none
 
@@ -1751,6 +1778,7 @@ public struct SessionListFeature {
 
       case let .deleteProfileSucceeded(name):
         state.profiles[id: name] = nil
+        state.pendingProfileRenames.remove(id: name)
         // If the deleted profile was active, re-home to default and refetch its sessions.
         if state.selectedProfileName == name {
           state.selectedProfileName = Self.State.defaultProfileName
@@ -2160,6 +2188,15 @@ public struct SessionListFeature {
   /// the first occurrence) — `IdentifiedArray(uniqueElements:)` traps on duplicates (#78).
   private static func dedupedProfiles(_ profiles: [Profile]) -> IdentifiedArrayOf<Profile> {
     IdentifiedArray(profiles, uniquingIDsWith: { first, _ in first })
+  }
+
+  /// Take the server's profile list, but keep every profile whose rename is still pending under
+  /// its old name. The new name in the list proves nothing: it can be another profile's.
+  private static func setProfiles(_ result: [Profile], _ state: inout State) {
+    state.profiles = dedupedProfiles(result)
+    for pending in state.pendingProfileRenames where state.profiles[id: pending.id] == nil {
+      state.profiles.insert(pending.profile, at: min(pending.index, state.profiles.count))
+    }
   }
 }
 

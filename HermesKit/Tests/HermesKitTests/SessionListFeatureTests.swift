@@ -4125,9 +4125,14 @@ struct SessionListFeatureTests {
     }
 
     // The trailing sync runs in the SAME action that moved the list's scope.
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "job"))
+    await store.send(.renameProfileButtonTapped(name: "work", newName: "job")) {
+      $0.pendingProfileRenames = [
+        SessionListFeature.PendingProfileRename(profile: Profile(name: "work"), index: 1)
+      ]
+    }
     await store.receive(\.renameProfileSucceeded) {
       $0.profiles = [Profile(name: "default", isDefault: true), Profile(name: "job")]
+      $0.pendingProfileRenames = []
       $0.selectedProfileName = "job"
       $0.settings?.profileName = "job"
     }
@@ -5290,6 +5295,10 @@ struct SessionListFeatureTests {
     #expect(store.state.profiles.map(\.name) == ["default"])
   }
 
+  private static let pendingWork = SessionListFeature.PendingProfileRename(
+    profile: Profile(name: "work", skillCount: 3), index: 1
+  )
+
   /// A list on "work" (next to "home") whose rename request waits for `answer`: `nil` confirms
   /// it, an error refuses it.
   private func heldRenameStore(_ prefs: PreferencesClient) -> (
@@ -5328,8 +5337,10 @@ struct SessionListFeatureTests {
     let prefs = PreferencesClient.inMemory()
     let (store, answer) = heldRenameStore(prefs)
 
-    // No state closure: the list and the selection keep the old name.
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "office"))
+    // The list and the selection keep the old name.
+    await store.send(.renameProfileButtonTapped(name: "work", newName: "office")) {
+      $0.pendingProfileRenames = [Self.pendingWork]
+    }
     #expect(prefs.loadSelectedProfileID() == "work")
 
     answer.yield(nil)
@@ -5338,6 +5349,7 @@ struct SessionListFeatureTests {
         Profile(name: "default", isDefault: true), Profile(name: "office", skillCount: 3),
         Profile(name: "home"),
       ]
+      $0.pendingProfileRenames = []
       $0.selectedProfileName = "office"
     }
     #expect(prefs.loadSelectedProfileID() == "office")
@@ -5347,22 +5359,30 @@ struct SessionListFeatureTests {
     let prefs = PreferencesClient.inMemory()
     let (store, answer) = heldRenameStore(prefs)
 
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "office"))
+    await store.send(.renameProfileButtonTapped(name: "work", newName: "office")) {
+      $0.pendingProfileRenames = [Self.pendingWork]
+    }
     answer.yield(.server(status: 400))
     await store.receive(\.renameProfileFailed) {
+      $0.pendingProfileRenames = []
       $0.loadError = "Couldn’t rename the profile."
     }
     #expect(prefs.loadSelectedProfileID() == "work")
   }
 
-  @Test(arguments: [nil, RESTError.server(status: 400)])
-  func profileSwitchDuringARenameStays(error: RESTError?) async {
+  @Test(arguments: [nil, RESTError.server(status: 400)], [false, true])
+  func profileSwitchDuringARenameStays(error: RESTError?, reloads: Bool) async {
     let prefs = PreferencesClient.inMemory()
     let (store, answer) = heldRenameStore(prefs)
     store.exhaustivity = .off
 
     await store.send(.renameProfileButtonTapped(name: "work", newName: "office"))
     await store.send(.selectProfile(name: "home"))
+    if reloads {
+      await store.send(.profilesResponse(.success([
+        Profile(name: "default", isDefault: true), Profile(name: "home"),
+      ])))
+    }
     answer.yield(error)
     if error == nil {
       await store.receive(\.renameProfileSucceeded)
@@ -5393,6 +5413,128 @@ struct SessionListFeatureTests {
     #expect(store.state.profiles.map(\.name) == ["default", "office"])
     #expect(store.state.selectedProfileName == "office")
     #expect(prefs.loadSelectedProfileID() == "office")
+  }
+
+  /// The server can leave the old name out of a list it answers during the rename. The selection
+  /// waits for the reply all the same.
+  @Test(arguments: [
+    (reloaded: ["default", "home"], error: RESTError.server(status: 400)),
+    (reloaded: ["default", "office", "home"], error: nil),
+    (reloaded: ["default", "home"], error: nil),
+    // "office" is another profile's name here.
+    (reloaded: ["default", "office", "home"], error: RESTError.server(status: 400)),
+  ])
+  func reloadDuringARenameKeepsTheSelection(reloaded: [String], error: RESTError?) async {
+    let prefs = PreferencesClient.inMemory()
+    let (store, answer) = heldRenameStore(prefs)
+    store.exhaustivity = .off
+    let reload = reloaded.map { Profile(name: $0, isDefault: $0 == "default") }
+
+    await store.send(.renameProfileButtonTapped(name: "work", newName: "office"))
+    await store.send(.profilesResponse(.success(reload)))
+    #expect(store.state.selectedProfileName == "work")
+    #expect(prefs.loadSelectedProfileID() == "work")
+    #expect(store.state.profiles.map(\.name) == ["default", "work"] + reloaded.dropFirst())
+    #expect(store.state.profiles[id: "work"]?.skillCount == 3)
+
+    answer.yield(error)
+    if error == nil {
+      await store.receive(\.renameProfileSucceeded)
+      #expect(store.state.selectedProfileName == "office")
+      #expect(prefs.loadSelectedProfileID() == "office")
+      #expect(store.state.profiles.map(\.name) == ["default", "office", "home"])
+    } else {
+      await store.receive(\.renameProfileFailed)
+      #expect(store.state.loadError == "Couldn’t rename the profile.")
+      #expect(store.state.selectedProfileName == "work")
+      #expect(prefs.loadSelectedProfileID() == "work")
+      #expect(store.state.profiles.map(\.name) == ["default", "work"] + reloaded.dropFirst())
+
+      // The rename is over, so a profile that is missing now is really gone.
+      await store.send(.profilesResponse(.success(reload)))
+      #expect(store.state.selectedProfileName == "default")
+      #expect(prefs.loadSelectedProfileID() == "default")
+      #expect(store.state.profiles.map(\.name) == reloaded)
+    }
+    await store.finish()
+  }
+
+  /// A failed reload empties the list; the next one still finds the pending entry.
+  @Test func failedReloadDuringARenameKeepsThePendingEntry() async {
+    let prefs = PreferencesClient.inMemory()
+    let (store, answer) = heldRenameStore(prefs)
+    store.exhaustivity = .off
+    store.dependencies.hermesREST.sessions = { @Sendable _, _, _, _, _ in [] }
+
+    await store.send(.renameProfileButtonTapped(name: "work", newName: "office"))
+    await store.send(.profilesResponse(.failure(.unreachable)))
+    #expect(store.state.profiles.isEmpty)
+    await store.send(.profilesResponse(.success([Profile(name: "default", isDefault: true)])))
+    #expect(store.state.selectedProfileName == "work")
+    #expect(store.state.profiles.map(\.name) == ["default", "work"])
+
+    answer.yield(nil)
+    await store.receive(\.renameProfileSucceeded)
+    #expect(store.state.profiles.map(\.name) == ["default", "office"])
+    await store.finish()
+  }
+
+  /// A confirmed delete ends the pending rename of that profile: a reload must not revive it.
+  @Test func deletedProfileIsNotKeptByItsPendingRename() async {
+    let (store, answer) = heldRenameStore(.inMemory())
+    store.exhaustivity = .off
+
+    await store.send(.renameProfileButtonTapped(name: "work", newName: "office"))
+    await store.send(.deleteProfileSucceeded(name: "work"))
+    await store.send(.profilesRefreshed([Profile(name: "default", isDefault: true)]))
+    #expect(store.state.profiles.map(\.name) == ["default"])
+    #expect(store.state.selectedProfileName == "default")
+
+    answer.yield(.notFound)
+    await store.receive(\.renameProfileFailed)
+    await store.finish()
+  }
+
+  /// An Archived sheet opened during the rename follows it once confirmed.
+  @Test(arguments: [nil, RESTError.server(status: 400)])
+  func archivedSheetOpenedDuringARenameFollowsTheReply(error: RESTError?) async {
+    let restoredWith = LockIsolated<[String?]>([])
+    let (store, answer) = heldRenameStore(.inMemory())
+    store.exhaustivity = .off
+    store.dependencies.hermesREST.archive = { @Sendable _, _, _, profile in
+      restoredWith.withValue { $0.append(profile) }
+    }
+
+    await store.send(.renameProfileButtonTapped(name: "work", newName: "office"))
+    await store.send(.archivedButtonTapped)
+    #expect(store.state.archived?.profileName == "work")
+    await store.send(.archived(.presented(.archivedResponse(.success([Session(id: "a1")])))))
+
+    answer.yield(error)
+    if error == nil {
+      await store.receive(\.renameProfileSucceeded)
+    } else {
+      await store.receive(\.renameProfileFailed)
+    }
+    let expected = error == nil ? "office" : "work"
+    #expect(store.state.archived?.profileName == expected)
+    await store.send(.archived(.presented(.restoreButtonTapped(id: "a1"))))
+    await store.receive(\.archived.presented.restoreSucceeded)
+    #expect(restoredWith.value == [expected])
+    await store.finish()
+  }
+
+  @Test func archivedSheetOfAnotherProfileIgnoresARename() async {
+    let (store, answer) = heldRenameStore(.inMemory())
+    store.exhaustivity = .off
+
+    await store.send(.renameProfileButtonTapped(name: "work", newName: "office"))
+    await store.send(.selectProfile(name: "home"))
+    await store.send(.archivedButtonTapped)
+    answer.yield(nil)
+    await store.receive(\.renameProfileSucceeded)
+    #expect(store.state.archived?.profileName == "home")
+    await store.finish()
   }
 
   // (a) The persisted profile no longer exists on the server → re-home to default and fetch
@@ -5549,9 +5691,14 @@ struct SessionListFeatureTests {
       }
     }
 
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "work-renamed"))
+    await store.send(.renameProfileButtonTapped(name: "work", newName: "work-renamed")) {
+      $0.pendingProfileRenames = [
+        SessionListFeature.PendingProfileRename(profile: Profile(name: "work"), index: 1)
+      ]
+    }
     await store.receive(\.renameProfileSucceeded) {
       $0.profiles = [Profile(name: "default", isDefault: true), Profile(name: "work-renamed")]
+      $0.pendingProfileRenames = []
       $0.selectedProfileName = "work-renamed"
     }
     #expect(renamed.value.count == 1)
@@ -5618,9 +5765,14 @@ struct SessionListFeatureTests {
       $0.renamingProfileName = nil
       $0.profileRenameDraft = ""
     }
-    await store.receive(\.renameProfileButtonTapped)
+    await store.receive(\.renameProfileButtonTapped) {
+      $0.pendingProfileRenames = [
+        SessionListFeature.PendingProfileRename(profile: Profile(name: "work"), index: 1)
+      ]
+    }
     await store.receive(\.renameProfileSucceeded) {
       $0.profiles = [Profile(name: "default", isDefault: true), Profile(name: "work-2")]
+      $0.pendingProfileRenames = []
       $0.selectedProfileName = "work-2"
     }
     #expect(renamed.value.first?.1 == "work-2")
@@ -5794,9 +5946,14 @@ struct SessionListFeatureTests {
       $0.hermesProfiles.rename = { @Sendable _, _, _ in }
     }
 
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "job"))
+    await store.send(.renameProfileButtonTapped(name: "work", newName: "job")) {
+      $0.pendingProfileRenames = [
+        SessionListFeature.PendingProfileRename(profile: Profile(name: "work"), index: 1)
+      ]
+    }
     await store.receive(\.renameProfileSucceeded) {
       $0.profiles = [Profile(name: "default", isDefault: true), Profile(name: "job")]
+      $0.pendingProfileRenames = []
       $0.selectedProfileName = "job"
     }
     #expect(store.state.statusSessions == [Session(id: "w1")])

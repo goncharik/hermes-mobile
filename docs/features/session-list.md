@@ -414,9 +414,19 @@ A confirmed profile rename moves the profile's drafts and a confirmed profile de
 `AppFeature` observes `renameProfileSucceeded(name:newName:)` and `deleteProfileSucceeded(name:)`
 (`docs/architecture.md`, `ChatSnapshotClient`). The profile rename is confirmed-first, unlike the
 optimistic session rename: `renameProfileSucceeded` is where `profiles`, `selectedProfileName` (only
-if it is still the old name) and the saved preference change; `renameProfileFailed` only shows the
-error. A session opened during the request therefore never saves its draft under a name the server
-may refuse, and a profile switch made meanwhile stays.
+if it is still the old name) and the saved preference change; `renameProfileFailed(name:)` only shows
+the error. A session opened during the request therefore never saves its draft under a name the server
+may refuse, and a profile switch made meanwhile stays. Two rules cover the time until the reply:
+
+- **A reload never drops a profile whose rename is pending.** The server can leave the old name out of
+  `/api/profiles` while the rename runs. `pendingProfileRenames` keeps the entry, and a reload without
+  the old name puts it back before the check that re-homes a missing selection to `default`. This
+  also holds when the list already has the new name, which can belong to another profile, so the menu
+  can show both until the reply. The reply (or a confirmed delete of the profile) drops the entry;
+  a profile missing with no pending rename still re-homes.
+- **An open Archived sheet follows the confirmed rename.** The sheet copies the profile name when it
+  opens, so `renameProfileSucceeded` changes that copy too when it is the old name. Restore and Delete
+  then go out with the name the server has.
 
 **Archived-sheet delete is immediate — no confirmation (deliberate)**: those sessions are
 already tucked away and the sheet is the bulk-cleanup surface. Same optimistic shape as
