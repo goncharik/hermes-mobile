@@ -803,7 +803,7 @@ slash pipeline: exec → directive / `command.dispatch` fallback / alias hop) th
 `HealCursor` through its RPCs, so it heals at most once and every later RPC targets the healed id.
 
 The hydrate's own `session.resume` recreates on the same error, with one exception: a chat opened by
-a push or widget tap that was never hydrated shows "not found" instead
+a push or widget tap that was never hydrated asks in the list's profile, then shows "not found"
 (`docs/features/push-notifications.md`, "Which profile a tap opens").
 
 On a canonical session-authority host (`session_authority: true` on the ready, v0.22.3+),

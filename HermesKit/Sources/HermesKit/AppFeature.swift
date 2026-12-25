@@ -201,9 +201,12 @@ public struct AppFeature {
 
     /// The chat a push names. It carries only a session id (the generic-body privacy rule), so
     /// it means the live slot or a loaded row with that id; otherwise a chat of the server the
-    /// app runs, `server` before the list exists, with the profile unknown.
+    /// app runs, `server` before the list exists, with the profile unknown. A slot whose session
+    /// was never found has only a guessed profile, so it doesn't count.
     func chatID(pushed sessionID: String, server: ServerID?) -> ChatID {
-      if let id = liveChat?.chatID, id.sessionID == sessionID { return id }
+      if let chat = liveChat, !chat.wasNotFound, let id = chat.chatID, id.sessionID == sessionID {
+        return id
+      }
       if let row = home?.sessions.first(where: { $0.sessionID == sessionID }) { return row.id }
       return ChatID(
         serverID: home?.connection.serverID ?? server ?? .migrated, profile: .unknown,
@@ -1798,12 +1801,16 @@ public struct AppFeature {
   ///
   /// `profile` is the intent's row profile; a push tap knows none (`nil`). Then the session is
   /// looked up by its id: the live slot, the loaded rows, the profile this phone last had the
-  /// chat in (`ChatSnapshotClient.storedProfile`), else the list's profile. A chat of ANOTHER
-  /// profile resumes under that profile without changing the list's selection — the chat's own
-  /// `profileName` scopes its calls, exactly as a slot that outlived a profile switch does.
+  /// chat in (`ChatSnapshotClient.storedProfile`), else the list's profile. A slot whose session
+  /// was never found (`ChatFeature.State.wasNotFound`) holds a guess, so it is passed over and the
+  /// session looked up again. A chat of ANOTHER profile resumes under that profile without
+  /// changing the list's selection — the chat's own `profileName` scopes its calls, exactly as a
+  /// slot that outlived a profile switch does.
   /// Ignored on an agent without the profiles API, whose calls must stay profile-less (#114).
   ///
-  /// A session the server does not find shows that; it never becomes a new chat (`byID`).
+  /// A session the server does not find in that profile is asked for in the list's one
+  /// (`ChatFeature.State.fallbackProfileName`), then shows that; it never becomes a new chat
+  /// (`byID`).
   ///
   /// `armsApprovalHint` is a push tap's `isApproval`: the in-place branch then arms the #30
   /// recovery hint and drives its consuming hydrate. The other branches need no flag — the
@@ -1824,7 +1831,8 @@ public struct AppFeature {
     // clears (a tap's mark-then-clear nets zero); the content update arrives in place —
     // the live socket is already streaming, and the app activation fires the existing
     // `.foreground` re-hydrate.
-    if let viewing = state.currentViewingSessionID, isRequested(viewing) {
+    let wasNotFound = state.liveChat?.wasNotFound == true
+    if let viewing = state.currentViewingSessionID, isRequested(viewing), !wasNotFound {
       state.pendingApprovalSessionIDs.removeMatching(viewing)
       let read: Effect<Action>
       if let chat = state.liveChat {
@@ -1854,7 +1862,9 @@ public struct AppFeature {
     func bareSession(profileName: String?) -> Session {
       Session(id: ChatID(serverID: server, profileName: profileName, sessionID: sessionID))
     }
-    let slot = state.liveChat?.chatID.flatMap { isRequested($0) ? Session(id: $0) : nil }
+    let slot = state.liveChat?.chatID.flatMap {
+      isRequested($0) && !wasNotFound ? Session(id: $0) : nil
+    }
     let row = home.sessions.first { $0.sessionID == sessionID }
     // A chat of another profile than the list shows: open it directly under its own profile (the
     // list's row, if any, belongs to a different `state.db`).
@@ -1903,6 +1913,9 @@ public struct AppFeature {
     // `.onChange(of: currentViewingSessionID)` (one source of truth for nav-derived state).
     state.pendingApprovalSessionIDs.removeMatching(session.id)
     let badge = setBadge(state)
+    // The profile a tap found can be out of date (renamed on another device): the list's is next.
+    let fallback = byID && !Self.isSameProfile(profileName, home.scopedProfileName)
+      ? home.scopedProfileName : nil
     // Re-opening the slot's OWN session (e.g. tapping the glowing row of a detached
     // running turn): the accumulated live state must survive — a fresh
     // `ChatFeature.State` would discard the detached reasoning/tool/streaming rows.
@@ -1912,6 +1925,8 @@ public struct AppFeature {
       if expectsApproval {
         state.liveChat?.expectsPendingApproval = true
       }
+      // The list may have moved to another profile since this chat was not found.
+      if chat.wasNotFound { state.liveChat?.fallbackProfileName = fallback }
       let read = acknowledgeRead(
         &state,
         sessionID: session.id,
@@ -1945,6 +1960,12 @@ public struct AppFeature {
     )
     chat.expectsPendingApproval = expectsApproval
     chat.isOpenedByID = byID
+    chat.fallbackProfileName = fallback
+    // The same session under a wrong guess: what was typed there goes along.
+    if let open = state.liveChat, open.wasNotFound, chat.isComposerBlank,
+      open.connection.serverID == chat.connection.serverID, open.sessionKey == session.sessionID {
+      chat.composerText = open.composerText
+    }
     guard state.liveChat != nil else {
       seatLiveChat(chat, into: &state)
       return .merge(badge, read)

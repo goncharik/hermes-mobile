@@ -104,11 +104,17 @@ fires before the list's `.task` prefs reload; which profile the chat opens in is
 A push names only a session id, and the chat can be in another profile than the list shows: a new
 chat goes to the last used one. `reduceOpenSessionRouting` looks the session up in this order:
 
-1. the live slot (the chat keeps its own profile);
+1. the live slot (the chat keeps its own profile), unless its session was never found;
 2. the loaded rows;
 3. the profile this phone last had the chat in (`ChatSnapshotClient.storedProfile`: the snapshots
    and turn anchors are saved under the exact profile, and they survive a relaunch);
 4. the profile the list shows.
+
+The stored profile (3), or the one a widget tap names, can be out of date: a rename on another
+device does not reach this phone's store. When the server does not find the session there, the chat
+asks once more in the list's profile (`ChatFeature.State.fallbackProfileName`,
+`.fallbackActivateResult`). Only a success moves the chat, and its draft, to that profile; the next
+save then makes it the stored one.
 
 The list's own selection never changes. An agent without the profiles API is always asked without
 a profile (#114).
@@ -118,7 +124,13 @@ a profile (#114).
 `sessionNotFoundMessage` instead of the #17 recreate, with the socket left connected and nothing to
 send to; the next foreground asks again. Step 4 is a guess, so until then the chat's snapshot is not
 saved either: step 3 would read the wrong profile back on the next tap. After the first hydrate it
-is a chat like any other. Widget and Live Activity taps go the same way.
+is a chat like any other.
+
+A chat that was not found can stay open under the guessed profile (the iPad's detail column). It is
+marked `wasNotFound`, and the next tap for it does not match the slot: the rows, the stored profile
+and the list's profile are looked at again, and text typed in the meantime goes along.
+
+Widget and Live Activity taps go the same way.
 
 ## Delivered pushes wake the app (#138)
 

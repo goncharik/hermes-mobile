@@ -84,10 +84,22 @@ struct PushTapProfileTests {
     return store
   }
 
-  private func listStore() -> TestStoreOf<AppFeature> {
+  private func listStore(
+    layout: AppFeature.Layout = .compact
+  ) -> TestStoreOf<AppFeature> {
     makeStore(AppFeature.State(home: SessionListFeature.State(
       connection: connection, selectedProfileName: "default", profilesSupported: true
-    )))
+    ), layout: layout))
+  }
+
+  /// A launch after iOS closed the app, by the tap itself: no list rows are loaded yet.
+  private func coldLaunchTap(type: String = "complete") async -> TestStoreOf<AppFeature> {
+    let store = makeStore(AppFeature.State())
+    await store.send(.pushTapped(PushTap(sessionID: "s1", type: type)))
+    await store.send(.autoConnectSucceeded(connection))
+    await store.receive(\.pushTapped)
+    await store.send(.liveChat(.task))
+    return store
   }
 
   /// Send the first message of a new chat (it goes to `work`) and go back to the list.
@@ -191,7 +203,133 @@ struct PushTapProfileTests {
     await end(store)
   }
 
+  // MARK: A profile renamed on another device
+
+  /// The phone stored the chat under `work`, which the desktop app renamed to `job`; the list is
+  /// on `job`. The chat opens there with its draft, and the next tap finds it at once.
+  @Test(arguments: ["complete", "approval"])
+  func aChatOfAProfileRenamedElsewhereOpensInTheListsProfile(type: String) async {
+    chats.saveSnapshot(
+      .test("s1", profile: "work"), ChatSnapshot(updatedAt: Date(timeIntervalSince1970: 1))
+    )
+    chats.saveDraft(.test("s1", profile: "work"), "half a thought", Date(timeIntervalSince1970: 1))
+    preferences.saveSelectedProfileID(.test, "job")
+    agent.sessions.setValue(["s1": "job"])
+    agent.running.setValue(type == "approval")
+
+    let store = await coldLaunchTap(type: type)
+    await store.receive(\.liveChat.fallbackActivateResult)
+    let chat = store.state.liveChat
+    #expect(chat?.chatID == .test("s1", profile: "job"))
+    #expect(chat?.hasHydrated == true)
+    #expect(chat?.errorBanner == nil)
+    #expect(chat?.composerText == "half a thought")
+    #expect(
+      chat?.pendingInteraction
+        == (type == "approval" ? .approval(ChatFeature.recoveredApprovalRequest) : nil)
+    )
+    #expect(store.state.path.map(\.sessionKey) == ["s1"])
+    #expect(agent.count("session.resume work") == 1)
+    #expect(agent.count("session.resume job") == 1)
+    #expect(agent.count("session.create") == 0)
+    #expect(chats.loadDraft(.test("s1", profile: "job")) == "half a thought")
+    #expect(chats.loadDraft(.test("s1", profile: "work")) == nil)
+
+    await store.send(.liveChat(.persistNow))
+    await end(store)
+    #expect(chats.storedProfile(.test, "s1") == "job")
+
+    let next = await coldLaunchTap()
+    await next.receive(\.liveChat.activateResult)
+    #expect(next.state.liveChat?.chatID == .test("s1", profile: "job"))
+    #expect(next.state.liveChat?.hasHydrated == true)
+    #expect(agent.count("session.resume work") == 1)
+    await end(next)
+  }
+
+  /// Neither the stored profile nor the list's has it: the message, no new chat, and the stored
+  /// profile and draft stay as they were. The next foreground asks both again.
+  @Test func aChatThatNeitherProfileHasIsNotFound() async {
+    chats.saveSnapshot(
+      .test("s1", profile: "work"), ChatSnapshot(updatedAt: Date(timeIntervalSince1970: 1))
+    )
+    chats.saveDraft(.test("s1", profile: "work"), "half a thought", Date(timeIntervalSince1970: 1))
+
+    let store = await coldLaunchTap()
+    await store.receive(\.liveChat.fallbackActivateResult)
+    #expect(store.state.liveChat?.errorBanner == ChatFeature.sessionNotFoundMessage)
+    #expect(store.state.liveChat?.status == .ready)
+    #expect(store.state.liveChat?.chatID == .test("s1", profile: "work"))
+
+    await store.send(.liveChat(.foreground))
+    await store.receive(\.liveChat.fallbackActivateResult)
+    #expect(store.state.liveChat?.errorBanner == ChatFeature.sessionNotFoundMessage)
+    #expect(agent.count("session.resume work") == 2)
+    #expect(agent.count("session.resume default") == 2)
+    #expect(agent.count("session.create") == 0)
+
+    await store.send(.liveChat(.persistNow))
+    await end(store)
+    #expect(chats.storedProfile(.test, "s1") == "work")
+    #expect(chats.loadDraft(.test("s1", profile: "work")) == "half a thought")
+  }
+
   // MARK: Not found
+
+  /// iPad: the chat that was not found stays in the detail column under the guessed profile. Once
+  /// the list is on the right one, the next tap opens the chat there, with the text typed since.
+  @Test(arguments: [AppFeature.Layout.regular, .compact], [false, true])
+  func theNextTapLooksTheChatUpAgain(
+    layout: AppFeature.Layout, isLoaded: Bool
+  ) async {
+    agent.sessions.setValue(["s-far": "work"])
+    let store = listStore(layout: layout)
+    await store.send(.pushTapped(PushTap(sessionID: "s-far")))
+    await store.receive(\.home.delegate.openSession)
+    await appear(store)
+    #expect(store.state.liveChat?.errorBanner == ChatFeature.sessionNotFoundMessage)
+    await store.send(.liveChat(.binding(.set(\.composerText, "hi"))))
+
+    await store.send(.home(.selectProfile(name: "work")))
+    if isLoaded {
+      await store.send(.home(.sessionsResponse(.success([
+        Session(id: .test("s-far", profile: "work"), title: "Far"),
+      ]))))
+    }
+    await store.send(.pushTapped(PushTap(sessionID: "s-far", type: "approval")))
+    await store.receive(\.fillLiveChat)
+    if layout == .compact { await store.send(.liveChat(.task)) }
+    await store.receive(\.liveChat.activateResult)
+
+    let chat = store.state.liveChat
+    #expect(chat?.chatID == .test("s-far", profile: "work"))
+    #expect(chat?.hasHydrated == true)
+    #expect(chat?.errorBanner == nil)
+    #expect(chat?.composerText == "hi")
+    #expect(store.state.path.count == (layout == .compact ? 1 : 0))
+    #expect(store.state.pendingApprovalSessionIDs.isEmpty)
+    #expect(agent.count("session.create") == 0)
+    await end(store)
+  }
+
+  /// A tap after the list moved to another profile asks there too, though the chat in the detail
+  /// column is still under the stored one.
+  @Test func theNextTapAsksInTheListsNewProfile() async {
+    chats.saveSnapshot(.test("s1", profile: "work"), ChatSnapshot())
+    agent.sessions.setValue(["s1": "job"])
+    let store = listStore(layout: .regular)
+    await store.send(.pushTapped(PushTap(sessionID: "s1")))
+    await store.send(.liveChat(.task))
+    await store.receive(\.liveChat.fallbackActivateResult)
+    #expect(store.state.liveChat?.errorBanner == ChatFeature.sessionNotFoundMessage)
+
+    await store.send(.home(.selectProfile(name: "job")))
+    await store.send(.pushTapped(PushTap(sessionID: "s1")))
+    await store.receive(\.liveChat.fallbackActivateResult)
+    #expect(store.state.liveChat?.chatID == .test("s1", profile: "job"))
+    #expect(store.state.liveChat?.hasHydrated == true)
+    await end(store)
+  }
 
   /// The session is in a profile the phone doesn't know of, or it was deleted, listed or not: the
   /// chat says so and no new one is created. The guessed profile is not remembered.

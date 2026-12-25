@@ -74,6 +74,9 @@ private func requestID(_ frame: String) -> Int? {
 
 @Suite struct HermesGatewayClientTests {
   private let url = URL(string: "http://test.local:9119")!
+  /// For tests that send but are not about the timeout: it runs on the real clock, and a busy
+  /// machine can hold a full run for longer than the default 30 s.
+  private let patientTimeout = Duration.seconds(300)
 
   /// The live transport accepts inbound messages up to the server's 16 MiB `ws_max_size`, not
   /// `URLSessionWebSocketTask`'s 1 MiB default (a bigger `session.resume` / `events.since`
@@ -98,7 +101,7 @@ private func requestID(_ frame: String) -> Int? {
         inbound.yield(#"{"jsonrpc":"2.0","id":\#(id),"result":{"status":"streaming"}}"#)
       }
     }
-    let client = HermesGatewayClient.make { _ in transport }
+    let client = HermesGatewayClient.make(requestTimeout: patientTimeout) { _ in transport }
     let stream = client.connect(url, .token("t"))
     defer { withExtendedLifetime(stream) {} } // the connection lives as long as the stream
 
@@ -129,7 +132,7 @@ private func requestID(_ frame: String) -> Int? {
         inbound.yield(#"{"jsonrpc":"2.0","id":\#(id),"result":{"status":"ok"}}"#)
       }
     }
-    let client = HermesGatewayClient.make { _ in transport }
+    let client = HermesGatewayClient.make(requestTimeout: patientTimeout) { _ in transport }
     let stream = client.connect(url, .token("t"))
     var iterator = stream.makeAsyncIterator()
 
@@ -244,7 +247,7 @@ private func requestID(_ frame: String) -> Int? {
         inbound.yield(#"{"jsonrpc":"2.0","id":\#(id),"error":{"message":"bad session"}}"#)
       }
     }
-    let client = HermesGatewayClient.make { _ in transport }
+    let client = HermesGatewayClient.make(requestTimeout: patientTimeout) { _ in transport }
     let stream = client.connect(url, .token("t"))
     defer { withExtendedLifetime(stream) {} }
 
@@ -261,7 +264,7 @@ private func requestID(_ frame: String) -> Int? {
         inbound.yield(#"{"jsonrpc":"2.0","id":\#(id),"result":{"echo":\#(id)}}"#)
       }
     }
-    let client = HermesGatewayClient.make { _ in transport }
+    let client = HermesGatewayClient.make(requestTimeout: patientTimeout) { _ in transport }
     let stream = client.connect(url, .token("t"))
     defer { withExtendedLifetime(stream) {} }
 
@@ -398,7 +401,7 @@ private func requestID(_ frame: String) -> Int? {
     // Close the socket the moment the first request is transmitted (pending is
     // already registered by then, so this is deterministic).
     let transport = FakeTransport { _, inbound in inbound.finish() }
-    let client = HermesGatewayClient.make { _ in transport }
+    let client = HermesGatewayClient.make(requestTimeout: patientTimeout) { _ in transport }
     let stream = client.connect(url, .token("t"))
 
     await #expect(throws: GatewayError.disconnected) {
