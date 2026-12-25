@@ -178,9 +178,15 @@ in landscape and an overlay sidebar in portrait. Column visibility belongs to th
 system's own toggle, with ONE exception: "Chat not found…" is drawn in the list, so a not-found
 push, widget or link opens the list column when it is hidden. `showChatNotFound` bumps
 `AppFeature.State.showListRequests` (regular only; a counter, because the same message twice in a
-row is no state change), and `AppView` answers by setting its local `columnVisibility`, which
-starts at `.automatic`, to `.all`. "Looking for the chat…" does not open the list: the chat may
+row is no state change), and `HomeSplitView` (in `AppView.swift`) answers by setting its local
+`columnVisibility` to `.all`. "Looking for the chat…" does not open the list: the chat may
 still be found. Nothing in the app reads the visibility or hides the list.
+
+Until that first request `columnVisibility` is nil and the split view gets NO visibility binding, so
+it opens on the system's own default, which shows the list. Never start it at `.automatic`: bound,
+that value hides the list on an upright iPad and on a landscape Max (iOS 26.2 and 27.2), where the
+empty detail column then leaves a blank screen. Both cases build the same view type, so the first
+request updates the split view in place and keeps the chat, its composer and the list.
 
 **Selected-row highlight, no `List(selection:)`.** `AppFeature.State.highlightedSessionID`
 (`layout == .regular ? currentViewingSessionID : nil`, unit-tested for both layouts) is passed
@@ -285,7 +291,9 @@ the compact layout. Deployment target stays iOS 18.
 
 - `HermesMobileTests/AppLayoutTests.swift` — regular width and height enable the split on
   a phone; narrow/unresolved size classes stay compact; height-only changes update the layout;
-  the split renders one chat with its composer in the detail column.
+  the split renders one chat with its composer in the detail column; the list is shown when the
+  split opens (`testTheListIsShownWhenTheSplitOpens`); a not-found chat opens a hidden list, each
+  time, and keeps the open chat (`testAChatNotFoundOpensTheHiddenList`).
 - `HermesKit/Tests/HermesKitTests/AppFeatureTests.swift` — "Layout regime + the detached
   predicate" (`defaultLayoutIsCompactAndDetachedMeansEmptyPath`,
   `highlightedSessionIsNilInCompactEvenWithTheChatOnScreen`,

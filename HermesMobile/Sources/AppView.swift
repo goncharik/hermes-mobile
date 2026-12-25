@@ -13,9 +13,6 @@ struct AppView: View {
   // layout for the whole window.
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   @Environment(\.verticalSizeClass) private var verticalSizeClass
-  // The user's own: the system's sidebar button writes it. The app only ever opens the list, when
-  // the reducer asks for it (`showListRequests`).
-  @State private var columnVisibility = NavigationSplitViewVisibility.automatic
 
   private var layout: AppFeature.Layout {
     appLayout(horizontal: horizontalSizeClass, vertical: verticalSizeClass)
@@ -40,9 +37,6 @@ struct AppView: View {
       // branch) rather than the split view for the same reason.
       .onChange(of: layout, initial: true) { _, layout in
         store.send(.layoutChanged(layout))
-      }
-      .onChange(of: store.showListRequests) {
-        columnVisibility = .all
       }
   }
 
@@ -72,7 +66,7 @@ struct AppView: View {
           // to the pre-#80 root. In regular the sidebar shows the list and the detail column
           // shows the live-chat slot directly: the path holds no marker there
           // (`AppFeature.isChatDetached`), so the chat is never rendered twice.
-          NavigationSplitView(columnVisibility: $columnVisibility) {
+          HomeSplitView(showListRequests: store.showListRequests) {
             NavigationStack(path: $store.scope(state: \.path, action: \.path)) {
               // Which row is highlighted is `AppFeature.State.highlightedSessionID` (nil in
               // compact — unit-tested there). A plain optional, deliberately NOT
@@ -147,6 +141,31 @@ struct AppView: View {
         // change; the reducer records the new layout first, so that one is a no-op.
         .onDisappear { store.send(.chatViewDisappeared) }
     }
+  }
+}
+
+/// The split view of the home screen. The columns belong to the user and the system's sidebar
+/// button; the app only ever opens the list, when the reducer asks for it (`showListRequests`).
+private struct HomeSplitView<Sidebar: View, Detail: View>: View {
+  let showListRequests: Int
+  @ViewBuilder let sidebar: Sidebar
+  @ViewBuilder let detail: Detail
+  // nil until the first request, so the split view opens on its own default, which shows the list.
+  // `.automatic` is NOT that default: bound, it hides the list on an upright iPad and on a
+  // landscape Max.
+  @State private var columnVisibility: NavigationSplitViewVisibility?
+
+  var body: some View {
+    splitView.onChange(of: showListRequests) { columnVisibility = .all }
+  }
+
+  /// One concrete type for both cases: the first request then updates the split view in place and
+  /// keeps the list, the chat and what is typed in it.
+  private var splitView: NavigationSplitView<Sidebar, EmptyView, Detail> {
+    if let visibility = Binding($columnVisibility) {
+      return NavigationSplitView(columnVisibility: visibility) { sidebar } detail: { detail }
+    }
+    return NavigationSplitView { sidebar } detail: { detail }
   }
 }
 
