@@ -30,7 +30,7 @@ public struct SettingsServer: Equatable, Identifiable, Sendable {
   public var problem: ServerProblem?
   /// The `/api/status` version; `nil` hides the Agent row.
   public var agentVersion: String?
-  /// Whether the agent has `DELETE /api/sessions/{id}`. Known for the running server only.
+  /// Whether the agent has `DELETE /api/sessions/{id}`: the session list's verdict.
   public var deleteSupported: Bool
   /// The session list's verdict on the push plugin; `nil` for a server the app does not run.
   public var pushVerdict: Bool?
@@ -110,6 +110,15 @@ func checkServer(
   return await ServerCheck(problem: problem, agentVersion: version)
 }
 
+extension HermesRESTClient {
+  /// How a server lets a user sign in. One that does not answer gets the token field.
+  func signInCapability(_ baseURL: URL) async -> ServerAuthCapability {
+    guard let status = try? await status(baseURL) else { return .tokenOnly }
+    let providers = status.authRequired == true ? (try? await authProviders(baseURL)) ?? nil : nil
+    return ServerAuthCapability(from: status, providers: providers)
+  }
+}
+
 /// Settings → Servers → one server: its name, sign-in, agent (with the updater), profiles and
 /// push plugin. Every request goes to THIS page's server (`State.info.connection`), whichever
 /// server the app runs.
@@ -165,6 +174,10 @@ public struct ServerPageFeature {
     public var profileRenameDraft: String
     /// A refused rename or delete, shown under the profiles.
     public var profilesError: String?
+    /// The servers the Add profile screen offers, and whether the app has more servers than this
+    /// one: the session list's facts, kept current by `SettingsFeature`.
+    var addProfileServers: IdentifiedArrayOf<AddProfileFeature.ServerOption> = []
+    var hasOtherServers = false
     @Presents public var addProfile: AddProfileFeature.State?
     @Presents public var signIn: ReauthFeature.State?
     @Presents public var confirmationDialog: ConfirmationDialogState<Action.Dialog>?
@@ -336,7 +349,8 @@ public struct ServerPageFeature {
       /// Signed in again (already stored); another user's sign-in drops the old user's data.
       case signedIn(sameUser: Bool)
       case installPushPlugin
-      case profileCreated
+      /// A profile was created, on this page's server or on another one the Server row named.
+      case profileCreated(name: String, connection: ServerConnection)
       /// Rename or delete a profile. The session list runs the request, so leaving the page
       /// can't lose the reply (the drafts move only on it).
       case renameProfile(name: String, newName: String)
@@ -409,12 +423,7 @@ public struct ServerPageFeature {
           return .none
         }
         return .run { [rest] send in
-          let status = try? await rest.status(connection.baseURL)
-          let providers = status?.authRequired == true
-            ? (try? await rest.authProviders(connection.baseURL)) ?? nil : nil
-          await send(.signInMethodLoaded(
-            status.map { ServerAuthCapability(from: $0, providers: providers) } ?? .tokenOnly
-          ))
+          await send(.signInMethodLoaded(rest.signInCapability(connection.baseURL)))
         }
 
       case let .signInMethodLoaded(capability):
@@ -518,12 +527,19 @@ public struct ServerPageFeature {
         return .none
 
       case .addProfileTapped:
-        state.addProfile = AddProfileFeature.State(connection: state.info.connection)
+        // Starts on this page's server, whatever the pills show.
+        state.addProfile = AddProfileFeature.State(
+          connection: state.info.connection, servers: state.addProfileServers,
+          showsServerRow: state.hasOtherServers
+        )
         return .none
 
-      case .addProfile(.presented(.delegate(.created))):
+      case let .addProfile(.presented(.delegate(.created(name, connection)))):
         state.addProfile = nil
-        return .merge(.send(.delegate(.profileCreated)), loadProfiles(state))
+        return .merge(
+          .send(.delegate(.profileCreated(name: name, connection: connection))),
+          connection.serverID == state.info.id ? loadProfiles(state) : .none
+        )
 
       case .addProfile:
         return .none

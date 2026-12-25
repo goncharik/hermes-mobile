@@ -115,7 +115,7 @@ body the list's "New session" button (`.home(.delegate(.createSession))`) also c
 two can never drift. That gives, unchanged:
 
 - the last used server and profile (`newChatTarget`, #63; `docs/features/servers.md`), never the
-  list's selection;
+  choice of the list's pills;
 - the reusable-seat shortcut (`isReusableNewChat`): a slot that would be rebuilt identically
   is reset in place (draft text and staged attachments cleared) instead of being torn down and
   redialed, and a detached compact seat gets its marker back;

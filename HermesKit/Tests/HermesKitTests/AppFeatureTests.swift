@@ -296,13 +296,13 @@ struct AppFeatureTests {
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(
-          connection: connection, selectedProfileName: "work", profilesSupported: true
+          connection: connection, profilesSupported: true
         )
       )
     ) {
       AppFeature()
     }
-    let session = Session(id: "20260610_abc", title: "Protocol chat")
+    let session = Session(id: .test("20260610_abc", profile: "work"), title: "Protocol chat")
 
     await store.send(.home(.delegate(.openSession(session)))) {
       $0.liveChat = ChatFeature.State(
@@ -319,7 +319,7 @@ struct AppFeatureTests {
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(
-          connection: connection, selectedProfileName: "work", profilesSupported: true
+          connection: connection, profilesSupported: true
         )
       )
     ) {
@@ -808,13 +808,12 @@ struct AppFeatureTests {
     await store.send(.home(.onDisappear))
   }
 
-  /// Branch open threads the selected profile like any list-tap open — the replacement
-  /// chat carries `scopedProfileName` so resume/history scope to the right `state.db`.
+  /// Branch open threads the parent chat's profile like any list-tap open — the replacement
+  /// chat carries it so resume/history scope to the right `state.db`.
   @Test(arguments: ["work", "default"])
   func branchCreatedThreadsActiveProfileIntoNewChat(profile: String) async {
     var home = SessionListFeature.State(connection: connection)
     home.profilesSupported = true
-    home.selectedProfileName = profile
     let store = TestStore(
       initialState: AppFeature.State(
         home: home,
@@ -1883,7 +1882,9 @@ struct AppFeatureTests {
     } withDependencies: {
       $0.preferences.savePinnedIDs = { @Sendable _, ids in if ids.isEmpty { pinsCleared.setValue(true) } }
       $0.preferences.saveSeenCounts = { @Sendable _, c in if c.isEmpty { seenCleared.setValue(true) } }
-      $0.preferences.clearSelectedProfileID = { @Sendable _ in profileCleared.setValue(true) }
+      $0.preferences.saveProfilesSupported = { @Sendable _, supported in
+        if !supported { profileCleared.setValue(true) }
+      }
       $0.preferences.loadCollapsedModelProviders = pickerPrefs.loadCollapsedModelProviders
       $0.preferences.saveCollapsedModelProviders = pickerPrefs.saveCollapsedModelProviders
       $0.preferences.loadFavoriteModels = pickerPrefs.loadFavoriteModels
@@ -1948,7 +1949,7 @@ struct AppFeatureTests {
       }
       guard source == .interactive else { return [] }
       trace.bobsListProfiles.withValue { $0.append(profile) }
-      return [Session(id: "s-bob")]
+      return profile == "bob-work" ? [] : [Session(id: "s-bob")]
     }
     let store = Store(
       initialState: AppFeature.State(home: SessionListFeature.State(connection: cookieConnection))
@@ -1956,7 +1957,7 @@ struct AppFeatureTests {
       AppFeature()
       Reduce { state, action in
         if case .home(.pollTick) = action { trace.pollTicks.withValue { $0 += 1 } }
-        if case .home(.profilesResponse) = action, let home = state.home, isBob(home.connection) {
+        if case .home(.profilesLoaded) = action, let home = state.home, isBob(home.connection) {
           trace.bobsProbes.withValue { $0 += 1 }
         }
         return .none
@@ -2031,7 +2032,9 @@ struct AppFeatureTests {
     #expect(store.home?.profilesSupported == true)
     #expect(store.home?.profiles.ids.elements == ["default", "bob-work"])
     #expect(trace.bobsProbes.value == 1)
-    #expect(trace.bobsListProfiles.value == ["default"])
+    // One request per profile.
+    await waitUntil { trace.bobsListProfiles.value.count == 2 }
+    #expect(Set(trace.bobsListProfiles.value) == ["default", "bob-work"])
     #expect(trace.pollTicks.value == 0)
   }
 
@@ -2044,14 +2047,17 @@ struct AppFeatureTests {
     await waitUntil { store.home?.sessions.isEmpty == false }
 
     signInBobOnTheServersPage(store)
-    await waitUntil { trace.bobsListProfiles.value.count == 1 }
+    // Two requests per load: one for each of bob's profiles.
+    await waitUntil { trace.bobsListProfiles.value.count == 2 && store.home?.isLoading == false }
     store.send(.home(.task))
-    await waitUntil { trace.bobsListProfiles.value.count == 2 }
+    await waitUntil { trace.bobsListProfiles.value.count == 4 && store.home?.isLoading == false }
     #expect(trace.bobsProbes.value == 2)
 
     for tick in 1...3 {
       await clock.advance(by: .seconds(10))
-      await waitUntil { trace.bobsListProfiles.value.count == 2 + tick }
+      await waitUntil {
+        trace.bobsListProfiles.value.count == 4 + 2 * tick && store.home?.isLoading == false
+      }
       #expect(trace.pollTicks.value == tick)
     }
   }
@@ -2097,7 +2103,7 @@ struct AppFeatureTests {
       await advanceUntil(clock, step: .milliseconds(300), limit: 10) { held.value == 1 }
     case "new profile":
       store.send(.home(.addProfileTapped))
-      store.send(.home(.addProfile(.presented(.delegate(.created(name: "alice-new"))))))
+      store.send(.home(.addProfile(.presented(.delegate(.created(name: "alice-new", connection: cookieConnection))))))
     case "cron jobs":
       store.send(.home(.cronJobActionFinished(id: "alice-job", kind: .pauseResume, error: nil)))
     default:
@@ -2218,13 +2224,13 @@ struct AppFeatureTests {
     }
   }
 
-  // When the agent lacks the profiles API, a stale custom pref must NOT leak into chats —
-  // `scopedProfileName` returns nil so the chat is unscoped (matches the unscoped list).
+  // When the agent lacks the profiles API, a stale custom pref must NOT leak into chats:
+  // the chat is unscoped (matches the unscoped list).
   @Test func customProfileDoesNotLeakIntoChatWhenProfilesUnsupported() async {
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(
-          connection: connection, selectedProfileName: "work", profilesSupported: false
+          connection: connection, profilesSupported: false
         )
       )
     ) {
@@ -2274,14 +2280,13 @@ struct AppFeatureTests {
       initialState: AppFeature.State(
         home: SessionListFeature.State(
           connection: connection,
-          // This row belongs to the newly-selected profile and must not be mutated by
-          // completion of the still-visible chat from `work`.
+          // This row belongs to another profile and must not be mutated by completion of the
+          // still-visible chat from `work`.
           sessions: [
             Session(
               id: .test("s1", profile: "personal"), messageCount: 4, unread: true, isActive: true
             )
           ],
-          selectedProfileName: "personal",
           profilesSupported: true
         ),
         path: StackState([ChatScreen.State(sessionKey: "s1")]),
@@ -2303,6 +2308,7 @@ struct AppFeatureTests {
     await store.send(.liveChat(.delegate(.runningChanged(
       sessionID: .test("s1", profile: "work"), running: false
     ))))
+    await store.receive(\.home.setSessionRunning) // no row of `work` to change
     await store.finish()
     #expect(store.state.home?.sessions.first?.isActive == true)
     #expect(store.state.home?.sessions.first?.unread == true)
@@ -2856,10 +2862,9 @@ struct AppFeatureTests {
 
   @Test func archivedOpenAcknowledgesSharedReadStateInArchivedProfile() async {
     let writes = LockIsolated<[(String, String?)]>([])
-    let archivedSession = Session(id: "archived", unread: false)
+    let archivedSession = Session(id: .test("archived", profile: "work"), unread: false)
     var home = SessionListFeature.State(
       connection: connection,
-      selectedProfileName: "work",
       profilesSupported: true
     )
     home.archived = ArchivedSessionsFeature.State(
@@ -2891,12 +2896,12 @@ struct AppFeatureTests {
   @Test func loadedRowPushAcknowledgesSharedReadState() async {
     let writes = LockIsolated<[(String, String?)]>([])
     let push = PushClient.inMemory()
+    let pushed = ChatID.test("pushed", profile: "work")
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(
           connection: connection,
-          sessions: [Session(id: "pushed", unread: true)],
-          selectedProfileName: "work",
+          sessions: [Session(id: pushed, unread: true)],
           profilesSupported: true
         )
       )
@@ -2913,7 +2918,7 @@ struct AppFeatureTests {
     await store.send(.pushTapped(PushTap(sessionID: "pushed")))
     await store.receive(\.home.delegate.openSession)
     await store.finish()
-    #expect(store.state.home?.sessions[id: "pushed"]?.unread == false)
+    #expect(store.state.home?.sessions[id: pushed]?.unread == false)
     #expect(writes.value.first?.0 == "pushed")
     #expect(writes.value.first?.1 == "work")
   }
@@ -3364,8 +3369,8 @@ struct AppFeatureTests {
       initialState: AppFeature.State(
         home: SessionListFeature.State(
           connection: connection,
+          filter: SessionFilter(serverID: .test, profileName: "home"),
           sessions: listHasSameID ? [Session(id: .test("s1", profile: "home"))] : [],
-          selectedProfileName: "home",
           profilesSupported: true
         ),
         liveChat: chat // empty path: the user is on the list
@@ -3398,7 +3403,7 @@ struct AppFeatureTests {
     #expect(store.state.liveChat?.chatID == .test("s1", profile: "work"))
     #expect(store.state.liveChat?.composerText == "unsent draft")
     #expect(resumedProfiles.value == [.string("work")])
-    #expect(store.state.home?.selectedProfileName == "home")
+    #expect(store.state.home?.filter.profileName == "home")
     #expect(
       store.state.liveChat?.pendingInteraction
         == (type == "approval" ? .approval(ChatFeature.recoveredApprovalRequest) : nil)
@@ -3750,30 +3755,27 @@ struct AppFeatureTests {
     }
   }
 
-  /// A cold-launch replay must open the session under the PERSISTED profile: the replay
-  /// fires synchronously at home creation, BEFORE the list's `.task` reloads prefs — an
-  /// unseeded profile would resume unscoped (the server's LAUNCH profile), and the "session
-  /// not found" self-heal would recreate the session empty there. A persisted `"default"`
-  /// (saved by a successful profiles probe) seeds the same way (#114).
+  /// A cold-launch replay must open the session under the PERSISTED (last used) profile: the
+  /// replay fires synchronously at home creation, BEFORE the list's rows load — an unscoped
+  /// open would resume in the server's LAUNCH profile, and the "session not found" self-heal
+  /// would recreate the session empty there. `"default"` is threaded the same way (#114).
   @Test(arguments: ["work", "default"])
   func coldLaunchReplayResumesUnderPersistedProfile(profile: String) async {
     let store = TestStore(initialState: AppFeature.State(autoConnecting: true)) {
       AppFeature()
     } withDependencies: {
-      $0.preferences.loadSelectedProfileID = { _ in profile }
+      $0.preferences.loadLastUsedProfile = { _ in profile }
     }
     store.exhaustivity = .off
 
     await store.send(.pushTapped(PushTap(sessionID: "cron_job1_20260724"))) {
       $0.pendingPushTap = PushTap(sessionID: "cron_job1_20260724")
     }
-    // Home is seeded with the persisted selection (the list's capability probe still
-    // corrects `profilesSupported` afterwards).
+    // Home knows of the profiles from the start (the list's capability probe still corrects
+    // `profilesSupported` afterwards).
     await store.send(.autoConnectSucceeded(connection)) {
       $0.autoConnecting = false
-      $0.home = SessionListFeature.State(
-        connection: self.connection, selectedProfileName: profile, profilesSupported: true
-      )
+      $0.home = SessionListFeature.State(connection: self.connection, profilesSupported: true)
       $0.pendingPushTap = nil
     }
     await store.receive(\.pushTapped)
@@ -3841,7 +3843,9 @@ struct AppFeatureTests {
     }
     // Log into a DIFFERENT server → no replay; the foreign approval badge is scrubbed.
     await store.send(.onboarding(.delegate(.connected(connection)))) {
-      $0.home = SessionListFeature.State(connection: self.connection)
+      $0.home = .landing(
+        on: self.connection, besides: Server(id: .other, address: "http://old.tailnet:9119")
+      )
       $0.pendingPushTap = nil
       $0.pendingPushTapServerID = nil
       $0.pendingApprovalSessionIDs = []
@@ -3876,7 +3880,9 @@ struct AppFeatureTests {
     }
     // Log into a DIFFERENT server → no replay; the WHOLE foreign badge set is scrubbed.
     await store.send(.onboarding(.delegate(.connected(connection)))) {
-      $0.home = SessionListFeature.State(connection: self.connection)
+      $0.home = .landing(
+        on: self.connection, besides: Server(id: .other, address: "http://old.tailnet:9119")
+      )
       $0.pendingPushTap = nil
       $0.pendingPushTapServerID = nil
       $0.pendingApprovalSessionIDs = []
@@ -4537,7 +4543,9 @@ struct AppFeatureTests {
       $0.pendingPushTap = nil
     }
     await store.send(.onboarding(.delegate(.connected(other)))) {
-      $0.home = SessionListFeature.State(connection: other)
+      $0.home = .landing(
+        on: other, besides: Server(id: .test, address: "http://mac.tailnet:9119")
+      )
       $0.pendingLaunchIntent = nil
       $0.pendingPushTapServerID = nil
       $0.pendingApprovalSessionIDs = []
@@ -4988,7 +4996,8 @@ struct AppFeatureTests {
     preferences.saveServerURL("http://mac.tailnet:9119")
     preferences.savePinnedIDs(["s-pinned"])
     preferences.saveSeenCounts(["s-pinned": 3])
-    preferences.saveSelectedProfileID("work")
+    preferences.saveProfilesSupported(.test, true)
+    preferences.saveSessionFilter(SessionFilter(serverID: .test, profileName: "work"))
     preferences.saveDefaultSessionSwipeAction(.delete)
     preferences.savePushDeviceToken("cafef00d")
     preferences.saveAutoSpeakReplies(true)
@@ -5029,7 +5038,8 @@ struct AppFeatureTests {
     #expect(preferences.loadServerURL() == nil)
     #expect(preferences.loadPinnedIDs().isEmpty)
     #expect(preferences.loadSeenCounts().isEmpty)
-    #expect(preferences.loadSelectedProfileID() == nil)
+    #expect(!preferences.loadProfilesSupported(.test))
+    #expect(preferences.loadSessionFilter() == .all)
     #expect(preferences.loadDefaultSessionSwipeAction() == .default) // swipe pref reset too
     #expect(preferences.loadAutoSpeakReplies() == false) // read-aloud toggle off (#74)
     #expect(preferences.loadCollapsedModelProviders() == []) // model picker prefs (#130)
@@ -5674,7 +5684,9 @@ struct AppFeatureTests {
       $0.pendingPushTapServerID = .other
     }
     await store.send(.autoConnectSucceeded(connection)) {
-      $0.home = SessionListFeature.State(connection: self.connection)
+      $0.home = .landing(
+        on: self.connection, besides: Server(id: .other, address: "http://old.tailnet:9119")
+      )
       $0.pendingPushTap = nil
       $0.pendingPushTapServerID = nil
       $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
@@ -5722,7 +5734,8 @@ struct AppFeatureTests {
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(
-          connection: connection, selectedProfileName: "home", profilesSupported: true
+          connection: connection, filter: SessionFilter(serverID: .test, profileName: "home"),
+          profilesSupported: true
         )
       )
     ) {
@@ -5745,7 +5758,8 @@ struct AppFeatureTests {
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(
-          connection: connection, selectedProfileName: "home", profilesSupported: true
+          connection: connection, filter: SessionFilter(serverID: .test, profileName: "home"),
+          profilesSupported: true
         )
       )
     ) {
@@ -5770,7 +5784,7 @@ struct AppFeatureTests {
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(
-          connection: connection, selectedProfileName: "default", profilesSupported: true
+          connection: connection, profilesSupported: true
         ),
         liveChat: chat,
         layout: .regular
@@ -5896,7 +5910,7 @@ struct AppFeatureTests {
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(
-          connection: connection, selectedProfileName: "work", profilesSupported: true
+          connection: connection, profilesSupported: true
         ),
         liveChat: ChatFeature.State(connection: connection, profileName: nil, composerText: ""),
         layout: .regular
@@ -6858,7 +6872,6 @@ struct AppFeatureTests {
         home: SessionListFeature.State(
           connection: connection,
           profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-          selectedProfileName: "default",
           profilesSupported: true
         ),
         liveChat: seat,
@@ -6876,9 +6889,9 @@ struct AppFeatureTests {
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
-    await store.send(.home(.selectProfile(name: "work")))
-    await store.receive(\.home.sessionsResponse)
-    await store.receive(\.home.cronJobsResponse)
+    await store.send(.home(.profilePicked(SessionScope(serverID: .test, profileName: "work"))))
+    await store.finish()
+    #expect(store.state.home?.filter.profileName == "work")
     #expect(store.state.liveChat == seat)
   }
 
@@ -6890,7 +6903,7 @@ struct AppFeatureTests {
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(
-          connection: connection, selectedProfileName: "work", profilesSupported: true
+          connection: connection, profilesSupported: true
         ),
         path: layout == .compact ? StackState([ChatScreen.State(sessionKey: nil)]) : .init(),
         liveChat: chat,
@@ -7013,7 +7026,6 @@ struct AppFeatureTests {
       initialState: AppFeature.State(
         home: SessionListFeature.State(
           connection: connection,
-          selectedProfileName: "default",
           profilesSupported: false
         ),
         liveChat: seat,
@@ -7032,10 +7044,10 @@ struct AppFeatureTests {
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
-    #expect(store.state.home?.scopedProfileName == nil)
+    #expect(store.state.home?.profilesSupported == false)
 
     await store.send(.home(.profilesResponse(.success([Profile(name: "default", isDefault: true)]))))
-    #expect(store.state.home?.scopedProfileName == "default")
+    #expect(store.state.home?.profilesSupported == true)
     await store.receive(\.liveChat.teardown)
     await store.receive(\.switchLiveChat) {
       $0.liveChat = ChatFeature.State(connection: self.connection, profileName: "default", composerText: "")
@@ -7056,7 +7068,6 @@ struct AppFeatureTests {
           sessions: [
             Session(id: .test("s1", profile: "work"), messageCount: 4, unread: true, isActive: true)
           ],
-          selectedProfileName: "work",
           profilesSupported: true
         ),
         path: StackState([ChatScreen.State(sessionKey: "s1")]),
@@ -7086,7 +7097,6 @@ struct AppFeatureTests {
         home: SessionListFeature.State(
           connection: connection,
           sessions: [Session(id: "s1", messageCount: 4, unread: true, isActive: true)],
-          selectedProfileName: "default",
           profilesSupported: true
         ),
         path: StackState([ChatScreen.State(sessionKey: "s1")]),
@@ -7124,7 +7134,6 @@ struct AppFeatureTests {
         home: SessionListFeature.State(
           connection: connection,
           sessions: [session],
-          selectedProfileName: "default",
           profilesSupported: true
         )
       )
@@ -7157,7 +7166,6 @@ struct AppFeatureTests {
         home: SessionListFeature.State(
           connection: connection,
           profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-          selectedProfileName: "default",
           profilesSupported: true
         ),
         liveChat: chat,
@@ -7173,17 +7181,9 @@ struct AppFeatureTests {
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
     }
 
-    await store.send(.home(.selectProfile(name: "work"))) {
-      $0.home?.selectedProfileName = "work"
-      $0.home?.now = Date(timeIntervalSince1970: 0)
-      $0.home?.isLoading = true
-    }
-    await store.receive(\.home.sessionsResponse) {
-      $0.home?.statusSessions = []
-    }
-    await store.receive(\.home.cronJobsResponse) {
-      $0.home?.isLoading = false
-      $0.home?.cronJobsSupported = false
+    // The pills filter on the phone: no fetch either.
+    await store.send(.home(.profilePicked(SessionScope(serverID: .test, profileName: "work")))) {
+      $0.home?.filter = SessionFilter(serverID: .test, profileName: "work")
     }
     #expect(store.state.liveChat == chat)
   }
@@ -7544,7 +7544,9 @@ struct AppFeatureTests {
     } withDependencies: {
       quietList(&$0)
       $0.bearerTokens = tokenStore
-      $0.preferences.clearSelectedProfileID = { @Sendable _ in profileCleared.setValue(true) }
+      $0.preferences.saveProfilesSupported = { @Sendable _, supported in
+        if !supported { profileCleared.setValue(true) }
+      }
       $0.push = PushClient.inMemory().client
     }
     store.exhaustivity = .off

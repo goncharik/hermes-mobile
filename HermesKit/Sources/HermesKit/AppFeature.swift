@@ -131,8 +131,7 @@ public struct AppFeature {
     /// stamped by the `.background` edge (`now` + the running slot's ~30 s grace + a margin)
     /// and reused by every write until `.active` clears it, so a change during the grace can't
     /// extend the promise past what the app can still observe. `nil` in the foreground, and
-    /// when the edge found nothing to mirror (`agentStatus == nil` — the unknown edge already
-    /// shortened the surfaces' promise).
+    /// when the edge found nothing to mirror (`agentStatus == nil`).
     var backgroundFreshUntil: Date?
 
     public init(
@@ -208,41 +207,40 @@ public struct AppFeature {
     }
 
     /// The chat a push names. It carries only a session id (the generic-body privacy rule), so
-    /// it means the live slot or a loaded row with that id; otherwise a chat of the server the
-    /// app runs, `server` before the list exists, with the profile unknown. A slot whose session
-    /// was never found has only a guessed profile, so it doesn't count.
+    /// it means the live slot or a loaded row with that id, whichever server it is on; otherwise a
+    /// chat of the server the app runs, `server` before the list exists, with the profile unknown.
+    /// A slot whose session was never found has only a guessed profile, so it doesn't count.
     func chatID(pushed sessionID: String, server: ServerID?) -> ChatID {
       if let chat = liveChat, !chat.wasNotFound, let id = chat.chatID, id.sessionID == sessionID {
         return id
       }
-      if let row = home?.sessions.first(where: { $0.sessionID == sessionID }) { return row.id }
+      if let row = home?.row(sessionID: sessionID) { return row.id }
       return ChatID(
-        serverID: home?.connection.serverID ?? server ?? .migrated, profile: .unknown,
+        serverID: home?.runningServerID ?? server ?? .migrated, profile: .unknown,
         sessionID: sessionID
       )
     }
 
     /// What the widgets and the aggregate Live Activity show (`AgentStatusProjection`), or
-    /// `nil` ("unknown" — hold, never end) while signed out or before the list's first
-    /// unfiltered fetch (of the process, or since a profile switch reset the rows).
+    /// `nil` ("unknown" — hold, never end) while signed out or before the first server answered.
+    /// It covers every server and profile, whatever the pills show; a server that stops answering
+    /// keeps its last rows.
     public var agentStatus: AgentStatusProjection? { agentStatusInputs?.projection }
 
     /// What `agentStatus` is built from — the cheap key the surfaces edge watches, so the
     /// projection is only built when an input moved (not on every streaming frame). The live
-    /// slot's running flag overrides its row. A slot the list doesn't carry (a new chat not
-    /// fetched yet, or one in another profile than the list shows) brings its own row, titled by
-    /// its first prompt. Only on the list's server: a row's link names no server.
+    /// slot's running flag overrides its row. A slot the list doesn't carry yet (a new chat)
+    /// brings its own row, titled by its first prompt.
     var agentStatusInputs: AgentStatusInputs? {
       guard let home, let sessions = home.statusSessions else { return nil }
       var inputs = AgentStatusInputs(
-        connection: home.connection,
         sessions: sessions,
         needsInput: needsInputSessionIDs,
         showsTitles: liveActivityShowsTitles,
-        profilesSupported: home.profilesSupported,
+        profileServerIDs: Set(home.servers.filter(\.profilesSupported).ids),
         finishedByPush: pushFinishedSessionIDs
       )
-      if let chat = liveChat, let id = chat.chatID, id.serverID == home.connection.serverID {
+      if let chat = liveChat, let id = chat.chatID, home.servers[id: id.serverID] != nil {
         inputs.slotID = id
         inputs.slotRunning = chat.isRunning
         if sessions[id: id] == nil {
@@ -254,14 +252,19 @@ public struct AppFeature {
       return inputs
     }
 
-    /// Profiles read for the unsent new chat in the slot (#63), by server. The list knows only
-    /// its own server's, and in compact its probe stops while a chat covers it.
+    /// The slot chat's server as the list knows it: can it delete sessions. `nil` without either.
+    var slotDeleteSupported: Bool? {
+      liveChat.flatMap { home?.servers[id: $0.connection.serverID]?.deleteSupported }
+    }
+
+    /// Profiles read for the unsent new chat in the slot (#63), by server. The list has its own,
+    /// but in compact its probes stop while a chat covers it.
     var newChatProfiles: [ServerID: ServerProfiles] = [:]
 
     /// What this process learned about a server's profiles; `nil` = nothing yet, so the stored
     /// verdict counts (`AppFeature.serverProfiles`).
     func loadedProfiles(of server: ServerID) -> ServerProfiles? {
-      let list = home.flatMap { $0.connection.serverID == server ? $0 : nil }
+      let list = home?.servers[id: server]
       if let list, !list.profiles.isEmpty {
         return ServerProfiles(isSupported: true, profiles: Array(list.profiles))
       }
@@ -333,19 +336,16 @@ public struct AppFeature {
     var request: Int
   }
 
-  /// `State.agentStatusInputs`: everything `AgentStatusProjection.make` reads, plus the list's
-  /// connection (an unknown projection under the SAME list is a profile switch; under a new
-  /// one, a different-user re-auth that already cleared the surfaces).
+  /// `State.agentStatusInputs`: everything `AgentStatusProjection.make` reads.
   struct AgentStatusInputs: Equatable, Sendable {
-    var connection: ServerConnection
     var sessions: IdentifiedArrayOf<Session>
     var needsInput: Set<ChatID>
     var slotID: ChatID?
     var slotRunning = false
     var slotSession: Session?
     var showsTitles: Bool
-    /// Without the profiles API no row may name a profile.
-    var profilesSupported: Bool
+    /// The servers with the profiles API: only their rows name a profile.
+    var profileServerIDs: Set<ServerID>
     var finishedByPush: Set<ChatID> = []
 
     var projection: AgentStatusProjection {
@@ -355,7 +355,7 @@ public struct AppFeature {
         slotRunning: slotID.map { ($0, slotRunning) },
         slotSession: slotSession,
         showsTitles: showsTitles,
-        profile: { profilesSupported ? $0.profile.name : nil },
+        profile: { profileServerIDs.contains($0.serverID) ? $0.profile.name : nil },
         finishedByPush: finishedByPush
       )
     }
@@ -474,6 +474,9 @@ public struct AppFeature {
     /// foreground re-hydrate.
     case backgroundGraceExpired
     case reauth(PresentationAction<ReauthFeature.Action>)
+    /// Internal: how a listed server without a stored sign-in lets the user in — raises the
+    /// re-sign-in sheet that its line above the list asked for.
+    case signInMethodLoaded(ServerID, ServerAuthCapability)
     /// Internal: the debounced Live Activity update / end fell due.
     case liveActivitySyncDue
     /// Internal: ActivityKit accepted start request `request` (the seat's token).
@@ -487,7 +490,7 @@ public struct AppFeature {
   /// the Live Activity's debounced update / end (both debounced, last-wins).
   private enum CancelID {
     case backgroundGrace, launchIntents, pushTaps, pushDeliveries, sessionRemovals, mirrorSync
-    case liveActivitySync, newChatProfiles
+    case liveActivitySync, newChatProfiles, signInMethod
   }
 
   /// How `syncLiveActivity` applies the projection to the activity.
@@ -601,6 +604,11 @@ public struct AppFeature {
             unreadableSignInFor: url, details: details
           )
           return observers
+        case let .several(first):
+          // The list opens at once and each server reports its own problem there: no probe.
+          state.didRunLaunchProbe = true
+          state.home = makeHomeState(connection: first)
+          return .merge(observers, landOnHome(&state, replaysLaunchAction: true))
         case let .found(stored):
           connection = stored
         }
@@ -681,6 +689,10 @@ public struct AppFeature {
         case let .unreadable(_, details):
           state.connectionFailed?.details = details
           return .none
+        case let .several(first):
+          state.connectionFailed = nil
+          state.home = makeHomeState(connection: first)
+          return landOnHome(&state, replaysLaunchAction: false)
         case let .found(connection):
           state.connectionFailed?.connection = connection
           return .concatenate(
@@ -774,8 +786,7 @@ public struct AppFeature {
           // observe: the grace window of a running slot plus a margin. Written NOW, not
           // debounced — an idle app may be suspended within seconds.
           var surfaces: Effect<Action> = .none
-          // An unknown projection has nothing to stamp: going unknown already shortened both
-          // surfaces to the margin (the `agentStatusInputs` edge).
+          // An unknown projection has nothing to stamp: no server answered yet.
           if let status = state.agentStatus {
             var freshFor = Self.backgroundFreshnessMargin
             if state.liveChat?.isRunning == true { freshFor += Self.backgroundGraceFreshness }
@@ -898,11 +909,7 @@ public struct AppFeature {
         return landOnHome(&state, replaysLaunchAction: false)
 
       case let .home(.delegate(.openSession(session, byID))):
-        guard let home = state.home else { return .none }
-        // Carry the active profile so resume/history scope to the right `state.db`.
-        return reduceOpenSession(
-          &state, session: session, profileName: home.scopedProfileName, byID: byID
-        )
+        return reduceOpenSession(&state, session: session, byID: byID)
 
       case let .home(.delegate(.createSession(initialComposerText, server))):
         // A prefilled chat (push "Ask agent") is not pristine, so its focus token stays nil.
@@ -920,13 +927,8 @@ public struct AppFeature {
 
       case let .newChatProfilesLoaded(server, .success(profiles)):
         state.newChatProfiles[server] = ServerProfiles(isSupported: true, profiles: profiles)
-        // A stored selection is the verdict that the server has profiles (as after the list's own
-        // probe), so the next new chat there starts with its profile.
-        if preferences.loadSelectedProfileID(server) == nil {
-          preferences.saveSelectedProfileID(
-            server, SessionListFeature.State.persistedProfileName(preferences, server: server)
-          )
-        }
+        // As after the list's own probe: the next new chat there starts with its profile.
+        preferences.saveProfilesSupported(server, true)
         return .none
 
       case let .newChatProfilesLoaded(server, .failure(error)):
@@ -936,15 +938,13 @@ public struct AppFeature {
         preferences.forgetProfiles(of: server)
         return .none
 
-      case .home(.profilesResponse(.success)):
+      case let .home(.profilesLoaded(server, .success)):
         // The list's own answer is newer than one read for a chat.
-        if let server = state.home?.connection.serverID { state.newChatProfiles[server] = nil }
+        state.newChatProfiles[server] = nil
         return .none
 
-      case .home(.profilesResponse(.failure(.notFound))):
-        if let server = state.home?.connection.serverID {
-          state.newChatProfiles[server] = ServerProfiles(isSupported: false)
-        }
+      case let .home(.profilesLoaded(server, .failure(.notFound))):
+        state.newChatProfiles[server] = ServerProfiles(isSupported: false)
         return .none
 
       case let .fillLiveChat(chat):
@@ -1084,13 +1084,39 @@ public struct AppFeature {
         // The live (gated) session died — attached or detached, the slot is the one chat.
         // The chat already paused its own reconnect; raise the re-auth modal seeded from its
         // connection (server URL + regime + identity). Ignore if a modal is already up.
-        guard state.reauth == nil, let chat = state.liveChat else { return .none }
+        guard let chat = state.liveChat else { return .none }
+        raiseReauth(expired: chat.connection, &state)
+        return .none
+
+      case let .home(.delegate(.serverNeedsSignIn(server))):
+        // "Sign in" on a server's line above the list.
+        guard state.reauth == nil, let home = state.home,
+          let connection = home.connection(to: server)
+        else { return .none }
+        guard home.servers[id: server]?.connection == nil else {
+          raiseReauth(expired: connection, &state)
+          return .none
+        }
+        // No sign-in is stored, so the regime is not known: the server says how to sign in.
+        return .run { [rest] send in
+          await send(.signInMethodLoaded(server, rest.signInCapability(connection.baseURL)))
+        }
+        .cancellable(id: CancelID.signInMethod, cancelInFlight: true)
+
+      case let .signInMethodLoaded(server, capability):
+        guard state.reauth == nil, let home = state.home, home.servers[id: server] != nil,
+          let url = home.connection(to: server)?.baseURL
+        else { return .none }
         state.reauth = ReauthFeature.State(
-          expired: chat.connection,
-          // Whatever the onboarding screen last probed — empty after a launch auto-restore,
-          // which `providerLabel` handles by falling back to the wire provider name.
-          oauthProviders: state.onboarding.lastProbedCapability?.oauthProviders ?? []
+          serverID: server, serverURL: url, capability: capability
         )
+        state.reauth?.canWait = home.servers.count > 1
+        return .none
+
+      case .reauth(.presented(.delegate(.notNow))):
+        // The server keeps its line above the list; a chat on it stays paused until its next
+        // foreground asks again.
+        state.reauth = nil
         return .none
 
       case let .reauth(.presented(.delegate(.reauthenticated(connection, sameUser)))):
@@ -1101,7 +1127,12 @@ public struct AppFeature {
         // finished — does not. Re-seeding the captured pair would put a retired refresh token
         // back in play, and the portal answers a replayed refresh token by revoking the
         // session. The store owns the pair; this reduction only routes the connection.
-        return applySignIn(connection, sameUser: sameUser, &state)
+        let hadProblem = state.home?.servers[id: connection.serverID]?.problem != nil
+        let signIn = applySignIn(connection, sameUser: sameUser, &state)
+        // Its line above the list goes once it answered under the new sign-in. (Another user's
+        // list is loaded in any case.)
+        guard sameUser, hadProblem else { return signIn }
+        return .merge(signIn, .send(.home(.serverReconnected(connection.serverID))))
 
       case let .home(.delegate(.serverSignedIn(connection, sameUser))):
         // The same outcome from a server's page in Settings.
@@ -1149,13 +1180,13 @@ public struct AppFeature {
         // under its parent) once its DB row exists server-side — an abandoned branch
         // simply never appears (documented v1 behavior, no optimistic insert).
         guard let home = state.home else { return .none }
-        // The branch lives on the SOURCE chat's server, in its profile. Both can differ from the
-        // list's (a chat started on another server, a profile switch that kept the chat open):
-        // opened under the list's it would miss its state.db and start an unrelated session.
+        // The branch lives on the SOURCE chat's server, in its profile: opened under another one
+        // it would miss its state.db and start an unrelated session.
         var chat = ChatFeature.State(
           connection: state.liveChat?.connection ?? home.connection,
           resumeStoredID: creation.handle.storedSessionID,
-          profileName: state.liveChat.map(\.profileName) ?? home.scopedProfileName
+          profileName: state.liveChat.map(\.profileName)
+            ?? newChatProfile(state, on: home.runningServerID, name: nil)
         )
         // A session-authority branch (#159, no seed) is already a persisted copy: it opens by
         // stored id like any list row.
@@ -1177,13 +1208,8 @@ public struct AppFeature {
         // The slot reporting this session's running state again — a new turn, or a foreground
         // hydrate confirming the end — is fresher than a push's "finished" mark (#138).
         state.pushFinishedSessionIDs.remove(sessionID)
-        let canPatchVisibleRow: Bool
-        if let home = state.home, state.liveChat != nil {
-          canPatchVisibleRow = home.covers(sessionID)
-        } else {
-          canPatchVisibleRow = false
-        }
-        let glow: Effect<Action> = canPatchVisibleRow
+        let isListed = state.home?.servers[id: sessionID.serverID] != nil
+        let glow: Effect<Action> = isListed && state.liveChat != nil
           ? .send(.home(.setSessionRunning(id: sessionID, running: running)))
           : .none
         // A completion that lands while this chat is on screen has already been seen. Advance
@@ -1288,9 +1314,8 @@ public struct AppFeature {
         guard isCurrentServer(removal.connection, state) else { return .none }
         let isDelete = removal.kind == .delete
         let verdict = isDelete && error.isMissingEndpointVerdict
-        // Another server's verdict stays with the chat that asked (`deleteFailed`).
-        if verdict, state.home?.connection.serverID == removal.connection.serverID {
-          state.home?.deleteSupported = false
+        if verdict {
+          state.home?.servers[id: removal.connection.serverID]?.deleteSupported = false
         }
         // Routed on the chat's own in-flight id, not `chatID`: a #17 heal may have
         // recreated the session meanwhile, and the chat that asked must still get its items
@@ -1351,11 +1376,10 @@ public struct AppFeature {
         }
         state.liveActivity?.id = id
         // Catch up with whatever changed while the request was in flight (changes skip a seat
-        // without an id). A background edge, or the projection going unknown, during the
-        // request moved the stale date too.
-        let status = state.agentStatus
-        let restamp = state.isSceneBackgrounded || status == nil
-        return syncLiveActivity(status, &state, restamp ? .restamp : .immediate)
+        // without an id). A background edge during the request moved the stale date too.
+        return syncLiveActivity(
+          state.agentStatus, &state, state.isSceneBackgrounded ? .restamp : .immediate
+        )
 
       case let .liveActivityStartFailed(request):
         // Free the seat so the next change may try again; the failure is only debug-logged.
@@ -1424,16 +1448,13 @@ public struct AppFeature {
         return .none
       }
     }
-    // The chat ⋯ menu's Delete follows the list's delete capability (one server-wide flag):
+    // The chat ⋯ menu's Delete follows the delete capability of the chat's server:
     // a 404/405 verdict from the list, the archived sheet mirrored onto it, or the chat's
     // own delete (`sessionRemovalFinished`), hides the open chat's Delete too. Seats pick the
     // flag up in `seatLiveChat`.
-    .onChange(of: \.home?.deleteSupported) { _, supported in
+    .onChange(of: \.slotDeleteSupported) { _, supported in
       Reduce { state, _ in
-        if let supported, let chat = state.liveChat,
-          chat.connection.serverID == state.home?.connection.serverID {
-          state.liveChat?.deleteSupported = supported
-        }
+        if let supported { state.liveChat?.deleteSupported = supported }
         return .none
       }
     }
@@ -1442,30 +1463,13 @@ public struct AppFeature {
     // App Group mirror once the burst settles and syncs the Live Activity (start / update / end).
     // Evaluated after every child reducer, so it reads the reduced state. It watches the cheap
     // inputs and builds the projection only when one moved. `nil` is "unknown" (signed out, or
-    // no unfiltered fetch yet): hold — never end; a logout clears the surfaces on its own. A
-    // projection going unknown under the same list (a profile switch reset its rows) stops
-    // vouching: both surfaces keep their content but go "Outdated" after the margin unless the
-    // refetch lands first — it may fail, or the user may background before it.
+    // no server answered yet): hold — never end; a logout clears the surfaces on its own.
     .onChange(of: \.agentStatusInputs) { old, new in
       Reduce { state, _ in
-        let previous = old?.projection
-        guard let status = new?.projection else {
-          guard let previous, let old, state.home?.connection == old.connection else {
-            return .none
-          }
-          return .merge(
-            writeMirror(
-              rows: previous.rows, freshUntil: unknownFreshUntil(state), debounced: false
-            ),
-            syncLiveActivity(nil, &state, .restamp)
-          )
-        }
-        guard status != previous else { return .none }
-        // Back from unknown, the activity's stale date was shortened: restamp it even when
-        // its content didn't change.
+        guard let status = new?.projection, status != old?.projection else { return .none }
         return .merge(
           syncMirror(status, state, debounced: true),
-          syncLiveActivity(status, &state, previous == nil ? .restamp : .debounced)
+          syncLiveActivity(status, &state, .debounced)
         )
       }
     }
@@ -1497,12 +1501,6 @@ public struct AppFeature {
       : now.addingTimeInterval(Self.foregroundFreshness)
   }
 
-  /// The promise for content the app can no longer back (the projection went unknown): the
-  /// suspension margin, or the background stamp when that is sooner.
-  private func unknownFreshUntil(_ state: State) -> Date {
-    min(freshUntil(state), date.now.addingTimeInterval(Self.backgroundFreshnessMargin))
-  }
-
   /// The "Live Activity" pref changed (Settings persisted it). Off ends every activity of the
   /// app at once (an in-flight start is ended when it lands — `liveActivityStarted` finds no
   /// seat) and drops a pending update; on starts one at once when agents are active.
@@ -1519,8 +1517,7 @@ public struct AppFeature {
   }
 
   /// Drives the aggregate Live Activity from `status`, the caller's `state.agentStatus` (#138),
-  /// so a caller that already built the projection doesn't build it again. `nil` (unknown) holds
-  /// the content; only a `restamp` acts on it, shortening the stale date (`unknownFreshUntil`).
+  /// so a caller that already built the projection doesn't build it again. `nil` (unknown) holds.
   /// - No activity and agents active → start one, only while the pref is on, the scene is in
   ///   the foreground and iOS allows activities; the seat is taken at once (id pending, a fresh
   ///   request token) so a second change can't start a second one, and `liveActivityStarted`
@@ -1536,16 +1533,7 @@ public struct AppFeature {
   private func syncLiveActivity(
     _ status: AgentStatusProjection?, _ state: inout State, _ mode: LiveActivitySync
   ) -> Effect<Action> {
-    guard let status else {
-      guard mode == .restamp, let seat = state.liveActivity, let id = seat.id else {
-        return .none
-      }
-      let staleDate = unknownFreshUntil(state)
-      return .merge(
-        .cancel(id: CancelID.liveActivitySync),
-        .run { [liveActivity] _ in await liveActivity.update(id, seat.content, staleDate) }
-      )
-    }
+    guard let status else { return .none }
     let content = status.activityContent
     guard let seat = state.liveActivity else {
       guard let content, state.liveActivityEnabled, !state.isSceneBackgrounded,
@@ -1615,15 +1603,9 @@ public struct AppFeature {
     _ status: AgentStatusProjection?, _ state: State, debounced: Bool
   ) -> Effect<Action> {
     guard let status else { return .none }
-    return writeMirror(rows: status.rows, freshUntil: freshUntil(state), debounced: debounced)
-  }
-
-  /// `syncMirror`'s write, for explicit rows and promise (the unknown edge re-sends the last
-  /// known rows with a short one).
-  private func writeMirror(
-    rows: [WidgetSessionRow], freshUntil: Date, debounced: Bool
-  ) -> Effect<Action> {
-    let snapshot = WidgetSessionSnapshot(freshUntil: freshUntil, isSignedIn: true, rows: rows)
+    let snapshot = WidgetSessionSnapshot(
+      freshUntil: freshUntil(state), isSignedIn: true, rows: status.rows
+    )
     return .run { [widgetMirror, clock, debugLog] _ in
       if debounced { try await clock.sleep(for: Self.surfacesSyncDebounce) }
       do {
@@ -1755,11 +1737,8 @@ public struct AppFeature {
     connection: ServerConnection,
     profileName: String?
   ) -> Effect<Action> {
-    // The id names the profile, so a chat that survived a sidebar profile switch can't touch
-    // another profile's row.
-    if state.home?.sessions[id: sessionID]?.unread != nil {
-      state.home?.sessions[id: sessionID]?.unread = false
-    }
+    // The id names the server and the profile, so this can't touch another one's row.
+    state.home?.updateRow(sessionID) { if $0.unread != nil { $0.unread = false } }
     return .run { [rest] _ in
       try? await rest.setUnread(connection, sessionID.sessionID, false, profileName)
     }
@@ -1808,16 +1787,16 @@ public struct AppFeature {
   /// on screen → in place; detached slot match (compact only) → re-attach; different
   /// session → slot replacement (marker only in compact). Never stacks.
   ///
-  /// `profile` is the intent's row profile; a push tap knows none (`nil`). Then the session is
-  /// looked up by its id: the live slot, the loaded rows, the profile this phone last had the
-  /// chat in (`ChatSnapshotClient.storedProfile`), else the list's profile. A slot whose session
-  /// was never found (`ChatFeature.State.wasNotFound`) holds a guess, so it is passed over and the
-  /// session looked up again. A chat of ANOTHER profile resumes under that profile without
-  /// changing the list's selection — the chat's own `profileName` scopes its calls, exactly as a
-  /// slot that outlived a profile switch does.
-  /// Ignored on an agent without the profiles API, whose calls must stay profile-less (#114).
+  /// `profile` is the intent's row profile, ignored while no server has the profiles API, whose
+  /// calls must stay profile-less (#114); a push tap knows none (`nil`). The chat is looked up by
+  /// its id: the live slot, then the loaded rows of every server. One that is neither opens on the
+  /// server the app runs, in that profile or, without one, in the profile this phone last had the
+  /// chat in (`ChatSnapshotClient.storedProfile`), else the pills' choice, else the last new
+  /// chat's. A slot whose session was never found (`ChatFeature.State.wasNotFound`) holds a guess,
+  /// so it is passed over and the session looked up again. The pills never move: the chat's own
+  /// `profileName` scopes its calls.
   ///
-  /// A session the server does not find in that profile is asked for in the list's one
+  /// A session the server does not find in that profile is asked for in one more
   /// (`ChatFeature.State.fallbackProfileName`), then shows that; it never becomes a new chat
   /// (`byID`).
   ///
@@ -1828,7 +1807,7 @@ public struct AppFeature {
     _ state: inout State, sessionID: String, profile: String?, armsApprovalHint: Bool
   ) -> Effect<Action> {
     guard let home = state.home else { return .none }
-    let profile = home.profilesSupported ? profile : nil
+    let profile = home.servers.contains(where: \.profilesSupported) ? profile : nil
     /// Whether a chat is the one asked for; without a profile the session id decides.
     func isRequested(_ id: ChatID) -> Bool {
       id.sessionID == sessionID && (profile == nil || id.profile == ProfileKey(profile))
@@ -1867,50 +1846,69 @@ public struct AppFeature {
       }
       return .merge(setBadge(state), read)
     }
-    let server = home.connection.serverID
-    func bareSession(profileName: String?) -> Session {
-      Session(id: ChatID(serverID: server, profileName: profileName, sessionID: sessionID))
-    }
-    let slot = state.liveChat?.chatID.flatMap {
-      isRequested($0) && !wasNotFound ? Session(id: $0) : nil
-    }
-    let row = home.sessions.first { $0.sessionID == sessionID }
-    // A chat of another profile than the list shows: open it directly under its own profile (the
-    // list's row, if any, belongs to a different `state.db`).
-    var chatProfile = profile
-    if chatProfile == nil, slot == nil, row == nil, home.profilesSupported {
-      chatProfile = chatSnapshot.storedProfile(server, sessionID)
-    }
-    if let chatProfile, !Self.isSameProfile(chatProfile, home.scopedProfileName) {
-      return reduceOpenSession(
-        &state, session: bareSession(profileName: chatProfile), profileName: chatProfile,
-        byID: true
-      )
-    }
     // Otherwise share the SAME `openSession` flow a list tap uses: a DETACHED slot match
     // (compact only — the user popped to the list; in regular a slot match always took
     // the branch above) pushes the marker back and re-attaches live (no re-init, no
     // dup); a different session replaces the slot and SETS the path — the single new
     // marker in compact, left empty in regular where the slot IS the detail column
     // (`seatLiveChat` resets rather than appends — no stacking on cold launch either).
-    // The slot is looked up first and keeps its own profile: the user may have switched the
-    // list to another one since, and a push names only the session id. The re-attach needs no
-    // more than the id.
-    // Otherwise prefer the loaded `Session` (carries a title); fall back to a minimal
-    // `Session(id:)` if it isn't in the list (the chat resumes by stored id and hydrates the
-    // title).
-    let session = slot ?? row ?? bareSession(profileName: home.scopedProfileName)
+    // The slot is looked up first: a push names only the session id, and another server can have
+    // the same one. The re-attach needs no more than the id.
+    // Otherwise prefer the loaded `Session` (carries a title, its server and its profile); fall
+    // back to a minimal `Session(id:)` if it isn't in the list (the chat resumes by stored id and
+    // hydrates the title).
+    let slot = state.liveChat?.chatID.flatMap {
+      isRequested($0) && !wasNotFound ? Session(id: $0) : nil
+    }
+    let server = home.runningServerID
+    let session = slot
+      ?? home.row(sessionID: sessionID, profileName: profile)
+      ?? Session(id: ChatID(
+        serverID: server,
+        profileName: tappedChatProfile(
+          state, on: server, known: profile ?? chatSnapshot.storedProfile(server, sessionID)
+        ),
+        sessionID: sessionID
+      ))
     // Opening clears the badge entry + marks current-viewing (handled in the openSession case).
     return .send(.home(.delegate(.openSession(session, byID: true))))
   }
 
-  /// Open `session` into the live-chat slot under `profileName` — the body of the list's
-  /// `openSession` delegate (which passes the selected profile) and of a cross-profile
-  /// push or widget open (which passes the chat's). `byID`: see `ChatFeature.State.isOpenedByID`.
+  /// The profile a tapped chat of `server` is asked for in: the `known` one, else the pills' while
+  /// they show that server, else the last new chat's there. A known name counts as it is, also one
+  /// the server no longer lists (renamed on another device): the chat's draft is stored under it,
+  /// and `fallbackProfile` is asked next.
+  private func tappedChatProfile(
+    _ state: State, on server: ServerID, known: String?
+  ) -> String? {
+    if let known, serverProfiles(state, server).isSupported { return known }
+    let filter = state.home?.filter
+    let chosen = filter?.serverID == server ? filter?.profileName : nil
+    return newChatProfile(state, on: server, name: chosen)
+  }
+
+  /// The profile a tapped chat is asked for in next, when the server does not find it in its own:
+  /// a link's or the stored profile can be out of date (renamed on another device). It is the one
+  /// of a loaded row with the same id, else the one a tap that knows none gets. `nil` = no other
+  /// one, as for a chat opened from its own row. An agent without the profiles API is always asked
+  /// without a profile (#114).
+  private func fallbackProfile(of chat: ChatID, _ state: State) -> String? {
+    guard let home = state.home, home.servers[id: chat.serverID]?.profilesSupported == true
+    else { return nil }
+    let row = home.row(sessionID: chat.sessionID, on: chat.serverID)
+    let next = tappedChatProfile(state, on: chat.serverID, known: row?.id.profile.name)
+    return Self.isSameProfile(next, chat.profile.name) ? nil : next
+  }
+
+  /// Open `session` into the live-chat slot, on its own server and in its own profile — the body
+  /// of the list's `openSession` delegate. `byID`: see `ChatFeature.State.isOpenedByID`.
   private func reduceOpenSession(
-    _ state: inout State, session: Session, profileName: String?, byID: Bool
+    _ state: inout State, session: Session, byID: Bool
   ) -> Effect<Action> {
-    guard let home = state.home else { return .none }
+    guard let home = state.home, let connection = home.connection(to: session.id.serverID)
+    else { return .none }
+    // Resume/history scope to the right `state.db`.
+    let profileName = home.wireProfile(session.id.scope)
     // Approval-recovery hint (#30 workaround): a badged session (approval push tapped or
     // received) may have missed the real `approval.request` while detached — read the flag
     // BEFORE clearing the badge entry so the hydrating chat can synthesize a generic card
@@ -1922,9 +1920,7 @@ public struct AppFeature {
     // `.onChange(of: pushSilencedSessionID)` (one source of truth for nav-derived state).
     state.pendingApprovalSessionIDs.removeMatching(session.id)
     let badge = setBadge(state)
-    // The profile a tap found can be out of date (renamed on another device): the list's is next.
-    let fallback = byID && !Self.isSameProfile(profileName, home.scopedProfileName)
-      ? home.scopedProfileName : nil
+    let fallback = byID ? fallbackProfile(of: session.id, state) : nil
     // Re-opening the slot's OWN session (e.g. tapping the glowing row of a detached
     // running turn): the accumulated live state must survive — a fresh
     // `ChatFeature.State` would discard the detached reasoning/tool/streaming rows.
@@ -1934,7 +1930,7 @@ public struct AppFeature {
       if expectsApproval {
         state.liveChat?.expectsPendingApproval = true
       }
-      // The list may have moved to another profile since this chat was not found.
+      // The pills or the rows can name another profile since this chat was not found.
       if chat.wasNotFound { state.liveChat?.fallbackProfileName = fallback }
       let read = acknowledgeRead(
         &state,
@@ -1956,7 +1952,7 @@ public struct AppFeature {
     // `resolvedTitle` keeps the server's "Untitled" placeholder out of the header
     // (and the rename pre-fill); a real title arrives via `session.info` on resume.
     var chat = ChatFeature.State(
-      connection: home.connection,
+      connection: connection,
       resumeStoredID: session.sessionID,
       profileName: profileName,
       title: session.resolvedTitle
@@ -1964,7 +1960,7 @@ public struct AppFeature {
     let read = acknowledgeRead(
       &state,
       sessionID: session.id,
-      connection: home.connection,
+      connection: connection,
       profileName: profileName
     )
     chat.expectsPendingApproval = expectsApproval
@@ -2000,12 +1996,17 @@ public struct AppFeature {
   /// default. `nil` only without a list.
   private func newChatTarget(_ state: State, choice: NewChatChoice?) -> NewChatTarget? {
     guard let home = state.home else { return nil }
-    let own = home.connection.serverID
+    let own = home.runningServerID
+    // Where a chat goes that nobody asked to be on a server without a sign-in.
+    let usable = home.servers.first { $0.connection != nil }?.id ?? own
     let server = (choice?.server ?? preferences.loadLastUsedServer()).flatMap { id in
       id == own ? nil : preferences.loadServers().first { $0.id == id }
     }
     guard let server else {
       let choice = choice.flatMap { $0.server == own ? $0 : nil }
+      if choice == nil, usable != own, home.servers[id: own]?.connection == nil {
+        return newChatTarget(state, choice: NewChatChoice(server: usable))
+      }
       return NewChatTarget(
         connection: home.connection,
         profileName: newChatProfile(state, on: own, name: choice?.profileName), choice: choice
@@ -2017,12 +2018,13 @@ public struct AppFeature {
       connection.auth != .token("") {
       return NewChatTarget(connection: connection, profileName: profileName, choice: choice)
     }
-    if let connection = signedInConnection(to: server, isChosen: choice != nil) {
+    if let connection = home.servers[id: server.id]?.connection
+      ?? signedInConnection(to: server, isChosen: choice != nil) {
       return NewChatTarget(connection: connection, profileName: profileName, choice: choice)
     }
-    // The last used server has no sign-in the app can read: start on its own. Kept as a choice,
-    // so a sign-in that turns up later doesn't move the chat under the user.
-    return newChatTarget(state, choice: NewChatChoice(server: own))
+    // The last used server has no sign-in the app can read: start on one that has. Kept as a
+    // choice, so a sign-in that turns up later doesn't move the chat under the user.
+    return newChatTarget(state, choice: NewChatChoice(server: usable))
   }
 
   private func newChatProfile(_ state: State, on server: ServerID, name: String?) -> String? {
@@ -2031,12 +2033,11 @@ public struct AppFeature {
 
   /// What is known about a server's profiles, with the stored verdict where nothing was read yet.
   private func serverProfiles(_ state: State, _ server: ServerID) -> ServerProfiles {
-    state.loadedProfiles(of: server) ?? ServerProfiles(
-      isSupported: SessionListFeature.State.persistedProfilesSupported(preferences, server: server)
-    )
+    state.loadedProfiles(of: server)
+      ?? ServerProfiles(isSupported: preferences.knowsProfiles(of: server))
   }
 
-  /// The connection to a server the app does not run, with its stored sign-in. A server the user
+  /// The connection to a server the list has not read yet, with its stored sign-in. A server the user
   /// picked is dialled without one too: its own answer says what is wrong.
   private func signedInConnection(to server: Server, isChosen: Bool) -> ServerConnection? {
     guard let url = parseServerURL(server.address) else { return nil }
@@ -2100,13 +2101,11 @@ public struct AppFeature {
       && chat.profileName == target.profileName && chat.errorBanner == nil
   }
 
-  /// Whether a chat's and the list's wire profiles name the same profile, for the row
-  /// patches (glow, unread) that match by session id: a chat opened before the profiles
-  /// probe answered carries `nil` while the list moved on to the literal `"default"` (#114).
+  /// Whether two wire profiles name the same profile: a chat opened before the profiles probe
+  /// answered carries `nil` for the literal `"default"` (#114).
   /// A new chat's target compares WIRE values instead — a `nil` seat must be re-created scoped.
   private static func isSameProfile(_ lhs: String?, _ rhs: String?) -> Bool {
-    (lhs ?? SessionListFeature.State.defaultProfileName)
-      == (rhs ?? SessionListFeature.State.defaultProfileName)
+    ProfileKey(lhs) == ProfileKey(rhs)
   }
 
   /// The standard "slot is done" sequence (idle view-disappearance, detached turn
@@ -2152,30 +2151,40 @@ public struct AppFeature {
     )
   }
 
-  /// Build a fresh session-list state, seeding the device-local persisted profile
-  /// selection (normally reloaded later, in the list view's `.task`). Seeding at creation
+  /// Build a fresh session-list state over every added server, with what is stored about them
+  /// (normally reloaded later, in the list view's `.task`). Seeding at creation
   /// matters for work that runs BEFORE the list appears — the cold-launch push-tap replay
-  /// (#46) opens a chat synchronously here, as does the regular-width landing seat, and an
-  /// unseeded `scopedProfileName` would leave them UNSCOPED — the server's LAUNCH profile,
-  /// not the selected one (#114: a resume misses → the self-heal recreates a spurious empty
-  /// chat there). `persistedProfilesSupported` seeds the capability from the last probe's
-  /// verdict; the list's capability probe still corrects
-  /// `profilesSupported` right after, and `updateNewChat` re-creates a new chat whose
-  /// pre-probe scope turned out wrong. A profile deleted/renamed server-side since
-  /// selection is the accepted corner: the scoped resume fails exactly as a warm list-tap
-  /// under the same stale pref would — parity with the warm path is the contract.
+  /// (#46) opens a chat synchronously here, as does the regular-width landing seat. Without the
+  /// sign-ins they could not be dialled, and without the last probe's verdict on profiles they
+  /// would be UNSCOPED — the server's LAUNCH profile, not the one meant (#114: a resume misses →
+  /// the self-heal recreates a spurious empty chat there). The list's own probe still corrects
+  /// the verdict right after, and `updateNewChat` re-creates a new chat whose
+  /// pre-probe scope turned out wrong.
   private func makeHomeState(connection: ServerConnection) -> SessionListFeature.State {
-    SessionListFeature.State(
+    var home = SessionListFeature.State(
       connection: connection,
-      selectedProfileName: SessionListFeature.State.persistedProfileName(
-        preferences, server: connection.serverID
-      ),
-      profilesSupported: SessionListFeature.State.persistedProfilesSupported(
-        preferences, server: connection.serverID
-      ),
+      servers: preferences.loadServers(),
+      filter: preferences.loadSessionFilter(),
       // Seeded here too (not only on the list's `.task`) so hidden tips never flash.
       showsOnboardingTips: !preferences.loadOnboardingTipsDismissed()
     )
+    home.readStoredServers(
+      preferences: preferences, keychain: keychain, bearerTokens: bearerTokens
+    )
+    return home
+  }
+
+  /// Raise the re-sign-in sheet for the server of `connection`, unless one is up.
+  private func raiseReauth(expired connection: ServerConnection, _ state: inout State) {
+    guard state.reauth == nil else { return }
+    // Whatever the onboarding screen last probed — empty after a launch auto-restore,
+    // which `providerLabel` handles by falling back to the wire provider name.
+    var reauth = ReauthFeature.State(
+      expired: connection,
+      oauthProviders: state.onboarding.lastProbedCapability?.oauthProviders ?? []
+    )
+    reauth.canWait = (state.home?.servers.count ?? 1) > 1
+    state.reauth = reauth
   }
 
   /// Landing on a freshly built session list (launch probe, retry screen, manual login).
@@ -2439,13 +2448,13 @@ public struct AppFeature {
     }
   }
 
-  /// `chat` with the facts it mirrors from the app: the list's delete verdict when it is on the
-  /// list's server, and what a new chat's menus offer.
+  /// `chat` with the facts it mirrors from the app: the list's delete verdict on its server, and
+  /// what a new chat's menus offer.
   private func seated(_ chat: ChatFeature.State, in state: State) -> ChatFeature.State {
     var chat = chat
     let server = chat.connection.serverID
-    if let home = state.home, home.connection.serverID == server {
-      chat.deleteSupported = home.deleteSupported
+    if let listed = state.home?.servers[id: server] {
+      chat.deleteSupported = listed.deleteSupported
     }
     guard chat.isUnsentNewChat else { return chat }
     let servers = preferences.loadServers()
@@ -2493,6 +2502,9 @@ public struct AppFeature {
     /// Or never signed in.
     case signedOut
     case found(ServerConnection)
+    /// More than one server is listed: the list opens whatever their sign-ins say. The first
+    /// one, its sign-in not read yet (`makeHomeState` reads them all).
+    case several(ServerConnection)
     /// The Keychain did not answer: an error to retry, never a sign-out.
     case unreadable(URL, details: String)
   }
@@ -2514,8 +2526,12 @@ public struct AppFeature {
     } catch {
       return unreadable(preferences.loadLegacyServer()?.address, error)
     }
-    guard let server = preferences.loadServers().first, let url = parseServerURL(server.address)
+    let servers = preferences.loadServers()
+    guard let server = servers.first, let url = parseServerURL(server.address)
     else { return .signedOut }
+    guard servers.count == 1 else {
+      return .several(ServerConnection(serverID: server.id, baseURL: url, auth: .token("")))
+    }
     switch keychain.loadSession(server.id) {
     // An empty token is "no credentials": stay on onboarding rather than probe blindly.
     case .notFound, .found(.token("")):
@@ -2591,18 +2607,6 @@ public struct AppFeature {
   ) -> Effect<Action> {
     let server = connection.serverID
     let ownsSlot = state.liveChat.map { $0.connection.serverID == server } ?? false
-    if let home = state.home, home.connection.serverID != server {
-      // Not the server the list runs: only what is stored for it and a chat started there (#63)
-      // can be another user's.
-      if sameUser { return ownsSlot ? resumeSlot(with: connection, &state) : .none }
-      serverData.clear(server, replacement: connection.auth)
-      state.newChatProfiles[server] = nil
-      guard ownsSlot else { return .none }
-      state.path.removeAll()
-      // The refill can land on this server again, then as the new user.
-      state.liveChat?.connection = connection
-      return teardownSlot(thenFill: detailRefill(state), flushSnapshot: false)
-    }
     if sameUser {
       // Same user → adopt the fresh auth regime EVERYWHERE the app still holds the dead
       // one. The list's connection is the snapshot every later chat is built from (a row
@@ -2610,8 +2614,28 @@ public struct AppFeature {
       // own REST calls carry: left stale it would reconnect under expired credentials
       // and, in cookie mode, push that dead jar back into the server's cookie jar
       // (`wsTicket` rehydrates it), undoing the login that just succeeded.
-      state.home?.connection = connection
+      state.home?.adopt(connection)
       return ownsSlot ? resumeSlot(with: connection, &state) : .none
+    }
+    if let home = state.home, home.servers.count > 1 || home.runningServerID != server {
+      // One of several servers: only what is stored for it, its rows, its badge entries and a
+      // chat on it are the old user's. The other servers go on.
+      serverData.clear(server, replacement: connection.auth)
+      state.newChatProfiles[server] = nil
+      state.home?.resetServer(connection)
+      if let filter = state.home?.filter { preferences.saveSessionFilter(filter) }
+      state.pendingApprovalSessionIDs = state.pendingApprovalSessionIDs
+        .filter { $0.serverID != server }
+      let reload: Effect<Action> = .merge(
+        setBadge(state), .send(.home(.serverReconnected(server)))
+      )
+      guard ownsSlot else { return reload }
+      state.path.removeAll()
+      // The refill can land on this server again, then as the new user.
+      state.liveChat?.connection = connection
+      return .merge(
+        reload, teardownSlot(thenFill: detailRefill(state), flushSnapshot: false)
+      )
     }
     // Different user signed in → drop everything identity-scoped and force a fresh list.
     // (`makeHomeState` reads the profile pref AFTER the clear, so it seeds defaults.)

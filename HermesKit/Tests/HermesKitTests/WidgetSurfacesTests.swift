@@ -727,17 +727,15 @@ struct WidgetSurfacesTests {
     #expect(activity.calls.value.isEmpty)
   }
 
-  /// A profile switch resets the list's rows, so the projection goes unknown under a live
-  /// activity and a vouched mirror. They keep their content but stop vouching for it (the
-  /// suspension margin): the refetch may fail offline, or the user may background first —
-  /// the background edge then has nothing to stamp, and the old profile must not read fresh
-  /// for hours.
-  @Test func aProfileSwitchStopsVouchingForTheOldRows() async {
+  /// The surfaces cover every server and profile whatever the pills show: picking one changes
+  /// nothing on them, not even the freshness.
+  @Test func thePillsDoNotTouchTheSurfaces() async {
     let mirror = MirrorRecorder()
     let activity = ActivityRecorder()
+    let clock = TestClock()
     var home = fetchedHome([session("s1", active: true)])
     home.profilesSupported = true
-    home.selectedProfileName = "default"
+    home.profiles = [Profile(name: "default", isDefault: true), Profile(name: "work")]
     var state = AppFeature.State(home: home)
     state.liveActivity = seat("a1", working(["s1"]))
     let store = TestStore(initialState: state) {
@@ -745,68 +743,19 @@ struct WidgetSurfacesTests {
     } withDependencies: {
       $0.widgetMirror = mirror.client
       $0.liveActivity = activity.client
-      $0.continuousClock = TestClock()
-      $0.date = .constant(now)
-      $0.preferences = .inMemory()
-      // The scoped refetch fails: the user is offline.
-      $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in throw RESTError.offline }
-      $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.offline }
-    }
-    store.exhaustivity = .off(showSkippedAssertions: false)
-
-    await store.send(.home(.selectProfile(name: "work")))
-    #expect(store.state.agentStatus == nil)
-    await store.send(.scenePhaseChanged(.background))
-    await store.finish()
-    let oldRow = WidgetSessionRow(
-      id: "s1", title: "Title s1", status: .working, updatedAt: updatedAt, profile: "default"
-    )
-    #expect(mirror.writes.value == [snapshot(freshFor: 10, [oldRow])])
-    #expect(activity.calls.value == [
-      .update("a1", working(["s1"]), staleDate: now.addingTimeInterval(10)),
-    ])
-  }
-
-  /// …and once the switched profile's rows land the surfaces vouch again: the activity is
-  /// restamped with the foreground freshness even when its content didn't change.
-  @Test func theRefetchAfterAProfileSwitchVouchesAgain() async {
-    let activity = ActivityRecorder()
-    let clock = TestClock()
-    var home = fetchedHome([session("s1", active: true)])
-    home.profilesSupported = true
-    home.selectedProfileName = "default"
-    var state = AppFeature.State(home: home)
-    // Already showing what the "work" profile's rows will project.
-    var content = working(["s1"])
-    content.headlineProfile = "work"
-    state.liveActivity = seat("a1", content)
-    let rows = [
-      Session(
-        id: .test("s1", profile: "work"), title: "Title s1", updatedAt: updatedAt, isActive: true
-      ),
-    ]
-    let store = TestStore(initialState: state) {
-      AppFeature()
-    } withDependencies: {
-      $0.widgetMirror = MirrorRecorder().client
-      $0.liveActivity = activity.client
       $0.continuousClock = clock
       $0.date = .constant(now)
       $0.preferences = .inMemory()
-      $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in rows }
-      $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
-    await store.send(.home(.selectProfile(name: "work")))
-    await store.receive(\.home.sessionsResponse)
-    #expect(store.state.agentStatus != nil)
+    await store.send(.home(.profilePicked(SessionScope(serverID: .test, profileName: "work"))))
+    #expect(store.state.home?.visibleSessions.isEmpty == true)
+    #expect(store.state.agentStatus?.rows.map(\.id) == ["s1"])
     await clock.advance(by: .seconds(1))
     await store.finish()
-    #expect(activity.calls.value == [
-      .update("a1", content, staleDate: now.addingTimeInterval(10)),
-      .update("a1", content, staleDate: now.addingTimeInterval(Self.foreground)),
-    ])
+    #expect(mirror.writes.value.isEmpty)
+    #expect(activity.calls.value.isEmpty)
   }
 
   /// The first fetch landing while backgrounded (nothing to stamp at the background edge)

@@ -95,26 +95,34 @@ A launch-from-push tap is dropped at two independent points unless both are cove
 
 The stash records the persisted server URL at stash time and a login to a **different** server
 drops it (scrubbing its badge entry) instead of replaying: the session is not there. An unknown
-origin (logged out, no stored URL) replays unverified. Home creation seeds the persisted profile
-selection and capability verdict (`makeHomeState`; see `docs/architecture.md`), because the replay
-fires before the list's `.task` prefs reload; which profile the chat opens in is decided below.
+origin (logged out, no stored URL) replays unverified. Home creation seeds the pills' stored choice
+and each server's capability verdict (`makeHomeState`; see `docs/architecture.md`), because the
+replay fires before the list's `.task` prefs reload; which profile the chat opens in is decided
+below.
 
 ## Which profile a tap opens (#63)
 
-A push names only a session id, and the chat can be in another profile than the list shows: a new
+A push names only a session id, and the chat can be in another profile than the pills show: a new
 chat goes to the last used one. `reduceOpenSessionRouting` looks the session up in this order:
 
-1. the live slot (the chat keeps its own profile), unless its session was never found;
-2. the loaded rows;
-3. the profile this phone last had the chat in (`ChatSnapshotClient.storedProfile`: the snapshots
-   and turn anchors are saved under the exact profile, and they survive a relaunch);
-4. the profile the list shows.
+1. the live slot (the chat keeps its own server and profile), unless its session was never found;
+2. the loaded rows of every server;
+3. on the server the app runs, the profile this phone last had the chat in
+   (`ChatSnapshotClient.storedProfile`: the snapshots and turn anchors are saved under the exact
+   profile, and they survive a relaunch);
+4. on that server, the profile the pills show, else the one the last new chat went to.
 
-The stored profile (3), or the one a widget tap names, can be out of date: a rename on another
-device does not reach this phone's store. When the server does not find the session there, the chat
-asks once more in the list's profile (`ChatFeature.State.fallbackProfileName`,
-`.fallbackActivateResult`). Only a success moves the chat, and its draft, to that profile; the next
-save then makes it the stored one.
+A widget or Live Activity link names a profile too: the slot and the rows must match it, and it
+stands in place of steps 3 and 4.
+
+The stored profile (3), or the one a link names, can be out of date: a rename on another device does
+not reach this phone's store. It is asked first all the same, also when the server's list of
+profiles no longer has the name: the chat's draft is stored under it. When the server does not find
+the session there, the chat asks once more (`fallbackProfile`,
+`ChatFeature.State.fallbackProfileName`, `.fallbackActivateResult`): in the profile of a loaded row
+with the same id, else in that of step 4. Only a success moves the chat, and its draft, to that
+profile; the next save then makes it the stored one. A loaded row's own profile is no guess, so such
+a chat is asked for only there.
 
 An agent whose profile is gone does not answer "session not found" there. Hermes from v2026.9.14 on
 answers error 4064, `Profile '<name>' does not exist.`, and a session-authority host the bare reason
@@ -123,8 +131,11 @@ of a chat opened by id treats them as not found (`ChatFeature.isNotFoundByID`). 
 `isSessionNotFound`, which also drives the #17 heal and its `session.create`: a missing profile must
 never create a session.
 
-The list's own selection never changes. An agent without the profiles API is always asked without
-a profile (#114).
+The second ask knows only what the phone knows at the tap. After a cold launch no row is loaded yet,
+so with all profiles shown and the last new chat in another one the renamed profile is not asked, and
+the chat shows "not found". The list loads its row meanwhile, so the next tap, or the row, opens it.
+
+The pills never move. An agent without the profiles API is always asked without a profile (#114).
 
 **A session the server does not find never becomes a new chat.** Such a chat carries
 `ChatFeature.State.isOpenedByID`. Until its first hydrate lands, a "session not found" shows
@@ -134,10 +145,10 @@ saved either: step 3 would read the wrong profile back on the next tap. After th
 is a chat like any other.
 
 A chat that was not found can stay open under the guessed profile (the iPad's detail column). It is
-marked `wasNotFound`, and the next tap for it does not match the slot: the rows, the stored profile
-and the list's profile are looked at again, and text typed in the meantime goes along. It does not
-silence its pushes either: the push bridge gets `AppFeature.State.pushSilencedSessionID`, which is
-nil while the chat on screen was not found and its id again once it loads.
+marked `wasNotFound`, and the next tap for it does not match the slot: steps 2 to 4 are looked at
+again, and text typed in the meantime goes along. It does not silence its pushes either: the push
+bridge gets `AppFeature.State.pushSilencedSessionID`, which is nil while the chat on screen was not
+found and its id again once it loads.
 
 Widget and Live Activity taps go the same way.
 

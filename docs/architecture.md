@@ -56,11 +56,13 @@ AppFeature                 // root nav + launch auto-connect; onboarding until c
 ├─ ReauthFeature           // re-auth modal: fixed URL, prefilled identity, password/token field
 │                          //   or (.oauth) a single "Continue with …" button;
 │                          //   same-user resume vs different-user switch vs Quit→onboarding
-├─ SessionListFeature      // flat list: push card + tips row (docs/features/onboarding.md) +
-│  │                       //   pinned + update-date sections + Cron Jobs tab /
-│  │                       //   search / create; pin (client-side) + archive/rename/delete (server) +
-│  │                       //   working-glow auto-poll; profile pill/switcher (per-call scoped) +
-│  │                       //   the Settings tab + Archived + AddProfile sheets
+├─ SessionListFeature      // one list over every server and profile (ListServer, SessionScope),
+│  │                       //   narrowed by the server + profile pills (SessionFilter); push card +
+│  │                       //   tips row (docs/features/onboarding.md) + pinned + update-date
+│  │                       //   sections + Cron Jobs tab / search / create; pin + archive/rename/
+│  │                       //   delete on the row's own server and profile; a line per server with
+│  │                       //   a problem; working-glow auto-poll; the Settings tab + Archived +
+│  │                       //   AddProfile sheets
 │  ├─ SettingsFeature      // six-group Form; SettingsPath stack → ServerPageFeature (one server:
 │  │                       //   sign-in, updater, profiles, push plugin) / AppIconPickerFeature /
 │  │                       //   DiagnosticsFeature (live debug log + copy report) /
@@ -184,16 +186,17 @@ migration and clearing live in `docs/features/servers.md`.
   **Drafts follow a profile rename or delete made in the app**, once the server confirms it.
   Rename: `moveProfile` gives them and the snapshots the new name (both names hold a draft for one
   session → the newer stays), and in the same reduction a live slot's `profileName` changes, so its next save can't go
-  under the old name. The rename itself is confirmed-first, not optimistic: the list, the selection
-  and the saved preference keep the old name until the reply, so a session opened meanwhile saves
+  under the old name. The rename itself is confirmed-first, not optimistic: the list and the pills'
+  choice keep the old name until the reply, so a session opened meanwhile saves
   under the old name and a failed rename leaves its text in reach. Nothing is ever moved back: the
   new name can belong to another profile. (A profile refresh can bring the new name before the
   reply; a blank composer opened under it takes in the moved draft.) Delete: `deleteDrafts` removes
   that profile's drafts, and a live slot of it saves none from then on (`isProfileDeleted`). A
   failed rename or delete changes nothing.
 - **`PreferencesClient`** — non-secret prefs. The server list (the first entry is the one the app
-  signs into at launch). Per server: per-chat seen counts, pinned chats, the last used profile, the
-  list's profile selection, the owned agent update. Device-wide: the last used server, the default swipe action, the read-aloud toggle
+  runs). Per server: per-chat seen counts, pinned chats, the last used profile, whether it has
+  profiles, the owned agent update. Device-wide: the last used server, the choice of the list's pills,
+  the order of the pins across servers, the default swipe action, the read-aloud toggle
   (`hermes.auto-speak-replies`, #74), the push-card snooze, the hidden onboarding tips
   (`hermes.onboarding-tips-dismissed`, #136). All cleared/reset on logout.
 - **`TTSClient`** — read-aloud playback (#74): `play(data, mimeType)` plays one
@@ -324,13 +327,15 @@ bearer refresh does, the session is fully dead → `ChatFeature` raises `.sessio
 `AppFeature` pauses reconnect and presents `ReauthFeature`. Outcome routing uses a pure identity
 compare (normalized username for `.cookie`, `user_id` for `.bearer`): **same user** → dismiss +
 reconnect in place; **different user** → pop to the session list, force a reload, and clear
-identity-scoped prefs; **Quit** → full logout → onboarding. Token mode reuses the same modal
+identity-scoped prefs (with several servers: only that server's data, `docs/features/servers.md`);
+**Quit** → full logout → onboarding, or with several servers **Not now** → the sheet closes. Token mode reuses the same modal
 with a token field (identity compare skipped); the OAuth variant is a single
 "Continue with <provider>" button.
 The gated foreground-reconnect flow shares the same `connect` (which re-mints the ticket) — see
 backlog **#18** (session state-sync).
 
-**Launch-probe failures split by kind (#62).** The auto-connect probe's error decides the
+**Launch-probe failures split by kind (#62).** Only with one added server: with several the list opens
+at once and each server reports its own problem. The auto-connect probe's error decides the
 landing. `RESTError.init(transport:)` — the single funnel every request helper's transport
 `catch` uses, and the one `asRESTError` defers to for a raw error — maps the
 device-has-no-network `URLError` codes (`.notConnectedToInternet` / `.dataNotAllowed` /
@@ -401,9 +406,9 @@ not assumed):
   the `session.title` gateway method. Delete is server-side too
   (`DELETE /api/sessions/{id}`, capability-gated); the full contract lives in
   `docs/features/session-list.md`.
-- **Profiles are device-local with per-call scoping** — the selected profile *name* lives
-  per server in `PreferencesClient`; we never call `POST /api/profiles/active`. Instead the scoped list
-  comes from `GET /api/profiles/sessions?profile=`, and an optional `profile` param threads
+- **Profiles are device-local with per-call scoping** — the list shows every profile of every server,
+  and each request names the profile of the row or chat it is about; we never call
+  `POST /api/profiles/active`. The rows of one profile come from `GET /api/profiles/sessions?profile=`, and an optional `profile` param threads
   into `session.create` and every session-scoped gateway RPC, the archived sheet, search, cron,
   session-scoped archive/rename/delete/unread (REST), and the three `/api/fs/*` file preview
   routes (`docs/features/file-preview.md`). On the gateway every frame with a `session_id` is
@@ -420,20 +425,19 @@ not assumed):
   session would fail (`model.options` → `not_found`, `prompt.submit` → `permission_denied`).
   `request.answer` (keyed by request id, no `session_id`) is unchanged. Whenever the agent has
   the profiles API,
-  that param is the **literal** selected name — including `"default"`; it is omitted only when
+  that param is the **literal** name — including `"default"`; it is omitted only when
   the API is absent, so those agents stay byte-identical. The server reads an omitted profile
   as the dashboard's **launch** profile, not `"default"` (#114): under `hermes -p work
-  dashboard` an omitted param would mutate/resume `work`'s sessions while the list shows
-  `default`'s. The capability verdict is persisted (a selection saved on every successful
-  profiles probe, cleared on its 404 and on logout) and seeds `profilesSupported` before the
-  probe answers (`SessionListFeature.State.persistedProfilesSupported`). So the probe runs on
-  its own cancel id, never the list's `fetch`: a list load (the 10 s poll, a refresh) landing
-  before a slow `/api/profiles` would kill it silently, leaving the pill with an empty menu
-  until the next `.task`. Profiles compare by
-  wire value (a new chat's target, reusable seat, rollback), so a new chat dialled `nil` before the
-  first probe after login is created again under `"default"`; only the glow/unread row patches treat `nil` and
-  `"default"` as the same profile (`AppFeature.isSameProfile`). Search is scoped like the
-  desktop's. The desktop's per-profile color is intentionally omitted.
+  dashboard` an omitted param would mutate/resume `work`'s sessions while the row is
+  `default`'s. The capability verdict is persisted per server (`saveProfilesSupported` on every
+  successful profiles probe, cleared on its 404 and on logout) and seeds `profilesSupported` before the
+  probe answers (`ListServer`). So the probe runs on its own cancel id per server, never a list
+  load's: a load (the 10 s poll, a refresh) landing before a slow `/api/profiles` would kill it
+  silently, leaving the pill with an empty menu until the next `.task`. A new chat's target and
+  reusable seat compare profiles by wire value, so a new chat dialled `nil` before the
+  first probe after login is created again under `"default"`. Rows, pins and guards are keyed by
+  `ChatID`, where an omitted profile and `"default"` are the same. Search is scoped like the
+  desktop's, to what the pills show. The desktop's per-profile color is intentionally omitted.
 - **Slash commands have their own pipeline** — `commands.catalog` (discovery,
   capability-gated like attachments) → `slash.exec` → `command.dispatch` fallback. A
   *successful* `slash.exec` can itself answer a typed dispatch directive (the server routes
@@ -803,7 +807,7 @@ slash pipeline: exec → directive / `command.dispatch` fallback / alias hop) th
 `HealCursor` through its RPCs, so it heals at most once and every later RPC targets the healed id.
 
 The hydrate's own `session.resume` recreates on the same error, with one exception: a chat opened by
-a push or widget tap that was never hydrated asks in the list's profile, then shows "not found". It
+a push or widget tap that was never hydrated asks in one more profile, then shows "not found". It
 does the same when the agent answers that the profile itself is gone (`isProfileNotFound`)
 (`docs/features/push-notifications.md`, "Which profile a tap opens").
 

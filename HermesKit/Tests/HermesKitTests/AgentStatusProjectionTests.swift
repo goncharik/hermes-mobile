@@ -242,14 +242,11 @@ struct AppAgentStatusTests {
   )
 
   private func home(
-    statusSessions: IdentifiedArrayOf<Session>?, profile: String? = nil
+    statusSessions: IdentifiedArrayOf<Session>?, profilesSupported: Bool = false
   ) -> SessionListFeature.State {
-    var home = SessionListFeature.State(connection: connection, statusSessions: statusSessions)
-    if let profile {
-      home.profilesSupported = true
-      home.selectedProfileName = profile
-    }
-    return home
+    SessionListFeature.State(
+      connection: connection, statusSessions: statusSessions, profilesSupported: profilesSupported
+    )
   }
 
   @Test func nilWithoutHomeOrBeforeTheFirstUnfilteredFetch() {
@@ -285,7 +282,7 @@ struct AppAgentStatusTests {
     var state = AppFeature.State(
       home: home(
         statusSessions: [Session(id: .test("s1", profile: "work"), isActive: false)],
-        profile: "work"
+        profilesSupported: true
       ),
       liveChat: chat
     )
@@ -297,13 +294,13 @@ struct AppAgentStatusTests {
     #expect(state.agentStatus?.rows.first { $0.profile == "work" }?.status == .idle)
   }
 
-  /// A new chat goes to the last used profile, which need not be the one the list shows. Its turn
-  /// counts all the same, and its row links to the chat's own profile.
+  /// A new chat goes to the last used server and profile, whose rows the list may not have yet.
+  /// Its turn counts all the same, and its row links to the chat's own profile.
   @Test func aRunningChatOfAnotherProfileThanTheListCounts() {
     var chat = ChatFeature.State(connection: connection, resumeStoredID: "new", profileName: "work")
     chat.isSending = true
     var state = AppFeature.State(
-      home: home(statusSessions: [Session(id: "old", isActive: true)], profile: "default"),
+      home: home(statusSessions: [Session(id: "old", isActive: true)], profilesSupported: true),
       liveChat: chat
     )
     #expect(state.agentStatus?.activeCount == 2)
@@ -314,16 +311,21 @@ struct AppAgentStatusTests {
     state.liveChat?.isSending = false
     #expect(state.agentStatus?.rows.map(\.id) == ["old"])
 
-    // A chat on another server stays out: a row's link names no server.
+    // A chat on another server counts while that server is listed. This one has no profiles API,
+    // so its row names no profile.
     var elsewhere = ChatFeature.State(
       connection: ServerConnection(
         serverID: .other, baseURL: connection.baseURL, auth: .token("tok-2")
       ),
-      resumeStoredID: "new", profileName: "work"
+      resumeStoredID: "new", profileName: nil
     )
     elsewhere.isSending = true
     state.liveChat = elsewhere
     #expect(state.agentStatus?.rows.map(\.id) == ["old"])
+    state.home?.servers.append(ListServer(server: Server(id: .other, address: "http://other:9119")))
+    #expect(state.agentStatus?.activeCount == 2)
+    #expect(state.agentStatus?.rows.first { $0.id == "new" }?.status == .working)
+    #expect(state.agentStatus?.rows.first { $0.id == "new" }?.profile == nil)
   }
 
   /// A new chat's first turn: its session isn't in the list yet (the compact list doesn't poll

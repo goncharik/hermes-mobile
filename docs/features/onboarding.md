@@ -331,8 +331,8 @@ The permission read is its own action (`pushAuthorizationStatusLoaded`), which r
 A dismissible "Tips" row under the push card: a horizontally paging row of cards, each about
 three quarters of the width so the next one peeks in.
 
-- Tips, in order: profiles (only when `profilesSupported`, since the pill it points at is
-  hidden without it), voice, swipe actions. The swipe tip's copy follows `effectiveSwipeAction`
+- Tips, in order: profiles (only when `showsProfilePill`, since the pill it points at is
+  hidden without it), voice, swipe actions. The swipe tip's copy follows `tipsSwipeAction`
   ("archive or rename" / "delete or rename").
 - **Hide** (`onboardingTipsHideButtonTapped`) hides the row and saves
   `PreferencesClient.saveOnboardingTipsDismissed(true)`.

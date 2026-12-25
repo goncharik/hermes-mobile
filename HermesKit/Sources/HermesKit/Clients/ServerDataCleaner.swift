@@ -55,6 +55,8 @@ struct ServerDataCleaner {
     preferences.clearLegacyServerAddress()
     preferences.saveServers([])
     preferences.clearLastUsedServer()
+    preferences.saveSessionFilter(.all)
+    preferences.savePinOrder([])
     chatSnapshot.wipeAll() // cached chats, turn anchors, unsent drafts (#183)
 
     preferences.saveDefaultSessionSwipeAction(.default)

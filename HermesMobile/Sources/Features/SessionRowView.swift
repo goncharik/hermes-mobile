@@ -15,6 +15,8 @@ struct SessionRowView: View {
   var isPinned: Bool = false
   /// Whether the agent is currently working this session — renders a brand-tinted glow.
   var isActive: Bool = false
+  /// The server and profile, where the list has more than one to tell apart (#63).
+  var origin = SessionOrigin()
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   /// Drives the gentle opacity pulse of the active glow (held flat when reduce-motion is on).
@@ -64,6 +66,12 @@ struct SessionRowView: View {
             .font(.caption)
             .foregroundStyle(.secondary)
         }
+      }
+      if let label = origin.label {
+        Text(label)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
       }
     }
     .padding(.vertical, 2)

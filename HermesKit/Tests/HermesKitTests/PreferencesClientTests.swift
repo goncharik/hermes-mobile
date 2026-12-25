@@ -180,31 +180,50 @@ struct PreferencesClientTests {
     #expect(prefs.loadDefaultSessionSwipeAction() == .delete)
   }
 
-  @Test func inMemorySelectedProfileRoundTripAndClear() {
-    let prefs = PreferencesClient.inMemory()
-    #expect(prefs.loadSelectedProfileID() == nil)
-
-    prefs.saveSelectedProfileID("work")
-    #expect(prefs.loadSelectedProfileID() == "work")
-
-    prefs.clearSelectedProfileID()
-    #expect(prefs.loadSelectedProfileID() == nil)
+  /// What the list keeps between launches: the pills' choice, the order of the pins of every
+  /// server, and whether a server has profiles.
+  @Test func inMemoryListPrefsRoundTrip() {
+    expectListPrefsRoundTrip(.inMemory())
   }
 
-  @Test func liveSelectedProfileBacksOntoProvidedDefaults() {
+  @Test func liveListPrefsBackOntoProvidedDefaults() {
+    let suite = UserDefaults(suiteName: "hermes.prefs.test.list")!
+    suite.removePersistentDomain(forName: "hermes.prefs.test.list")
+    expectListPrefsRoundTrip(.live(defaults: suite))
+    // A new launch reads the same values.
+    let next = PreferencesClient.live(defaults: suite)
+    #expect(next.loadSessionFilter() == SessionFilter(serverID: .other, profileName: "work"))
+    #expect(next.loadPinOrder() == [ChatID(serverID: .other, profileName: "work", sessionID: "b"), "a"])
+    #expect(next.loadProfilesSupported(.other))
+  }
+
+  private func expectListPrefsRoundTrip(_ prefs: PreferencesClient) {
+    #expect(prefs.loadSessionFilter() == .all) // nothing chosen after the update
+    #expect(prefs.loadPinOrder() == [])
+    #expect(!prefs.loadProfilesSupported(.other))
+    prefs.saveSessionFilter(SessionFilter(serverID: .other, profileName: "work"))
+    let order: [ChatID] = [ChatID(serverID: .other, profileName: "work", sessionID: "b"), "a"]
+    prefs.savePinOrder(order)
+    prefs.saveProfilesSupported(.other, true)
+    #expect(prefs.loadSessionFilter() == SessionFilter(serverID: .other, profileName: "work"))
+    #expect(prefs.loadPinOrder() == order)
+    #expect(prefs.loadProfilesSupported(.other))
+    #expect(!prefs.loadProfilesSupported(.test))
+  }
+
+  /// The old list showed one profile and stored which. That choice goes; what it proved — the
+  /// server has profiles — stays.
+  @Test func liveClientDropsTheOldListsStoredProfile() {
     let suite = UserDefaults(suiteName: "hermes.prefs.test.profile")!
     suite.removePersistentDomain(forName: "hermes.prefs.test.profile")
+    PreferencesClient.live(defaults: suite).saveServers([Server(id: .test, address: "http://a")])
+    suite.set("work", forKey: "hermes.server.server-1.list-profile")
+
     let prefs = PreferencesClient.live(defaults: suite)
-
-    #expect(prefs.loadSelectedProfileID() == nil)
-    prefs.saveSelectedProfileID("work")
-    #expect(suite.string(forKey: "hermes.server.server-1.list-profile") == "work")
-    #expect(prefs.loadSelectedProfileID() == "work")
+    #expect(suite.object(forKey: "hermes.server.server-1.list-profile") == nil)
+    #expect(prefs.loadProfilesSupported(.test))
+    #expect(prefs.loadSessionFilter() == .all)
     #expect(prefs.loadLastUsedProfile() == nil) // the list's selection is not a use
-
-    prefs.clearSelectedProfileID()
-    #expect(suite.string(forKey: "hermes.server.server-1.list-profile") == nil)
-    #expect(prefs.loadSelectedProfileID() == nil)
   }
 
   /// Where the next new chat starts (#63): the last server, and the last profile of each.
@@ -224,7 +243,7 @@ struct PreferencesClientTests {
     #expect(prefs.loadLastUsedProfile(.test) == "work")
     #expect(prefs.loadLastUsedProfile(.other) == nil)
     #expect(prefs.loadLastUsedServer() == .other)
-    #expect(prefs.loadSelectedProfileID() == nil)
+    #expect(prefs.loadSessionFilter() == .all)
 
     prefs.removeServer(.other)
     #expect(prefs.loadLastUsedServer() == nil)

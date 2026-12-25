@@ -102,7 +102,7 @@ struct ArchivedSessionsFeatureTests {
       }
       $0.hermesProfiles.sessions = { @Sendable _, profile, archived, _, _, _, _ in
         captured.setValue((profile, archived))
-        return [Session(id: "p", title: "Profile-archived")]
+        return [Session(id: .test("p", profile: "work"), title: "Profile-archived")]
       }
     }
 
@@ -112,7 +112,7 @@ struct ArchivedSessionsFeatureTests {
     }
     await store.receive(\.archivedResponse.success) {
       $0.isLoading = false
-      $0.sessions = [Session(id: "p", title: "Profile-archived")]
+      $0.sessions = [Session(id: .test("p", profile: "work"), title: "Profile-archived")]
     }
     #expect(captured.value?.0 == "work")
     #expect(captured.value?.1 == .only)
@@ -125,7 +125,7 @@ struct ArchivedSessionsFeatureTests {
     let captured = LockIsolated<(String, ProfileArchivedFilter)?>(nil)
     let store = TestStore(
       initialState: ArchivedSessionsFeature.State(
-        connection: connection, profileName: SessionListFeature.State.defaultProfileName
+        connection: connection, profileName: "default"
       )
     ) {
       ArchivedSessionsFeature()
@@ -184,8 +184,9 @@ struct ArchivedSessionsFeatureTests {
 
   @Test func restoreUnderProfilePassesProfileToArchive() async {
     let restored = LockIsolated<(String, Bool, String?)?>(nil)
+    let row = Session(id: .test("a", profile: "work"), title: "Old")
     var state = ArchivedSessionsFeature.State(connection: connection, profileName: "work")
-    state.sessions = [Session(id: "a", title: "Old")]
+    state.sessions = [row]
     let store = TestStore(initialState: state) {
       ArchivedSessionsFeature()
     } withDependencies: {
@@ -194,9 +195,9 @@ struct ArchivedSessionsFeatureTests {
       }
     }
 
-    await store.send(.restoreButtonTapped(id: "a")) {
-      $0.sessions.remove(id: "a")
-      $0.restoringIDs = ["a"]
+    await store.send(.restoreButtonTapped(id: row.id)) {
+      $0.sessions.remove(id: row.id)
+      $0.restoringIDs = [row.id]
     }
     await store.receive(\.restoreSucceeded) {
       $0.restoringIDs = []
@@ -211,7 +212,7 @@ struct ArchivedSessionsFeatureTests {
     // profile's `state.db` rather than the server's launch profile.
     let restored = LockIsolated<String??>(nil)
     var state = ArchivedSessionsFeature.State(
-      connection: connection, profileName: SessionListFeature.State.defaultProfileName
+      connection: connection, profileName: "default"
     )
     state.sessions = [Session(id: "a", title: "Old")]
     let store = TestStore(initialState: state) {

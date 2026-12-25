@@ -40,13 +40,13 @@ struct NewChatTargetTests {
   }
 
   private func makeStore(
-    listProfile: String = "default", layout: AppFeature.Layout = .compact,
+    listProfile: String? = nil, layout: AppFeature.Layout = .compact,
     profiles: [ServerID: [Profile]] = Self.profiles, clock: TestClock<Duration> = TestClock()
   ) -> TestStoreOf<AppFeature> {
     let home = SessionListFeature.State(
       connection: connection,
-      profiles: IdentifiedArray(uniqueElements: profiles[.test] ?? []),
-      selectedProfileName: listProfile, profilesSupported: true
+      filter: listProfile.map { SessionFilter(serverID: .test, profileName: $0) } ?? .all,
+      profiles: IdentifiedArray(uniqueElements: profiles[.test] ?? []), profilesSupported: true
     )
     let store = TestStore(initialState: AppFeature.State(home: home, layout: layout)) {
       AppFeature()
@@ -189,22 +189,16 @@ struct NewChatTargetTests {
     preferences.rememberNewChat(on: .test, profileName: "work")
     let store = makeStore(listProfile: "work")
 
-    await store.send(.home(.selectProfile(name: "home")))
-    #expect(store.state.home?.selectedProfileName == "home")
-    #expect(preferences.loadSelectedProfileID(.test) == "home")
+    await store.send(.home(.profilePicked(SessionScope(serverID: .test, profileName: "home"))))
+    #expect(store.state.home?.filter.profileName == "home")
+    #expect(preferences.loadSessionFilter().profileName == "home")
     #expect(preferences.loadLastUsedProfile(.test) == "work")
 
     await openNewChat(store)
     expectTarget(store, .test, "work")
     // Nor does it move a new chat that is already open.
-    await store.send(.home(.selectProfile(name: "default")))
+    await store.send(.home(.profilePicked(SessionScope(serverID: .test, profileName: "default"))))
     expectTarget(store, .test, "work")
-
-    // The list starts from the last used profile only while it has no selection of its own.
-    let list = SessionListFeature.State.self
-    #expect(list.persistedProfileName(preferences, server: .test) == "default")
-    preferences.clearSelectedProfileID(.test)
-    #expect(list.persistedProfileName(preferences, server: .test) == "work")
     await end(store)
   }
 
@@ -495,8 +489,8 @@ struct NewChatTargetTests {
     expectTarget(store, .other, "coder")
     #expect(store.state.path.isEmpty)
 
-    // The list's own selection doesn't move it.
-    await store.send(.home(.selectProfile(name: "work")))
+    // The list's pills don't move it.
+    await store.send(.home(.profilePicked(SessionScope(serverID: .test, profileName: "work"))))
     expectTarget(store, .other, "coder")
     await end(store)
   }

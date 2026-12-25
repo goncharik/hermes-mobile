@@ -1,3 +1,4 @@
+import ComposableArchitecture
 import Foundation
 import HermesKit
 
@@ -6,6 +7,8 @@ import HermesKit
 
 extension ServerID {
   static let test = ServerID(rawValue: "server-1")
+  /// The second server of the two-server fixtures.
+  static let other = ServerID(rawValue: "server-2")
 }
 
 extension ServerConnection {
@@ -15,6 +18,23 @@ extension ServerConnection {
 
   init(baseURL: URL, token: String) {
     self.init(serverID: .test, baseURL: baseURL, auth: .token(token))
+  }
+}
+
+extension ArchivedSessionsFeature.State {
+  init(
+    connection: ServerConnection, sessions: IdentifiedArrayOf<Session> = [], now: Date,
+    copiedIDToastToken: Int? = nil
+  ) {
+    self.init(
+      sources: [
+        ArchivedSessionsFeature.Source(
+          scope: SessionScope(serverID: connection.serverID), connection: connection,
+          hasProfiles: false
+        ),
+      ],
+      sessions: sessions, now: now, copiedIDToastToken: copiedIDToastToken
+    )
   }
 }
 

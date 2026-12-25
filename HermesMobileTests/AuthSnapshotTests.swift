@@ -123,6 +123,18 @@ final class AuthSnapshotTests: SnapshotTestCase {
     )
   }
 
+  /// With other servers to go on with (#63): a plain sign-in for this one, and "Not now" in place
+  /// of "Quit to start".
+  func testReauthSheet_notNow() {
+    var state = ReauthFeature.State(
+      serverID: .test, serverURL: URL(string: "http://mac.tailnet:9119")!, method: .token
+    )
+    state.canWait = true
+    assertSnapshot(
+      of: ReauthView(store: Store(initialState: state) { ReauthFeature() }), as: deviceImage()
+    )
+  }
+
   /// Re-auth sheet, OAuth variant (#19): no fields at all — the single plain-text "Continue
   /// with <display name>" button REPLACES the generic "Sign in" button (never both), and
   /// "Quit to start" is still the escape hatch.

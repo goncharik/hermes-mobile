@@ -66,13 +66,10 @@ public struct PreferencesClient: Sendable {
   public var loadPinMigration: @Sendable (_ server: ServerID) -> PinMigration? = { _ in nil }
   public var savePinMigration: @Sendable (_ server: ServerID, _ migration: PinMigration) -> Void
   public var clearPinMigration: @Sendable (_ server: ServerID) -> Void
-  /// The session list's own profile selection on a server (its pill), started once from the last
-  /// used profile. Device-local — we never change the server's sticky active profile. New chats
-  /// don't read it. Also carries the profiles capability verdict — read both through
-  /// `SessionListFeature.State.persistedProfileName` / `persistedProfilesSupported`.
-  public var loadSelectedProfileID: @Sendable (_ server: ServerID) -> String? = { _ in nil }
-  public var saveSelectedProfileID: @Sendable (_ server: ServerID, _ id: String) -> Void
-  public var clearSelectedProfileID: @Sendable (_ server: ServerID) -> Void
+  /// Whether the last profiles probe of a server found the profiles API. Read it through
+  /// `knowsProfiles(of:)`.
+  public var loadProfilesSupported: @Sendable (_ server: ServerID) -> Bool = { _ in false }
+  public var saveProfilesSupported: @Sendable (_ server: ServerID, _ supported: Bool) -> Void
   /// The profile of the last new chat that was SENT on a server: where the next one starts.
   /// Written by `rememberNewChat` only, besides a profile rename or delete.
   public var loadLastUsedProfile: @Sendable (_ server: ServerID) -> String? = { _ in nil }
@@ -101,6 +98,13 @@ public struct PreferencesClient: Sendable {
 
   // Device-wide.
 
+  /// The choice of the session list's two pills.
+  public var loadSessionFilter: @Sendable () -> SessionFilter = { .all }
+  public var saveSessionFilter: @Sendable (_ filter: SessionFilter) -> Void
+  /// The order of the pinned chats of every server. Which chats are pinned is in each server's
+  /// `loadPinnedIDs`; read and write both through `loadPins(of:)` / `savePins(_:of:)`.
+  public var loadPinOrder: @Sendable () -> [ChatID] = { [] }
+  public var savePinOrder: @Sendable (_ ids: [ChatID]) -> Void
   /// The server of the last new chat that was SENT. It can name a server that is gone.
   public var loadLastUsedServer: @Sendable () -> ServerID? = { nil }
   public var saveLastUsedServer: @Sendable (_ server: ServerID) -> Void
@@ -205,17 +209,34 @@ public extension PreferencesClient {
     if let profileName { saveLastUsedProfile(server, profileName) }
   }
 
-  /// A server answered that it has no profiles: drop both stored names, and with them the
-  /// verdict that it has.
+  /// Whether a server is known to have the profiles API, before its next probe answers: the last
+  /// probe said so, or a chat was sent in one of its profiles.
+  func knowsProfiles(of server: ServerID) -> Bool {
+    loadProfilesSupported(server) || loadLastUsedProfile(server) != nil
+  }
+
+  /// A server answered that it has no profiles: drop the verdict that it has, and the last used
+  /// one.
   func forgetProfiles(of server: ServerID) {
-    clearSelectedProfileID(server)
+    saveProfilesSupported(server, false)
     clearLastUsedProfile(server)
   }
 
-  /// Drop every pref of one server: pins, unread counts, both profile names and the owned
-  /// update. Its list entry and the device-wide prefs stay. Part of `ServerDataCleaner`.
+  /// The pinned chats of `servers`, in the phone's one order.
+  func loadPins(of servers: [ServerID]) -> [ChatID] {
+    orderedPins(servers.map(loadPinnedIDs), order: loadPinOrder())
+  }
+
+  /// Save the pinned chats of `servers`, order included. Another server's stay as they are.
+  func savePins(_ pins: [ChatID], of servers: [ServerID]) {
+    for server in servers { savePinnedIDs(server, pins.filter { $0.serverID == server }) }
+    savePinOrder(pins + loadPinOrder().filter { !servers.contains($0.serverID) })
+  }
+
+  /// Drop every pref of one server: pins, unread counts, what is known of its profiles and the
+  /// owned update. Its list entry and the device-wide prefs stay. Part of `ServerDataCleaner`.
   func clearServerPrefs(_ server: ServerID) {
-    savePinnedIDs(server, [])
+    savePins([], of: [server])
     clearPinMigration(server)
     saveSeenCounts(server, [:])
     forgetProfiles(of: server)
@@ -269,6 +290,17 @@ private struct StoredChat: Codable {
   }
 }
 
+/// One entry of the device-wide pin order: it spans servers, so it names its own.
+private struct StoredPin: Codable {
+  var server: ServerID
+  var chat: StoredChat
+
+  init(_ id: ChatID) {
+    server = id.serverID
+    chat = StoredChat(id)
+  }
+}
+
 /// How older builds stored a pin migration, one per server URL.
 private struct LegacyPinMigration: Decodable { var pendingIDs: [String] }
 
@@ -294,6 +326,8 @@ public extension PreferencesClient {
     let legacyMigrationKey = "hermes.pin-migrations-v1"
     let legacyProfileKey = "hermes.selected-profile-id"
     let legacyOwnedUpdateKey = "hermes.agent-update-owned"
+    let sessionFilterKey = "hermes.session-filter"
+    let pinOrderKey = "hermes.pin-order"
     let lastServerKey = "hermes.last-used-server"
     let swipeActionKey = "hermes.default-session-swipe-action"
     let pushTokenKey = "hermes.push-device-token"
@@ -315,7 +349,7 @@ public extension PreferencesClient {
     @Sendable func seenKey(_ server: ServerID) -> String { key(server, "seen-message-counts") }
     @Sendable func pinnedKey(_ server: ServerID) -> String { key(server, "pinned-chats") }
     @Sendable func migrationKey(_ server: ServerID) -> String { key(server, "pin-migration") }
-    @Sendable func listProfileKey(_ server: ServerID) -> String { key(server, "list-profile") }
+    @Sendable func profilesKey(_ server: ServerID) -> String { key(server, "profiles-supported") }
     @Sendable func lastProfileKey(_ server: ServerID) -> String { key(server, "last-profile") }
     @Sendable func ownedUpdateKey(_ server: ServerID) -> String { key(server, "agent-update-owned") }
 
@@ -325,6 +359,14 @@ public extension PreferencesClient {
     // their own tab now). Not migrated.
     for retired in ["hermes.session-grouping-mode", "hermes.show-cron-section", "hermes.cron-section-collapsed"] {
       store.removeObject(forKey: retired)
+    }
+    // The list's old one-profile selection is dropped the same way: the pills start with nothing
+    // chosen. What it also proved, that the server has profiles, stays.
+    for server in store.json([Server].self, serversKey) ?? [] {
+      let selectionKey = key(server.id, "list-profile")
+      guard store.object(forKey: selectionKey) != nil else { continue }
+      store.set(true, forKey: profilesKey(server.id))
+      store.removeObject(forKey: selectionKey)
     }
 
     let reservedIDs = ReservedServerIDs { .new() }
@@ -375,9 +417,14 @@ public extension PreferencesClient {
         store.setJSON(migration.pendingIDs.map { StoredChat($0) }, migrationKey(server))
       },
       clearPinMigration: { store.removeObject(forKey: migrationKey($0)) },
-      loadSelectedProfileID: { store.string(forKey: listProfileKey($0)) },
-      saveSelectedProfileID: { store.set($1, forKey: listProfileKey($0)) },
-      clearSelectedProfileID: { store.removeObject(forKey: listProfileKey($0)) },
+      loadProfilesSupported: { store.bool(forKey: profilesKey($0)) }, // unset → false
+      saveProfilesSupported: { server, supported in
+        if supported {
+          store.set(true, forKey: profilesKey(server))
+        } else {
+          store.removeObject(forKey: profilesKey(server))
+        }
+      },
       loadLastUsedProfile: { store.string(forKey: lastProfileKey($0)) },
       saveLastUsedProfile: { store.set($1, forKey: lastProfileKey($0)) },
       clearLastUsedProfile: { store.removeObject(forKey: lastProfileKey($0)) },
@@ -428,6 +475,25 @@ public extension PreferencesClient {
         }
       },
       clearLegacyServerAddress: { store.removeObject(forKey: legacyAddressKey) },
+      loadSessionFilter: { store.json(SessionFilter.self, sessionFilterKey) ?? .all },
+      saveSessionFilter: { filter in
+        // Nothing chosen removes the key, so a logout leaves no default behind.
+        if filter == .all {
+          store.removeObject(forKey: sessionFilterKey)
+        } else {
+          store.setJSON(filter, sessionFilterKey)
+        }
+      },
+      loadPinOrder: {
+        (store.json([StoredPin].self, pinOrderKey) ?? []).map { $0.chat.id(on: $0.server) }
+      },
+      savePinOrder: { ids in
+        if ids.isEmpty {
+          store.removeObject(forKey: pinOrderKey)
+        } else {
+          store.setJSON(ids.map(StoredPin.init), pinOrderKey)
+        }
+      },
       loadLastUsedServer: { store.string(forKey: lastServerKey).map(ServerID.init(rawValue:)) },
       saveLastUsedServer: { store.set($0.rawValue, forKey: lastServerKey) },
       clearLastUsedServer: { store.removeObject(forKey: lastServerKey) },
@@ -501,7 +567,9 @@ public extension PreferencesClient {
     let pinned = LockIsolated<[ServerID: [ChatID]]>([:])
     let migrations = LockIsolated<[ServerID: PinMigration]>([:])
     let swipeAction = LockIsolated<SessionSwipeAction>(.default)
-    let selectedProfile = LockIsolated<[ServerID: String]>([:])
+    let profilesSupported = LockIsolated<Set<ServerID>>([])
+    let sessionFilter = LockIsolated<SessionFilter>(.all)
+    let pinOrder = LockIsolated<[ChatID]>([])
     let lastUsedProfile = LockIsolated<[ServerID: String]>([:])
     let lastUsedServer = LockIsolated<ServerID?>(nil)
     let pushToken = LockIsolated<String?>(nil)
@@ -533,9 +601,12 @@ public extension PreferencesClient {
       loadPinMigration: { migrations.value[$0] },
       savePinMigration: { server, migration in migrations.withValue { $0[server] = migration } },
       clearPinMigration: { server in migrations.withValue { $0[server] = nil } },
-      loadSelectedProfileID: { selectedProfile.value[$0] },
-      saveSelectedProfileID: { server, name in selectedProfile.withValue { $0[server] = name } },
-      clearSelectedProfileID: { server in selectedProfile.withValue { $0[server] = nil } },
+      loadProfilesSupported: { profilesSupported.value.contains($0) },
+      saveProfilesSupported: { server, supported in
+        profilesSupported.withValue {
+          if supported { $0.insert(server) } else { $0.remove(server) }
+        }
+      },
       loadLastUsedProfile: { lastUsedProfile.value[$0] },
       saveLastUsedProfile: { server, name in lastUsedProfile.withValue { $0[server] = name } },
       clearLastUsedProfile: { server in lastUsedProfile.withValue { $0[server] = nil } },
@@ -554,6 +625,10 @@ public extension PreferencesClient {
       loadLegacyServer: { nil },
       clearLegacyServerData: {},
       clearLegacyServerAddress: {},
+      loadSessionFilter: { sessionFilter.value },
+      saveSessionFilter: { sessionFilter.setValue($0) },
+      loadPinOrder: { pinOrder.value },
+      savePinOrder: { pinOrder.setValue($0) },
       loadLastUsedServer: { lastUsedServer.value },
       saveLastUsedServer: { lastUsedServer.setValue($0) },
       clearLastUsedServer: { lastUsedServer.setValue(nil) },

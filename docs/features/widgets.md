@@ -125,12 +125,12 @@ sees one module.
   `reduceOpenSessionRouting`: on screen → in place; a detached compact slot → re-attach;
   otherwise replace the slot, never stack. It dismisses list presentations first and adds no
   approval bookkeeping of its own: like a list open, a session already badged gets the #30
-  hint on re-attach / replace; in place it only clears the badge entry. A row from another
-  profile than the list's (profiles API present)
-  opens directly under the row's profile without changing the list's selection; a `nil`
-  profile or an agent without the profiles API routes exactly like a push tap. A session the
-  server does not find shows that and creates no new chat (`docs/features/push-notifications.md`,
-  "Which profile a tap opens").
+  hint on re-attach / replace; in place it only clears the badge entry. A loaded row opens on
+  its own server and profile, and the pills stay as they are. A session that is not loaded opens
+  on the server the app runs, under the link's profile; without one it routes exactly like a push
+  tap. A session the server does not find shows that and creates no new chat
+  (`docs/features/push-notifications.md`, "Which profile a tap opens"). (The link carries no server
+  id yet, so with the same session id on two servers the first loaded row wins.)
 - **Its stash remembers the server.** Before `home` exists, `.openSession` records
   `pendingLaunchIntentServerID`; a landing on a different server drops it (the same guard as
   `pendingPushTapServerID`). New-chat intents stay origin-free.
@@ -144,24 +144,26 @@ no timestamps, so its edge fires only on a real change. Built by
 `AgentStatusProjection.make(sessions:needsInput:slotRunning:slotSession:showsTitles:profile:finishedByPush:)`
 from `State.agentStatusInputs` (the raw inputs plus the list's connection):
 
-- **Source = `SessionListFeature.State.statusSessions`**, the list's UNFILTERED rows: `nil`
-  until the first unfiltered fetch of the process succeeds, replaced on every unfiltered
-  success (decided by `!isSearching` when the response lands, because list and search share
-  one cancel-in-flight fetch), never touched by a search, patched by the same `runningChanged`
-  mutation that sets a row's `isActive`, and reset to `nil` on any `scopedProfileName` change
-  (not on a rename). Optimistic archive / delete leave it; the next fetch replaces it.
-- **`nil` means unknown**: no `home`, or no unfiltered fetch yet. **A cached guess never starts
+- **Source = `SessionListFeature.State.statusSessions`**, the rows of EVERY server and profile,
+  whatever the pills show (#63): `nil` until the first server of the process answered. Each
+  answer replaces only the rows of its own server and profile. A search never touches it; the
+  same `runningChanged` mutation that sets a row's `isActive` patches it, and an archive or
+  delete takes the row out.
+- **A server that does not answer ends nothing.** A silent one brings no rows; one that fails later
+  keeps the rows it had until the app restarts, so its running chats still count. Only a server or
+  profile that is gone from the list takes its rows with it.
+- **`nil` means unknown**: no `home`, or no server answered yet. **A cached guess never starts
   anything**: the GRDB paint never feeds the projection.
 - **Rules**: interactive sessions only (cron excluded); status from `needsInputSessionIDs` and
   the working flag, never `.unread` (the widgets paint no unread state, and a read flip must
   not churn the mirror). The live slot's running flag overrides its row's polled `isActive`,
-  matched by the whole `ChatID`, and a delivered
+  matched by the whole `ChatID` (server + profile + session id), and a delivered
   turn-end push overrides the slot's flag in turn (`finishedByPush`, see "Delivered pushes"
   below). A running or needs-input
-  slot the list doesn't carry (a new chat's first turn, or a chat in another profile than the list
-  shows) gets its own row (`slotSession`), titled by its first prompt. Only on the list's server: a
-  row's link names no server.
-- **Each row links under its own profile** (from its `ChatID`; none without the profiles API).
+  slot the list doesn't carry yet (a new chat's first turn) gets its own row (`slotSession`),
+  titled by its first prompt, on any listed server.
+- **Each row links under its own profile** (from its `ChatID`; none on a server without the
+  profiles API). The link names no server yet.
 - **Text is clamped**: every row's title and workspace keeps its first line, cut to
   `maxTextScalars` (120) Unicode scalars with an ellipsis, so an untitled session named by a
   pasted multi-KB prompt can't push the activity content past ActivityKit's ~4 KB limit.
@@ -175,11 +177,9 @@ from `State.agentStatusInputs` (the raw inputs plus the list's connection):
 **One `.onChange(of: \.agentStatusInputs)`** in `AppFeature`, evaluated after every child
 reducer (same pattern as `offersQuickActions`), is the only path that derives content: it
 builds the projection only when an input moved and drives `syncMirror` and `syncLiveActivity`.
-A `nil` projection HOLDS: no new content, never end. When it goes `nil` under the SAME list
-connection (a profile switch reset the rows), the mirror is re-written with the last rows and
-the activity restamped, both with `min(freshUntil, now + 10 s)`; coming back from `nil`
-restamps the activity even when its content didn't change. Under a new connection (a
-different-user re-auth, surfaces already cleared) nothing is written. The other paths only
+A `nil` projection HOLDS: no new content, never end. It is `nil` only while signed out or before
+the first answer; a logout and a new user clear the surfaces themselves. The pills never move it.
+The other paths only
 restamp (the scene edges) or end / clear (the toggle off, the landing sweep, logout); a
 delivered turn-end push only moves the inputs and applies them at once. Never add a writer in
 `SessionListFeature` or `ChatFeature`.

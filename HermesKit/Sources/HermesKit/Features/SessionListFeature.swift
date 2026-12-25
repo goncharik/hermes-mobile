@@ -1,9 +1,10 @@
 import ComposableArchitecture
 import Foundation
 
-/// Lists Hermes sessions for the connected server and supports full-text search.
-/// Tapping a row or the "+" button emits a delegate the parent uses to open chat
-/// (resume) or start a new session — `ChatFeature` wiring lands in Task 8.
+/// Lists the sessions of every added server and profile (#63) and supports full-text search.
+/// Every server and profile loads by itself (`SessionScope`); the two pills (`State.filter`)
+/// narrow what is shown on the phone. Everything a row does goes to the row's own server and
+/// profile, which its `ChatID` names. Rules: `docs/features/session-list.md`.
 @Reducer
 public struct SessionListFeature {
   public struct PinMutation: Equatable, Sendable {
@@ -33,18 +34,27 @@ public struct SessionListFeature {
 
   @ObservableState
   public struct State: Equatable {
-    public var connection: ServerConnection
+    /// The added servers, in list order, with what each one supports and what is wrong with it.
+    /// The one the app runs is always in it.
+    public var servers: IdentifiedArrayOf<ListServer>
+    /// The server the app runs (the first listed one).
+    public let runningServerID: ServerID
+    /// The choice of the two pills (persisted). It narrows what is shown and what a search asks,
+    /// never what is loaded: the widgets and the badge need every server and profile.
+    public var filter: SessionFilter
+    /// The rows of every server and profile, or the results of the running search. What is on
+    /// screen is `visibleSessions`.
     public var sessions: IdentifiedArrayOf<Session>
-    /// The last UNFILTERED list response — the source of the widgets / Live Activity
-    /// projection (`AgentStatusProjection`), which must not follow a search's result set
-    /// the way `sessions` does. `nil` until the first successful unfiltered fetch of the
-    /// process: that is the "a cached guess never starts anything" gate. Replaced on each
-    /// unfiltered success (search responses never touch it), patched by `setSessionRunning`
-    /// like `sessions`, and reset to `nil` when the list's profile scope changes (the
-    /// refetch repopulates it).
+    /// The rows of the list itself, which a search does not touch — the source of the widgets /
+    /// Live Activity projection (`AgentStatusProjection`), and what closing a search brings
+    /// back. `nil` until the first server answered: that is the "a cached guess never starts
+    /// anything" gate. A server that fails keeps the rows it has here until the app restarts.
     public var statusSessions: IdentifiedArrayOf<Session>?
     public var searchQuery: String
-    public var isLoading: Bool
+    /// The servers and profiles asked and not answered yet.
+    public var pendingScopes: Set<SessionScope> = []
+    /// A refused change (archive, rename, pin, …). A server that can't be loaded has its own
+    /// line (`serverNotices`).
     public var loadError: String?
     /// Reference "now" for relative row timestamps AND the date-section buckets; set from
     /// the date dependency on load (and so on every poll) so the value is controllable
@@ -56,7 +66,8 @@ public struct SessionListFeature {
     public var calendar: Calendar
     /// Last-seen message count per chat (persisted per server) — drives the unread indicator.
     public var seenCounts: [ChatID: Int]
-    /// Pinned chats (persisted per server), order = display order in the top "Pinned" section.
+    /// Pinned chats, order = display order in the top "Pinned" section. Which chats are pinned is
+    /// synced with their own server; the order across servers is the phone's.
     /// A pin stored before chats carried a profile takes the exact id of its row when that row
     /// loads (`resolveStoredProfiles`).
     public var pinnedIDs: [ChatID]
@@ -65,7 +76,7 @@ public struct SessionListFeature {
     /// Ids whose archive PATCH is currently IN FLIGHT. Transient: an id is added when its
     /// PATCH starts and removed on BOTH success and failure. While an id is here, a list/search
     /// response that lands during the in-flight window filters it out (suppressing a stale row),
-    /// and the poll skips. On success the in-flight fetch is cancelled so no stale response can
+    /// and the poll skips its server and profile. On success the in-flight fetch is cancelled so no stale response can
     /// land after the id is cleared; future authoritative fetches exclude archived sessions
     /// server-side (`archived=exclude`), so no permanent filter is needed.
     public var archivingIDs: Set<ChatID>
@@ -74,15 +85,9 @@ public struct SessionListFeature {
     /// failure; while an id is here a landing list/search response filters it out and the
     /// poll skips, so a reload can't resurrect the optimistically-removed row.
     public var deletingIDs: Set<ChatID>
-    /// Whether the agent supports `DELETE /api/sessions/{id}`. Default `true` (optimistic,
-    /// no pre-probe); flipped off by a delete answering the missing-endpoint verdict
-    /// (`RESTError.isMissingEndpointVerdict` — 404 OR 405, see that property). When false
-    /// all Delete affordances hide and the swipe default clamps back to Archive
-    /// (`effectiveSwipeAction`).
-    public var deleteSupported: Bool
     /// The persisted default destructive action for the trailing swipe (Archive/Delete);
-    /// loaded with the other prefs. Views must read `effectiveSwipeAction`, which clamps
-    /// this to `.archive` while the agent lacks the DELETE capability.
+    /// loaded with the other prefs. Views must read `effectiveSwipeAction(for:)`, which clamps
+    /// this to `.archive` while the row's server lacks the DELETE capability.
     public var defaultSwipeAction: SessionSwipeAction
     /// The bottom bar's selected tab. In-memory only (a launch starts on Sessions); views
     /// read `effectiveTab`, which falls back to Sessions while there is no cron content (or,
@@ -92,32 +97,15 @@ public struct SessionListFeature {
     /// button, it replaces the nav bar row; closing clears the query.
     public var isSearchPresented: Bool
     /// Ids whose rename PATCH is currently IN FLIGHT. Transient: added when the PATCH starts,
-    /// removed on success/failure. While non-empty the poll skips (like `archivingIDs`) so a
-    /// fetch landing mid-PATCH can't clobber the optimistic title with the server's old one.
+    /// removed on success/failure. The poll skips their servers and profiles (like
+    /// `archivingIDs`) so a fetch landing mid-PATCH can't clobber the optimistic title with the
+    /// server's old one.
     public var renamingInFlightIDs: Set<ChatID>
     /// Session currently being renamed (drives the rename alert's presentation); nil = no alert.
     public var renamingID: Session.ID?
     /// The editable title text bound to the rename alert's `TextField`.
     public var renameDraft: String
-    /// The profiles available on the connected agent (default + any custom). Populated from
-    /// `profiles.list` on `.task`; empty when the agent lacks the profiles API.
-    public var profiles: IdentifiedArrayOf<Profile>
-    /// The device-local selected profile name. Defaults to the persisted pref or `"default"`.
-    /// It scopes this list only: new chats start from the last used profile
-    /// (`AppFeature.newChatTarget`).
-    public var selectedProfileName: String
-    /// Whether the agent exposes `/api/profiles` (set false on a 404 from `profiles.list`).
-    /// When false the selector is hidden and the list uses today's unscoped `/api/sessions`.
-    public var profilesSupported: Bool
-    /// Custom profile currently being renamed (drives the rename alert); nil = no alert.
-    public var renamingProfileName: String?
-    /// The editable text bound to the profile-rename alert's `TextField`.
-    public var profileRenameDraft: String
-    /// Profile renames in flight, by old name. The server can leave the old name out of a list it
-    /// answers meanwhile, so a reload puts these entries back. They hold the entry
-    /// itself because a failed reload empties `profiles`.
-    public var pendingProfileRenames: IdentifiedArrayOf<PendingProfileRename> = []
-    /// Whether the connected agent exposes the `hermes-push` plugin (push registration
+    /// Whether the server the app runs exposes the `hermes-push` plugin (push registration
     /// endpoint present). `true` once a `registerPush` succeeds; `false` on a definitive 404
     /// (plugin not installed). Threaded into Settings so the notifications UI is capability-gated.
     /// Defaults to `true` (optimistic) so we attempt registration before the first probe.
@@ -133,13 +121,9 @@ public struct SessionListFeature {
     /// again). Seeded from the pref when the list is built and re-read with the other prefs.
     /// Views read `showsOnboardingTipsRow`, which also hides it while searching / on Cron Jobs.
     public var showsOnboardingTips: Bool
-    /// Cron jobs fetched from `GET /api/cron/jobs` — the Cron Jobs tab's rows. Empty until
-    /// the first fetch lands.
+    /// Cron jobs fetched from `GET /api/cron/jobs` of every server that has it. Empty until the
+    /// first fetch lands. What the Cron Jobs tab shows is `sortedCronJobs`.
     public var cronJobs: IdentifiedArrayOf<CronJob>
-    /// Whether the agent exposes `/api/cron/jobs` (set false on a definitive 404 — older
-    /// agent). When false the section renders today's flat cron-session rows and the jobs
-    /// fetch is skipped on subsequent polls.
-    public var cronJobsSupported: Bool
     /// The job whose inline run-peek is expanded — single-open so the section stays
     /// scannable (mirrors the desktop sidebar's peek).
     public var expandedCronJobID: CronJobID?
@@ -183,40 +167,238 @@ public struct SessionListFeature {
       sessions[id: id] != nil && pinMutations[id] == nil
     }
 
-    /// Both list and search requests use the selected literal profile.
-    fileprivate var canWritePinsToServer: Bool { profilesSupported }
-
     @Presents public var confirmationDialog: ConfirmationDialogState<Action.Dialog>?
 
-    /// The default profile name — never renamable/deletable, and the implicit fallback.
-    public static let defaultProfileName = ProfileKey.defaultName
+    // MARK: Servers and profiles
 
-    /// The profile the list shows on `server`: its own stored selection, started from the last
-    /// used one (the first successful probe stores it), falling back to `defaultProfileName`.
-    /// The ONE fallback rule, shared by the list's `.task` prefs reload and
-    /// `AppFeature.makeHomeState`'s creation-time seeding (#46) — change it here and both
-    /// sites follow.
-    static func persistedProfileName(
-      _ preferences: PreferencesClient, server: ServerID
-    ) -> String {
-      preferences.loadSelectedProfileID(server) ?? preferences.loadLastUsedProfile(server)
-        ?? defaultProfileName
+    /// The connection of the server the app runs. Without a usable sign-in it carries an empty
+    /// token: the server's own answer says what is wrong.
+    public var connection: ServerConnection {
+      get {
+        connection(to: runningServerID) ?? ServerConnection(
+          serverID: runningServerID, baseURL: URL(string: "http://localhost")!, auth: .token("")
+        )
+      }
+      set { servers[id: runningServerID]?.connection = newValue }
     }
 
-    /// Whether the last profiles probe on `server` succeeded: a selection is persisted
-    /// on every probe success and selection change, and cleared on the probe's 404 and on
-    /// logout. Seeds `profilesSupported` in `AppFeature.makeHomeState` before the probe.
-    static func persistedProfilesSupported(
-      _ preferences: PreferencesClient, server: ServerID
-    ) -> Bool {
-      preferences.loadSelectedProfileID(server) != nil
-        || preferences.loadLastUsedProfile(server) != nil
+    /// The same for any added server; `nil` when it is not one.
+    func connection(to id: ServerID) -> ServerConnection? {
+      guard let server = servers[id: id] else { return nil }
+      return server.connection ?? parseServerURL(server.server.address).map {
+        ServerConnection(serverID: id, baseURL: $0, auth: .token(""))
+      }
     }
 
-    /// Whether a chat is on the server and in the profile this list shows, so its row, if
-    /// loaded, is in `sessions`.
-    func covers(_ id: ChatID) -> Bool {
-      id.serverID == connection.serverID && id.profile == ProfileKey(scopedProfileName)
+    /// Read what is stored about every server: whether it has profiles, and its sign-in.
+    mutating func readStoredServers(
+      preferences: PreferencesClient, keychain: KeychainClient, bearerTokens: BearerTokenStores
+    ) {
+      for id in servers.ids {
+        servers[id: id]?.profilesSupported = preferences.knowsProfiles(of: id)
+        servers[id: id]?.readSignIn(keychain: keychain, bearerTokens: bearerTokens)
+      }
+    }
+
+    /// Take a server's new sign-in.
+    mutating func adopt(_ connection: ServerConnection) {
+      servers[id: connection.serverID]?.connection = connection
+      servers[id: connection.serverID]?.signInProblem = nil
+    }
+
+    /// Another user signed in on a server: nothing of the old one's stays. The stored data is the
+    /// caller's (`ServerDataCleaner`). What the server supports is asked again.
+    mutating func resetServer(_ connection: ServerConnection) {
+      let id = connection.serverID
+      guard let server = servers[id: id]?.server else { return }
+      sessions.removeAll { $0.id.serverID == id }
+      statusSessions?.removeAll { $0.id.serverID == id }
+      cronJobs.removeAll { $0.id.serverID == id }
+      if expandedCronJobID?.serverID == id {
+        expandedCronJobID = nil
+        expandedCronRuns = nil
+        expandedCronRunsFailed = false
+      }
+      pinnedIDs.removeAll { $0.serverID == id }
+      seenCounts = seenCounts.filter { $0.key.serverID != id }
+      pinMutations = pinMutations.filter { $0.key.serverID != id }
+      servers[id: id] = ListServer(server: server, connection: connection)
+      dropGoneScopes()
+    }
+
+    /// The servers the Add profile screen offers: those known to have profiles.
+    var addProfileServers: IdentifiedArrayOf<AddProfileFeature.ServerOption> {
+      IdentifiedArray(uniqueElements: servers.compactMap { server in
+        guard server.profilesSupported, let connection = server.connection else { return nil }
+        return AddProfileFeature.ServerOption(
+          name: server.server.shortName, connection: connection
+        )
+      })
+    }
+
+    /// Whether a load is running. Setting it marks every server and profile as asked, or as
+    /// answered.
+    public internal(set) var isLoading: Bool {
+      get { !pendingScopes.isEmpty }
+      set { pendingScopes = newValue ? Set(scopes) : [] }
+    }
+
+    /// Everything the list loads.
+    public var scopes: [SessionScope] { servers.flatMap(\.scopes) }
+
+    /// The part of it the pills show.
+    public var shownScopes: [SessionScope] { scopes.filter(filter.shows) }
+
+    /// The profile a request about a chat or a job of `scope` names.
+    func wireProfile(_ scope: SessionScope) -> String? {
+      servers[id: scope.serverID]?.wireProfile(scope.profileName)
+    }
+
+    /// Whether the row's server can delete sessions. Off for an unknown server.
+    public func deleteSupported(for id: Session.ID) -> Bool {
+      servers[id: id.serverID]?.deleteSupported ?? false
+    }
+
+    /// The destructive action a row's trailing swipe actually offers: the persisted preference,
+    /// clamped back to `.archive` while its server lacks the DELETE capability (a stale
+    /// `.delete` pref must never surface a dead button).
+    public func effectiveSwipeAction(for id: Session.ID) -> SessionSwipeAction {
+      deleteSupported(for: id) ? defaultSwipeAction : .archive
+    }
+
+    /// What the tips row says a swipe does: the same clamp, while no server can delete.
+    public var tipsSwipeAction: SessionSwipeAction {
+      servers.contains(where: \.deleteSupported) ? defaultSwipeAction : .archive
+    }
+
+    /// The server pill is hidden with one server.
+    public var showsServerPill: Bool { servers.count > 1 }
+
+    /// The profile pill shows with one profile too, and hides only when no server has profiles.
+    public var showsProfilePill: Bool { servers.contains(where: \.profilesSupported) }
+
+    public var serverPillTitle: String {
+      filter.serverID.flatMap { servers[id: $0]?.server.shortName } ?? "All servers"
+    }
+
+    public var profilePillTitle: String { filter.profileName ?? "All profiles" }
+
+    public var profileMenu: ProfileFilterMenu {
+      ProfileFilterMenu(servers: servers, filter: filter)
+    }
+
+    /// One line above the list per server with a problem, whatever the pills show.
+    public var serverNotices: [ServerNotice] {
+      servers.compactMap { server in
+        server.problem.map {
+          ServerNotice(
+            id: server.id, name: server.server.shortName, problem: $0,
+            isRetrying: retryingServerIDs.contains(server.id)
+          )
+        }
+      }
+    }
+
+    /// The servers whose Retry was tapped and which have not answered since.
+    public var retryingServerIDs: Set<ServerID> = []
+
+    /// Where a card's chat lives: its server and profile with two or more servers; with one,
+    /// the profile when that server has more than one.
+    public func origin(of scope: SessionScope) -> SessionOrigin {
+      guard let server = servers[id: scope.serverID] else { return SessionOrigin() }
+      let isOne = servers.count == 1
+      return SessionOrigin(
+        serverName: isOne ? nil : server.server.shortName,
+        profileName: server.profilesSupported && (!isOne || server.profiles.count > 1)
+          ? scope.profileName : nil
+      )
+    }
+
+    /// A cron job row names its server and its profile, each when more than one is shown.
+    public func origin(of id: CronJobID) -> SessionOrigin {
+      guard let server = servers[id: id.serverID] else { return SessionOrigin() }
+      let shown = shownScopes
+      return SessionOrigin(
+        serverName: Set(shown.map(\.serverID)).count > 1 ? server.server.shortName : nil,
+        profileName: shown.count > 1 && server.profilesSupported ? id.profile.name : nil
+      )
+    }
+
+    /// Follow the stored server list: a new server comes in, a removed one goes with everything
+    /// loaded from it, a changed address needs its sign-in read again.
+    mutating func syncServers(_ preferences: PreferencesClient) {
+      let listed = preferences.loadServers()
+      var synced = IdentifiedArrayOf<ListServer>()
+      if !listed.contains(where: { $0.id == runningServerID }), let own = servers[id: runningServerID] {
+        synced.append(own)
+      }
+      for server in listed {
+        var entry = servers[id: server.id]
+          ?? ListServer(server: server, profilesSupported: preferences.knowsProfiles(of: server.id))
+        if !Server.isSameAddress(entry.server.address, server.address), server.id != runningServerID {
+          entry.connection = nil
+        }
+        entry.server = server
+        synced.updateOrAppend(entry)
+      }
+      guard synced != servers else { return }
+      servers = synced
+      dropGoneScopes()
+    }
+
+    /// Forget what was loaded from a server or profile that is no longer there. Its rows carry
+    /// its name, so nothing would ever replace them.
+    mutating func dropGoneScopes() {
+      let scopes = Set(scopes)
+      func isGone(_ scope: SessionScope) -> Bool { !scopes.contains(scope) }
+      if sessions.contains(where: { isGone($0.id.scope) }) {
+        sessions.removeAll { isGone($0.id.scope) }
+      }
+      if statusSessions?.contains(where: { isGone($0.id.scope) }) == true {
+        statusSessions?.removeAll { isGone($0.id.scope) }
+      }
+      // A server without the profiles API lists the jobs of all its profiles at once.
+      let unscoped = Set(servers.filter { !$0.profilesSupported }.ids)
+      cronJobs.removeAll { isGone($0.id.scope) && !unscoped.contains($0.id.serverID) }
+      pendingScopes.formIntersection(scopes)
+      for id in servers.ids {
+        for name in servers[id: id]?.loadProblems.keys.map({ $0 }) ?? []
+        where isGone(SessionScope(serverID: id, profileName: name)) {
+          servers[id: id]?.loadProblems[name] = nil
+        }
+      }
+      retryingServerIDs = retryingServerIDs.filter { servers[id: $0] != nil }
+      filter = filter.validated(for: servers)
+    }
+
+    /// Take a chat out of everything the list holds (archived or deleted).
+    mutating func removeRow(_ id: Session.ID) {
+      sessions.remove(id: id)
+      if statusSessions?[id: id] != nil { statusSessions?.remove(id: id) }
+    }
+
+    /// Change a chat's row wherever the list holds it.
+    mutating func updateRow(_ id: Session.ID, _ update: (inout Session) -> Void) {
+      if var row = sessions[id: id] {
+        update(&row)
+        if row != sessions[id: id] { sessions[id: id] = row }
+      }
+      if var row = statusSessions?[id: id] {
+        update(&row)
+        if row != statusSessions?[id: id] { statusSessions?[id: id] = row }
+      }
+    }
+
+    /// The loaded chat with this session id: a push and a widget link name no more. `nil` for the
+    /// profile or the server means any.
+    func row(
+      sessionID: String, profileName: String? = nil, on server: ServerID? = nil
+    ) -> Session? {
+      func isIt(_ row: Session) -> Bool {
+        row.sessionID == sessionID && (server == nil || row.id.serverID == server)
+          && (profileName == nil || row.id.profile == ProfileKey(profileName))
+      }
+      return sessions.first(where: isIt) ?? statusSessions?.first(where: isIt)
     }
 
     /// Give the pins and seen counts stored without a profile the exact id of their loaded
@@ -233,8 +415,23 @@ public struct SessionListFeature {
 
     /// A renamed profile keeps its chats and jobs: what is keyed by the old name moves to the
     /// new one. The in-flight guards stay as they are — their replies carry the old ids.
-    mutating func renameProfileKeys(from old: String, to new: String) {
-      let server = connection.serverID
+    mutating func renameProfileKeys(from old: String, to new: String, on server: ServerID) {
+      let oldScope = SessionScope(serverID: server, profileName: old)
+      let newScope = SessionScope(serverID: server, profileName: new)
+      // A load under the old name is dropped when it lands; the next one asks for the new name.
+      pendingScopes.remove(oldScope)
+      if filter == SessionFilter(serverID: server, profileName: old) {
+        filter = SessionFilter(serverID: server, profileName: new)
+      }
+      if let problem = servers[id: server]?.loadProblems.removeValue(forKey: old) {
+        servers[id: server]?.loadProblems[new] = problem
+      }
+      if let index = archived?.sources.firstIndex(where: { $0.scope == oldScope }) {
+        // A sheet opened during the request took the old name: its Restore and Delete must go
+        // out with the new one.
+        archived?.sources[index].scope = newScope
+        archived?.renameRows { $0.renamingProfile(old, to: new, on: server) }
+      }
       func renamed(_ rows: IdentifiedArrayOf<Session>) -> IdentifiedArrayOf<Session> {
         IdentifiedArray(rows.map { row in
           var row = row
@@ -259,8 +456,12 @@ public struct SessionListFeature {
       expandedCronJobID = expandedCronJobID?.renamingProfile(old, to: new, on: server)
     }
 
+    /// `connection` is the server the app runs, and `profiles` … `cronJobsSupported` are its
+    /// facts. `servers` is the stored list; the sign-ins of the others are read by the first load.
     public init(
       connection: ServerConnection,
+      servers: [Server] = [],
+      filter: SessionFilter = .all,
       sessions: IdentifiedArrayOf<Session> = [],
       statusSessions: IdentifiedArrayOf<Session>? = nil,
       searchQuery: String = "",
@@ -281,10 +482,7 @@ public struct SessionListFeature {
       renamingID: Session.ID? = nil,
       renameDraft: String = "",
       profiles: IdentifiedArrayOf<Profile> = [],
-      selectedProfileName: String = SessionListFeature.State.defaultProfileName,
       profilesSupported: Bool = false,
-      renamingProfileName: String? = nil,
-      profileRenameDraft: String = "",
       pushAvailable: Bool = true,
       pushCard: SessionListFeature.PushCard? = nil,
       showsOnboardingTips: Bool = true,
@@ -298,11 +496,28 @@ public struct SessionListFeature {
       settings: SettingsFeature.State? = nil,
       addProfile: AddProfileFeature.State? = nil
     ) {
-      self.connection = connection
+      var listed = servers
+      if !listed.contains(where: { $0.id == connection.serverID }) {
+        listed.insert(
+          Server(id: connection.serverID, address: connection.baseURL.absoluteString), at: 0
+        )
+      }
+      self.servers = IdentifiedArray(
+        listed.map { server in
+          guard server.id == connection.serverID else { return ListServer(server: server) }
+          return ListServer(
+            server: server, connection: connection.auth == .token("") ? nil : connection,
+            profiles: profiles, profilesSupported: profilesSupported,
+            deleteSupported: deleteSupported, cronJobsSupported: cronJobsSupported
+          )
+        },
+        uniquingIDsWith: { first, _ in first }
+      )
+      self.runningServerID = connection.serverID
+      self.filter = filter
       self.sessions = sessions
       self.statusSessions = statusSessions
       self.searchQuery = searchQuery
-      self.isLoading = isLoading
       self.loadError = loadError
       self.now = now
       self.calendar = calendar
@@ -311,23 +526,16 @@ public struct SessionListFeature {
       self.pinMutations = pinMutations
       self.archivingIDs = archivingIDs
       self.deletingIDs = deletingIDs
-      self.deleteSupported = deleteSupported
       self.defaultSwipeAction = defaultSwipeAction
       self.selectedTab = selectedTab
       self.isSearchPresented = isSearchPresented
       self.renamingInFlightIDs = renamingInFlightIDs
       self.renamingID = renamingID
       self.renameDraft = renameDraft
-      self.profiles = profiles
-      self.selectedProfileName = selectedProfileName
-      self.profilesSupported = profilesSupported
-      self.renamingProfileName = renamingProfileName
-      self.profileRenameDraft = profileRenameDraft
       self.pushAvailable = pushAvailable
       self.pushCard = pushCard
       self.showsOnboardingTips = showsOnboardingTips
       self.cronJobs = cronJobs
-      self.cronJobsSupported = cronJobsSupported
       self.expandedCronJobID = expandedCronJobID
       self.expandedCronRuns = expandedCronRuns
       self.expandedCronRunsFailed = expandedCronRunsFailed
@@ -335,35 +543,10 @@ public struct SessionListFeature {
       self.copiedIDToastToken = copiedIDToastToken
       self.settings = settings
       self.addProfile = addProfile
+      self.isLoading = isLoading
     }
 
-    /// The WIRE profile threaded into every session-scoped call (list, search, cron,
-    /// archive/rename/delete, the archived sheet, and the chat's create/resume): the LITERAL
-    /// selected name — including `"default"` — whenever the agent has the profiles API, `nil`
-    /// only without it (so those agents get byte-identical requests). An omitted profile is
-    /// NOT read as `"default"` by the server: it means the dashboard process's LAUNCH profile
-    /// (`hermes -p work dashboard` → `work`), so dropping `"default"` would mutate the
-    /// wrong profile's `state.db` (#114).
-    public var scopedProfileName: String? {
-      profilesSupported ? selectedProfileName : nil
-    }
-
-    /// Whether the header offers the profile Edit menu (Rename / Delete): only for a KNOWN
-    /// custom profile — never the default one, and not before the profiles list has loaded
-    /// the selection (the rename/delete actions would no-op on an unknown name).
-    public var canEditSelectedProfile: Bool {
-      guard profilesSupported, let profile = profiles[id: selectedProfileName] else { return false }
-      return !profile.isDefault
-    }
-
-    /// The destructive action the trailing swipe actually offers: the persisted
-    /// preference, clamped back to `.archive` while the agent lacks the DELETE
-    /// capability (a stale `.delete` pref must never surface a dead button).
-    public var effectiveSwipeAction: SessionSwipeAction {
-      deleteSupported ? defaultSwipeAction : .archive
-    }
-
-    /// Dismiss everything the list can present (sheets, the action sheet, the rename alerts) —
+    /// Dismiss everything the list can present (sheets, the action sheet, the rename alert) —
     /// for routing that can arrive while one is up (an App Intent, #93), so the chat it opens
     /// isn't left behind a sheet. NOT the Settings tab: it is no presentation, and nil-ing it
     /// here (from `AppFeature`, outside the list's `ifLet`) would leave its effects running. In
@@ -375,24 +558,21 @@ public struct SessionListFeature {
       confirmationDialog = nil
       renamingID = nil
       renameDraft = ""
-      renamingProfileName = nil
-      profileRenameDraft = ""
     }
 
-    /// Copy the list facts Settings was seeded with into the open tab (no-op when closed).
+    /// Copy the list facts Settings was seeded with into the open tab (no-op when closed), and
+    /// take a server's name as it is typed there.
     /// Only the list-owned facts: the Live Activity prefs and the swipe default are Settings'
     /// own (it writes them and tells the list).
     mutating func syncSettingsSeed() {
       guard var seeded = settings else { return }
-      seeded.syncRunningServer(
-        connection: connection, pushAvailable: pushAvailable, deleteSupported: deleteSupported
-      )
+      seeded.syncRunningServer(connection: connection, pushAvailable: pushAvailable)
+      for server in servers { seeded.syncDeleteSupported(server.deleteSupported, of: server.id) }
+      seeded.syncAddProfileServers(addProfileServers)
       if seeded != settings { settings = seeded }
-    }
-
-    /// Whether a profile change is about this list's own server (`nil`: asked for here).
-    func isOwnServer(_ server: ServerID?) -> Bool {
-      server == nil || server == connection.serverID
+      for row in seeded.servers where servers[id: row.id]?.server.name != row.server.name {
+        servers[id: row.id]?.server.name = row.server.name
+      }
     }
 
     /// Leave the Settings tab: drop its state and fall back to Sessions. Every path that
@@ -410,20 +590,34 @@ public struct SessionListFeature {
       !searchQuery.trimmingCharacters(in: .whitespaces).isEmpty
     }
 
-    /// Cron-scheduled sessions, pulled out of the interactive list: the flat Cron Jobs
-    /// fallback for agents without the jobs API (with it they are not rendered and don't
-    /// gate the tab). Sorted by recency (`updatedAt` desc, `nil` last), mirroring
-    /// `chronologicalSessions`.
+    /// The rows the pills show — what every list on screen is built from.
+    public var visibleSessions: [Session] {
+      filter == .all ? sessions.elements : sessions.filter { filter.shows($0.id.scope) }
+    }
+
+    /// The search results on screen: one server and profile answers in its own order, several
+    /// are merged by date.
+    public var searchResults: [Session] {
+      shownScopes.count > 1 ? newestFirst(visibleSessions) : visibleSessions
+    }
+
+    /// Cron-scheduled sessions, pulled out of the interactive list. Sorted by recency
+    /// (`updatedAt` desc, `nil` last), mirroring `chronologicalSessions`.
     public var cronSessions: [Session] {
-      sessions.filter(\.isCron)
-        .sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
+      newestFirst(visibleSessions.filter(\.isCron))
+    }
+
+    /// The Cron Jobs tab's flat runs: those of the servers without the jobs API. (With it runs
+    /// are shown under their job and don't gate the tab.)
+    public var flatCronRuns: [Session] {
+      cronSessions.filter { servers[id: $0.id.serverID]?.cronJobsSupported == false }
     }
 
     /// The non-cron remainder — everything the pinning/chronological/date-section computeds
     /// operate on, so cron sessions never feed the interactive sections (a pinned-but-cron
     /// id surfaces only under Cron Jobs).
     public var interactiveSessions: [Session] {
-      sessions.filter { !$0.isCron }
+      visibleSessions.filter { !$0.isCron }
     }
 
     /// Runs shown in a job's inline peek — enough to glance at history without turning the
@@ -433,11 +627,14 @@ public struct SessionListFeature {
     /// The Cron Jobs tab's job rows, desktop-style: the fetched jobs only, sorted soonest
     /// next-run first, no-next-run last, then title. A job's runs are NOT derived from the
     /// session list (upstream `local-*` run ids carry no job id); the expanded job loads them
-    /// from `/runs` into `expandedCronRuns`. Empty when the agent lacks the jobs API — the view
-    /// then falls back to the flat `cronSessions` list.
+    /// from `/runs` into `expandedCronRuns`. A server without the jobs API has none — the view
+    /// lists its runs flat (`flatCronRuns`).
     public var sortedCronJobs: [CronJob] {
-      guard cronJobsSupported else { return [] }
-      return cronJobs.elements.sorted(by: Self.cronJobOrder)
+      cronJobs.filter { showsCronJob($0.id) }.sorted(by: Self.cronJobOrder)
+    }
+
+    private func showsCronJob(_ id: CronJobID) -> Bool {
+      servers[id: id.serverID]?.cronJobsSupported == true && filter.shows(id.scope)
     }
 
     /// Whether there is cron content for the Cron Jobs tab. With the jobs API only the jobs
@@ -445,7 +642,7 @@ public struct SessionListFeature {
     /// runs (incl. a deleted job's) never bring the tab back on their own. Without it, the
     /// flat fallback's cron runs.
     public var hasCronContent: Bool {
-      cronJobsSupported ? !cronJobs.isEmpty : !cronSessions.isEmpty
+      cronJobs.contains { showsCronJob($0.id) } || !flatCronRuns.isEmpty
     }
 
     /// Whether the bottom bar shows the tab pill: always (Settings is always a tab), except
@@ -472,11 +669,21 @@ public struct SessionListFeature {
     }
 
     /// Whether the Sessions tab shows the "No sessions" placeholder: no search hit (or, outside
-    /// search, no interactive session — cron runs live in their own tab) and nothing loading
-    /// or failed.
+    /// search, no interactive session — cron runs live in their own tab) and nothing the pills
+    /// show is loading or failed.
     public var showsEmptyPlaceholder: Bool {
-      effectiveTab == .sessions && !isLoading && loadError == nil
-        && (isSearching ? sessions.isEmpty : interactiveSessions.isEmpty)
+      effectiveTab == .sessions && !isLoadingShown && loadError == nil
+        && !servers.contains { $0.problem != nil && (filter.serverID ?? $0.id) == $0.id }
+        && (isSearching ? visibleSessions.isEmpty : interactiveSessions.isEmpty)
+    }
+
+    /// Whether a server or profile the pills show was asked and has not answered yet. While a
+    /// server's profiles are not known, its one load stands for the chosen profile too.
+    public var isLoadingShown: Bool {
+      pendingScopes.contains { scope in
+        filter.shows(scope)
+          || filter.serverID == scope.serverID && servers[id: scope.serverID]?.profiles.isEmpty == true
+      }
     }
 
     /// Whether the push card renders: a verdict set it, on the Sessions tab, and never with a
@@ -492,10 +699,10 @@ public struct SessionListFeature {
       showsOnboardingTips && effectiveTab == .sessions && !isSearching
     }
 
-    /// The tips the row offers, in order. The profiles tip needs the profiles API (the pill it
-    /// points at is hidden without it); voice and swipe actions are always available.
+    /// The tips the row offers, in order. The profiles tip needs the pill it points at; voice and
+    /// swipe actions are always available.
     public var onboardingTips: [SessionListFeature.OnboardingTip] {
-      (profilesSupported ? [.profiles] : []) + [.voice, .swipeActions]
+      (showsProfilePill ? [.profiles] : []) + [.voice, .swipeActions]
     }
 
     /// Whether the "No sessions" placeholder flows as a row under the leading cards (push card,
@@ -504,11 +711,14 @@ public struct SessionListFeature {
       showsEmptyPlaceholder && (showsPushCard || showsOnboardingTipsRow)
     }
 
-    /// A non-search list with no interactive session and no jobs known yet: the load's
-    /// sequential cron fetch decides whether a Cron Jobs tab appears, so `isLoading` holds
-    /// until that response lands and the list settles once (placeholder and tab bar together).
-    var awaitsCronJobs: Bool {
-      interactiveSessions.isEmpty && cronJobs.isEmpty && cronJobsSupported && !isSearching
+    /// A non-search load of `scope` that found no interactive session, with no jobs known yet:
+    /// its sequential cron fetch decides whether a Cron Jobs tab appears, so the scope stays
+    /// pending until that response lands and the list settles once (placeholder and tab bar
+    /// together).
+    func awaitsCronJobs(_ scope: SessionScope) -> Bool {
+      !isSearching && servers[id: scope.serverID]?.cronJobsSupported == true
+        && !sessions.contains { $0.id.scope == scope && !$0.isCron }
+        && !cronJobs.contains { $0.id.serverID == scope.serverID }
     }
 
     /// Desktop-parity job ordering: soonest next run first, jobs without a next run sink
@@ -522,10 +732,12 @@ public struct SessionListFeature {
       }
     }
 
-    /// Pinned sessions resolved from `pinnedIDs`, in pin order; stale ids are dropped. Cron
-    /// sessions are excluded (they belong to the Cron Jobs tab), even if pinned.
+    /// Pinned sessions resolved from `pinnedIDs`, in pin order; stale ids and those the pills
+    /// hide are dropped. Cron sessions are excluded (they belong to the Cron Jobs tab), even if
+    /// pinned.
     public var pinnedSessions: [Session] {
-      pinnedIDs.compactMap { id in sessions[id: id].flatMap { $0.isCron ? nil : $0 } }
+      pinnedIDs.filter { filter.shows($0.scope) }
+        .compactMap { id in sessions[id: id].flatMap { $0.isCron ? nil : $0 } }
     }
 
     /// The Pinned lane's rows with branch nesting applied WITHIN the pinned slice: a branch
@@ -545,9 +757,7 @@ public struct SessionListFeature {
 
     /// Flat, last-active-ordered list of the unpinned sessions — the date sections' source
     /// (pinned sessions render in the top "Pinned" section). `nil` dates sort last.
-    public var chronologicalSessions: [Session] {
-      unpinnedSessions.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
-    }
+    public var chronologicalSessions: [Session] { newestFirst(unpinnedSessions) }
 
     /// The chronological lane's rows with branch nesting applied: branches render under
     /// their parent with elbow stems, and a parent cluster sorts by its freshest member
@@ -587,7 +797,19 @@ public struct SessionListFeature {
     case onDisappear
     case pulledToRefresh
     case pollTick
-    case sessionsResponse(Result<[Session], RESTError>)
+    /// One server and profile answered its list load, or the running search. The first good
+    /// answer of a search sets `replacesAll`: what was shown before goes, whichever server and
+    /// profile it was from, and later answers add to it.
+    case chatsLoaded(SessionScope, Result<[Session], RESTError>, replacesAll: Bool)
+    /// The server pill's choice; `nil` = "All servers".
+    case serverPicked(ServerID?)
+    /// The profile pill's choice, which also picks the profile's server; `nil` = "All profiles".
+    case profilePicked(SessionScope?)
+    /// The button of a server's problem line: Retry asks that server again, Sign in raises the
+    /// re-sign-in sheet for it.
+    case serverNoticeButtonTapped(ServerID)
+    /// A server has a new sign-in: ask it again, and nobody else.
+    case serverReconnected(ServerID)
     case sessionTapped(Session.ID)
     case newSessionButtonTapped
     case pinSession(id: Session.ID)
@@ -612,27 +834,27 @@ public struct SessionListFeature {
     /// Archive RPC failed — the server still has the session. Clear the in-flight guard and
     /// roll back locally: re-insert the `session` at its saved `index`, restore the
     /// pin at `pinIndex` (nil if it wasn't pinned) and the prior `seenCount`, persist, and
-    /// surface the error. `profileName` + `searchQuery` are the list context the PATCH was
-    /// issued under — the row re-insert is dropped when the context changed mid-flight,
-    /// while the pin/seen restore always applies (see `rollBackFailedRemoval` for the rule).
+    /// surface the error. `searchQuery` is the list the PATCH was issued from — the row
+    /// re-insert is dropped when that changed mid-flight, while the pin/seen restore always
+    /// applies (see `rollBackFailedRemoval` for the rule).
     case archiveFailed(
       id: Session.ID, session: Session, index: Int, pinIndex: Int?, seenCount: Int?,
-      profileName: String?, searchQuery: String, error: RESTError
+      searchQuery: String, error: RESTError
     )
     /// Ask to permanently delete a session (presents the confirmation dialog).
     case deleteButtonTapped(id: Session.ID)
     /// Delete RPC succeeded — clear the transient in-flight guard, emit
     /// `Delegate.sessionDeleteSucceeded`, and cancel/restart any fetch that started
     /// during the DELETE window (mirrors `archiveSucceeded`). `profileName` is the profile
-    /// the DELETE was sent with; the selection may have changed since.
+    /// the DELETE was sent with.
     case deleteSucceeded(id: Session.ID, profileName: String?)
     /// Delete RPC failed. Clear the in-flight guard and roll back locally (same rollback
     /// payload + same context rule as archive — see `rollBackFailedRemoval`). A definitive
-    /// 404/405 `error` additionally flips `deleteSupported` off SILENTLY (older agent —
-    /// no banner, mirror the capability flips); any other error surfaces the banner.
+    /// 404/405 `error` additionally flips the server's `deleteSupported` off SILENTLY (older
+    /// agent — no banner, mirror the capability flips); any other error surfaces the banner.
     case deleteFailed(
       id: Session.ID, session: Session, index: Int, pinIndex: Int?, seenCount: Int?,
-      profileName: String?, searchQuery: String, error: RESTError
+      searchQuery: String, error: RESTError
     )
     /// The archived sheet's DELETE round-trip finished. The round-trip runs HERE, not in
     /// the sheet — a presented child's effects are cancelled on dismissal, so a sheet-run
@@ -667,36 +889,20 @@ public struct SessionListFeature {
     case archivedButtonTapped
     case archived(PresentationAction<ArchivedSessionsFeature.Action>)
     // MARK: Profiles
-    /// Switch the active profile (persist, reset list UI, refetch the scoped session list).
-    case selectProfile(name: String)
-    /// Response from the `profiles.list` capability probe on `.task` (also fetches sessions).
-    case profilesResponse(Result<[Profile], RESTError>)
-    /// Refresh of the profile list WITHOUT a session fetch (after create/delete, paired with a
-    /// subsequent `selectProfile` that does the single scoped fetch).
-    case profilesRefreshed([Profile])
-    /// Open the Add-profile sheet.
+    /// A server answered the `profiles.list` probe; its sessions are loaded next.
+    case profilesLoaded(ServerID, Result<[Profile], RESTError>)
+    /// "+ Add profile", the profile pill's last menu item: open the Add-profile sheet.
     case addProfileTapped
     case addProfile(PresentationAction<AddProfileFeature.Action>)
-    /// Open the rename alert for a custom profile: seeds `profileRenameDraft` with its name.
-    case renameProfileTapped(name: String)
-    /// Commit the profile rename from the alert (sends the entered draft as `newName`).
-    case confirmRenameProfile
-    /// Dismiss the profile-rename alert without applying changes.
-    case cancelRenameProfile
-    /// Begin renaming a custom profile (opens the inline rename via the dialog/menu path).
-    case renameProfileButtonTapped(name: String, newName: String)
-    /// Rename PATCH succeeded — only now does the profile change its name here. `AppFeature`
-    /// observes it to move the profile's unsent drafts and a live chat to the new name (#183).
-    /// `server` is the server asked, a page of Settings can be about another one than this
-    /// list's; `nil` = this list's. The same for the three replies below.
+    /// Rename PATCH succeeded (asked on a server's page in Settings, run here) — only now does
+    /// the profile change its name. `AppFeature` observes it to move the profile's unsent drafts
+    /// and a live chat to the new name (#183). `server` is the server asked, `nil` = the one the
+    /// app runs. The same for the three replies below.
     case renameProfileSucceeded(name: String, newName: String, server: ServerID? = nil)
     /// Rename PATCH failed — surface the error; nothing was changed before the reply.
     case renameProfileFailed(name: String, server: ServerID? = nil)
-    /// Ask to delete a custom profile (presents the confirmation dialog).
-    case deleteProfileButtonTapped(name: String)
-    /// Delete PATCH succeeded — remove the profile locally and, if it was active, re-home to
-    /// default and refetch sessions. `AppFeature` observes it to drop the profile's unsent
-    /// drafts (#183).
+    /// Delete PATCH succeeded — the profile goes with its rows. `AppFeature` observes it to drop
+    /// the profile's unsent drafts (#183).
     case deleteProfileSucceeded(name: String, server: ServerID? = nil)
     /// Delete failed — surface the error (no local state was changed yet).
     case deleteProfileFailed(server: ServerID? = nil)
@@ -712,11 +918,11 @@ public struct SessionListFeature {
     /// acknowledged it. Drop the row and its device-local pin/seen entries, and restart a fetch in flight so it can't resurrect the row.
     case sessionRemovedElsewhere(id: Session.ID)
     // MARK: Cron jobs
-    /// Result of the `GET /api/cron/jobs` fetch (runs alongside every session load).
-    /// Success stores the jobs; a definitive `.notFound` flips `cronJobsSupported` off
-    /// (older agent → flat fallback, fetch skipped from then on); transient failures keep
-    /// the previous jobs so the section doesn't flap.
-    case cronJobsResponse(Result<[CronJob], RESTError>)
+    /// Result of one server and profile's `GET /api/cron/jobs` fetch (runs alongside every
+    /// session load). Success stores the jobs; a definitive `.notFound` flips the server's
+    /// `cronJobsSupported` off (older agent → flat fallback, fetch skipped from then on);
+    /// transient failures keep the previous jobs so the section doesn't flap.
+    case cronJobsLoaded(SessionScope, Result<[CronJob], RESTError>)
     /// Toggle a job's inline run-peek (single-open: expanding one collapses another).
     /// Expanding fetches the job's runs from `/runs`; collapsing cancels that fetch.
     case cronJobTapped(id: CronJobID)
@@ -776,7 +982,6 @@ public struct SessionListFeature {
     public enum Dialog: Equatable {
       case confirmArchive(id: Session.ID)
       case confirmDelete(id: Session.ID)
-      case confirmDeleteProfile(name: String)
       case confirmDeleteCronJob(id: CronJobID)
     }
 
@@ -825,6 +1030,9 @@ public struct SessionListFeature {
       /// The user signed in again on a server's page (the credentials are stored). `AppFeature`
       /// routes it like the re-login sheet: another user drops the old user's data.
       case serverSignedIn(ServerConnection, sameUser: Bool)
+      /// "Sign in" on a server's problem line: `AppFeature` raises the re-sign-in sheet for that
+      /// server.
+      case serverNeedsSignIn(ServerID)
     }
   }
 
@@ -838,7 +1046,7 @@ public struct SessionListFeature {
 
   /// One card in the dismissible tips row (`State.onboardingTips`). The copy lives in the view.
   public enum OnboardingTip: Equatable, Sendable {
-    /// Switch profiles from the pill at the top (only with the profiles API).
+    /// Pick a profile in the pill above the sessions (only with the profiles API).
     case profiles
     /// Swipe a session to archive/delete or rename it.
     case swipeActions
@@ -846,21 +1054,22 @@ public struct SessionListFeature {
     case voice
   }
 
-  // One id for BOTH the list fetch and the search fetch: any new fetch (list refresh, poll,
-  // or search) cancels the previous in-flight one, so a late list response can't overwrite
-  // active search results (and vice versa). `poll` is the separate timer loop. `cronRuns` is
-  // the expanded job's `/runs` fetch — its own id so it never cancels (or is cancelled by)
-  // the list load it rides alongside. `pushTokens` covers the whole push chain (plugin probe,
-  // permission read, token stream) on purpose: a Turn on tap during the permission read
-  // cancels it, so a stale `.notDetermined` can't bring the card back. `profilesProbe` is
-  // the `.task` profiles probe, NEVER `fetch`: a list load (the 10 s poll, pull-to-refresh,
-  // a search keystroke, archive/rename/delete) landing before a slow `/api/profiles` would
-  // cancel it silently, and only the next `.task` re-probes — meanwhile the seeded
-  // `profilesSupported` showed a profile menu with no profiles in it.
-  // `refreshes` covers the profile and cron job refreshes made outside `.task` and `load`:
-  // they run side by side and end only with their user (`startForNewUser`).
-  private enum CancelID {
-    case fetch, poll, profilesProbe, pushTokens, copyIDToast, cronRuns, refreshes
+  // `fetch` is per server and profile, so a slow one is never cancelled by (or holds up) the
+  // others; a new load of the same scope replaces the one in flight. `search` is one effect over
+  // the shown scopes. A search cancels every list load and a list load cancels the search, so a
+  // late list response can't overwrite search results (and vice versa). `poll` is the separate
+  // timer loop. `cronRuns` is the expanded job's `/runs` fetch — its own id so it never cancels
+  // (or is cancelled by) the list load it rides alongside. `pushTokens` covers the whole push
+  // chain (plugin probe, permission read, token stream) on purpose: a Turn on tap during the
+  // permission read cancels it, so a stale `.notDetermined` can't bring the card back.
+  // `profilesProbe` is a server's profiles probe, NEVER `fetch`: a list load landing before a
+  // slow `/api/profiles` would cancel it silently, and the server's other profiles would be
+  // missing until the next `.task`. `refreshes` covers a server's list loads and its jobs-only
+  // refetches (made outside `.task` and `load`): they run side by side and end with their user,
+  // whatever profiles the server has by then.
+  private enum CancelID: Hashable {
+    case fetch(SessionScope), profilesProbe(ServerID), refreshes(ServerID)
+    case search, poll, pushTokens, copyIDToast, cronRuns
   }
 
   /// How often the list auto-refreshes while visible, to keep `isActive` (working glow) fresh.
@@ -881,6 +1090,8 @@ public struct SessionListFeature {
   @Dependency(\.date.now) var now
   @Dependency(\.sessionListCalendar) var calendar
   @Dependency(\.preferences) var preferences
+  @Dependency(\.keychain) var keychain
+  @Dependency(\.bearerTokens) var bearerTokens
   @Dependency(\.push) var push
   @Dependency(\.pasteboard) var pasteboard
 
@@ -891,25 +1102,12 @@ public struct SessionListFeature {
     Reduce { state, action in
       switch action {
       case .task:
-        // Refresh "now", reload persisted prefs (incl. the device-local selected profile),
-        // probe the profiles capability, and start the auto-poll loop.
+        // Refresh "now", reload persisted prefs, probe every server's profiles (its answer loads
+        // the server's sessions), and start the auto-poll loop.
         reloadPrefs(&state)
-        state.selectedProfileName = Self.State.persistedProfileName(
-          preferences, server: state.connection.serverID
-        )
-        state.isLoading = true
+        state.filter = preferences.loadSessionFilter().validated(for: state.servers)
         return .merge(
-          .run { [profiles, connection = state.connection] send in
-            do {
-              let result = try await profiles.list(connection)
-              await send(.profilesResponse(.success(result)))
-            } catch let error as RESTError {
-              await send(.profilesResponse(.failure(error)))
-            } catch {
-              await send(.profilesResponse(.failure(.unreachable)))
-            }
-          }
-          .cancellable(id: CancelID.profilesProbe, cancelInFlight: true),
+          .merge(state.servers.ids.map { probeProfiles(of: $0, &state) }),
           .run { [clock, interval = Self.pollInterval] send in
             while true {
               try await clock.sleep(for: interval)
@@ -928,43 +1126,87 @@ public struct SessionListFeature {
         // still runs with the old user's credentials, then start as on appearance. The view may
         // send its own `.task` later: everything `.task` starts replaces its earlier run.
         return .concatenate(
-          .send(.onDisappear), .cancel(id: CancelID.refreshes), .send(.task)
+          .send(.onDisappear),
+          .merge(state.servers.ids.map { .cancel(id: CancelID.refreshes($0)) }),
+          .send(.task)
         )
 
       case .onDisappear:
         // Stop the poll (and any in-flight fetch / search debounce) when the list goes away.
         return .merge(
           .cancel(id: CancelID.poll),
-          .cancel(id: CancelID.profilesProbe),
-          .cancel(id: CancelID.fetch),
+          .merge(state.servers.ids.map { .cancel(id: CancelID.profilesProbe($0)) }),
+          cancelLoads(state),
+          .cancel(id: CancelID.search),
           .cancel(id: CancelID.pushTokens),
           .cancel(id: CancelID.cronRuns)
         )
 
       case .pollTick:
-        // Skip the auto-refresh while searching (don't fight the user's query), while an
-        // archive or delete is in flight (don't churn / risk resurrecting the removed row),
-        // or while a rename PATCH is in flight (a fetch could clobber the optimistic title
-        // with the old one).
-        guard !state.isSearching, state.archivingIDs.isEmpty, state.deletingIDs.isEmpty,
-          state.renamingInFlightIDs.isEmpty
-        else { return .none }
-        return .send(.pulledToRefresh)
+        // Skip the auto-refresh while searching (don't fight the user's query). A server and
+        // profile is skipped while it has not answered yet (a slow one would be restarted every
+        // time and never answer), while an archive or delete is in flight there (don't churn /
+        // risk resurrecting the removed row), or a rename PATCH (a fetch could clobber the
+        // optimistic title with the old one).
+        guard !state.isSearching else { return .none }
+        let busy = state.pendingScopes.union(
+          state.archivingIDs.union(state.deletingIDs).union(state.renamingInFlightIDs).map(\.scope)
+        )
+        guard !busy.isEmpty else { return .send(.pulledToRefresh) }
+        let ready = state.scopes.filter { !busy.contains($0) }
+        guard !ready.isEmpty else { return .none }
+        reloadPrefs(&state)
+        return load(ready, &state)
 
       case .pulledToRefresh:
         // A plain reload — does NOT (re)start the poll loop.
         return load(&state)
 
+      case let .serverPicked(id):
+        return applyFilter(state.filter.choosing(server: id.flatMap { state.servers[id: $0] }), &state)
+
+      case let .profilePicked(scope):
+        if let scope {
+          return applyFilter(
+            SessionFilter(serverID: scope.serverID, profileName: scope.profileName), &state
+          )
+        }
+        // "All profiles" keeps a chosen server; with one server there is nothing to keep.
+        let server = state.showsServerPill ? state.filter.serverID : nil
+        return applyFilter(server.map { SessionFilter(serverID: $0) } ?? .all, &state)
+
+      case let .serverNoticeButtonTapped(id):
+        guard let server = state.servers[id: id], let problem = server.problem else { return .none }
+        switch problem {
+        case .needsSignIn: return .send(.delegate(.serverNeedsSignIn(id)))
+        case .cannotConnect: return .send(.serverReconnected(id))
+        }
+
+      case let .serverReconnected(id):
+        // Its line stays until the server answered.
+        if state.servers[id: id]?.problem != nil { state.retryingServerIDs.insert(id) }
+        reloadPrefs(&state)
+        // An answer to the old sign-in must not land any more. Each request is cancelled by name,
+        // also the two asked again here: `cancelInFlight` acts only once the new one's task runs.
+        // A running search asks again at once: it is one effect over all servers, and the others
+        // must not wait for this one.
+        let restartedSearch = state.isSearching ? search(&state) : .none
+        return .merge(
+          .cancel(id: CancelID.refreshes(id)), .cancel(id: CancelID.profilesProbe(id)),
+          .cancel(id: CancelID.search),
+          restartedSearch, probeProfiles(of: id, &state)
+        )
+
       case let .sessionRemovedElsewhere(id):
-        state.sessions.remove(id: id)
+        state.removeRow(id)
         state.pinnedIDs.removeAll { $0.matches(id) }
         state.seenCounts.removeMatching(id)
         // Persist BEFORE the restart: `cancelOrRestartFetch` may reload through `load`,
         // whose `reloadPrefs` would read the OLD pins/seen back into state (and later pin
         // or read writes would persist them again). Synchronous, like the rollback rule.
-        preferences.savePinnedIDs(state.connection.serverID, state.pinnedIDs)
-        preferences.saveSeenCounts(state.connection.serverID, state.seenCounts)
-        return cancelOrRestartFetch(&state)
+        savePins(state)
+        saveSeenCounts(state, of: id.serverID)
+        return cancelOrRestartFetch(id.scope, &state)
 
       case let .setSessionRunning(id, running):
         // Patch the in-memory row's working flag (drives the glow) the instant the open chat
@@ -972,37 +1214,37 @@ public struct SessionListFeature {
         // isn't in the current list (e.g. archived/filtered) — the poll handles those. The
         // unfiltered `statusSessions` gets the same patch on its own: a search can hide the
         // row from `sessions` while the widgets still show it.
-        if state.sessions[id: id]?.isActive != running {
-          state.sessions[id: id]?.isActive = running
-        }
-        if state.statusSessions?[id: id]?.isActive != running {
-          state.statusSessions?[id: id]?.isActive = running
-        }
+        state.updateRow(id) { $0.isActive = running }
         return .none
 
-      case let .cronJobsResponse(.success(jobs)):
-        if state.awaitsCronJobs { state.isLoading = false }
-        state.cronJobsSupported = true
-        // Defensive uniquing (first wins): the unscoped fetch aggregates every profile's
-        // jobs file, so never crash on a duplicated id (e.g. a copied profile home).
-        state.cronJobs = IdentifiedArray(jobs, uniquingIDsWith: { first, _ in first })
-        // A job removed elsewhere (desktop, CLI, a one-shot finishing) takes its expansion
-        // with it, so nothing keeps polling its runs.
-        if let expanded = state.expandedCronJobID, state.cronJobs[id: expanded] == nil {
-          return collapseExpandedCronJob(&state)
+      case let .cronJobsLoaded(scope, result):
+        guard state.scopes.contains(scope) else { return .none }
+        // The scope's rows landed just before; its load is over either way.
+        state.pendingScopes.remove(scope)
+        switch result {
+        case let .success(jobs):
+          state.servers[id: scope.serverID]?.cronJobsSupported = true
+          // An unscoped fetch aggregates every profile's jobs file, so it replaces all of the
+          // server's jobs. Defensive uniquing (first wins): never crash on a duplicated id (e.g.
+          // a copied profile home).
+          let isUnscoped = state.wireProfile(scope) == nil
+          let others = state.cronJobs.filter {
+            isUnscoped ? $0.id.serverID != scope.serverID : $0.id.scope != scope
+          }
+          state.cronJobs = IdentifiedArray(others + jobs, uniquingIDsWith: { first, _ in first })
+          // A job removed elsewhere (desktop, CLI, a one-shot finishing) takes its expansion
+          // with it, so nothing keeps polling its runs.
+          return collapseHiddenCronJob(&state)
+        case .failure(.notFound):
+          // Definitive: an old agent without the cron API. Fall back to the flat section and
+          // stop fetching.
+          state.servers[id: scope.serverID]?.cronJobsSupported = false
+          state.cronJobs.removeAll { $0.id.serverID == scope.serverID }
+          return collapseHiddenCronJob(&state)
+        case .failure:
+          // Anything transient keeps the previous jobs (no flapping).
+          return .none
         }
-        return .none
-
-      case let .cronJobsResponse(.failure(error)):
-        // A definitive 404 → old agent without the cron API. Fall back to the flat section
-        // and stop fetching. Anything transient keeps the previous jobs (no flapping).
-        if state.awaitsCronJobs { state.isLoading = false }
-        if error == .notFound {
-          state.cronJobsSupported = false
-          state.cronJobs = []
-          return collapseExpandedCronJob(&state)
-        }
-        return .none
 
       case let .cronJobTapped(id):
         // Tapping the open job collapses it; any other job becomes the single open one.
@@ -1056,7 +1298,7 @@ public struct SessionListFeature {
       case let .deleteCronJobTapped(id):
         // The title names the job, so a row whose job vanished (poll, profile switch) since
         // the menu rendered has nothing to confirm.
-        guard state.cronJobsSupported, let job = state.cronJobs[id: id] else { return .none }
+        guard let job = state.cronJobs[id: id] else { return .none }
         state.confirmationDialog = ConfirmationDialogState {
           TextState("Delete “\(job.title)”?")
         } actions: {
@@ -1075,7 +1317,7 @@ public struct SessionListFeature {
 
       case let .confirmationDialog(.presented(.confirmDeleteCronJob(id))):
         // Not optimistic: the row stays until the server confirms (`.cronJobActionFinished`).
-        guard state.cronJobsSupported else { return .none }
+        guard state.servers[id: id.serverID]?.cronJobsSupported == true else { return .none }
         // A confirmed destructive action is never dropped silently by the in-flight guard.
         guard !state.cronActionInFlightIDs.contains(id) else {
           state.loadError = Self.cronJobBusyMessage
@@ -1098,9 +1340,10 @@ public struct SessionListFeature {
         // changed the job, so a jobs-only refetch avoids churning the list.
         switch kind {
         case .trigger:
-          return load(&state)
+          reloadPrefs(&state)
+          return load([loadedScope(of: id, state)], &state)
         case .pauseResume:
-          return refetchCronJobs(state)
+          return refetchCronJobs(loadedScope(of: id, state), state)
         case .delete:
           // Drop the row now rather than waiting on the refetch; collapsing a deleted
           // expanded job also cancels its runs fetch.
@@ -1110,9 +1353,10 @@ public struct SessionListFeature {
           // bring the row back: supersede it. Decided BEFORE `cancelOrRestartFetch`, which
           // restarts exactly when this holds; the restarted load refetches the jobs itself
           // (a search load skips them, and the search's clear reloads them).
-          let restartsLoad = state.isLoading || state.isSearching
-          let fetch = cancelOrRestartFetch(&state)
-          return .merge(collapse, fetch, restartsLoad ? .none : refetchCronJobs(state))
+          let scope = loadedScope(of: id, state)
+          let restartsLoad = state.pendingScopes.contains(scope) || state.isSearching
+          let fetch = cancelOrRestartFetch(scope, &state)
+          return .merge(collapse, fetch, restartsLoad ? .none : refetchCronJobs(scope, state))
         }
 
       case .setupPush:
@@ -1250,30 +1494,21 @@ public struct SessionListFeature {
         // empty `isSearching` no longer covers the window, so a mutation success landing
         // mid-window would otherwise bare-cancel the pending reload and strand the stale
         // search results until the next poll.
-        guard state.isSearching else { return load(&state) }
+        guard state.isSearching else { return leaveSearch(&state) }
         // Clear the previous request's error now, not on response: a mutation may fail
         // while this search is in flight, and its banner must survive the response.
         state.loadError = nil
-        return .run { [
-          rest, profiles, connection = state.connection, query = state.searchQuery, clock,
-          profile = state.scopedProfileName
-        ] send in
-          try await clock.sleep(for: .milliseconds(300))
-          await send(fetchSessions(
-            rest: rest, profiles: profiles, connection: connection, query: query, profile: profile
-          ))
-        }
-        // Shared `fetch` id: cancels any in-flight list load so a late list response can't
-        // overwrite these search results.
-        .cancellable(id: CancelID.fetch, cancelInFlight: true)
+        return search(&state, debounced: true)
 
       case .binding:
         // Other bindings (e.g. renameDraft) are pure state edits — no side effects.
         return .none
 
-      case let .sessionsResponse(result):
-        let reconcilePins = state.profilesSupported && !state.isSearching
-        return applySessionsResponse(result, state: &state, reconcilePins: reconcilePins)
+      case let .chatsLoaded(scope, result, replacesAll):
+        // An answer for a profile that was renamed or deleted since has nowhere to go.
+        guard state.scopes.contains(scope) else { return .none }
+        state.retryingServerIDs.remove(scope.serverID)
+        return applyChats(of: scope, result, replacesAll: replacesAll, &state)
 
       case let .sessionTapped(id):
         guard let session = state.sessions[id: id] else { return .none }
@@ -1289,15 +1524,14 @@ public struct SessionListFeature {
         return setPinned(&state, id: id, pinned: false)
 
       case let .pinMigrationFinished(server, id, profileName, error):
-        guard server == state.connection.serverID,
-          let mutation = state.pinMutations[id], mutation.profileName == profileName,
+        guard let mutation = state.pinMutations[id], mutation.profileName == profileName,
           preferences.loadPinMigration(server)?.pendingIDs.contains(id) == true
         else { return .none }
         state.pinMutations[id] = nil
         // Failed automatic writes remain pending and silent until the next capable list.
         guard error == nil else { return .none }
         retireMigrationPin(server: server, id: id)
-        return cancelOrRestartFetch(&state)
+        return cancelOrRestartFetch(id.scope, &state)
 
       case let .pinWriteFinished(id, profileName, error):
         guard let mutation = state.pinMutations[id], mutation.profileName == profileName
@@ -1308,15 +1542,15 @@ public struct SessionListFeature {
           if let index = mutation.previousIndex {
             state.pinnedIDs.insert(id, at: min(index, state.pinnedIDs.count))
           }
-          preferences.savePinnedIDs(state.connection.serverID, state.pinnedIDs)
-          let fetch = cancelOrRestartFetch(&state)
+          savePins(state)
+          let fetch = cancelOrRestartFetch(id.scope, &state)
           // A fenced-write refusal reads as a sentence; anything else keeps the server's copy.
           state.loadError = error.sessionMutationRefusal == nil
             ? error.message : error.sessionMutationBanner("Couldn’t update the pin.")
           return fetch
         }
-        retireMigrationPin(server: state.connection.serverID, id: id)
-        return cancelOrRestartFetch(&state)
+        retireMigrationPin(server: id.serverID, id: id)
+        return cancelOrRestartFetch(id.scope, &state)
 
       case let .copyIDButtonTapped(id):
         state.copiedIDToastToken = (state.copiedIDToastToken ?? 0) + 1
@@ -1360,7 +1594,7 @@ public struct SessionListFeature {
         // immediate reload a cleared query gets through the binding.
         let wasSearching = state.isSearching
         state.searchQuery = ""
-        return wasSearching ? load(&state) : .none
+        return wasSearching ? leaveSearch(&state) : .none
 
       case let .archiveButtonTapped(id):
         state.confirmationDialog = ConfirmationDialogState {
@@ -1378,7 +1612,9 @@ public struct SessionListFeature {
         return .none
 
       case let .confirmationDialog(.presented(.confirmArchive(id))):
-        guard let index = state.sessions.index(id: id) else { return .none }
+        guard let index = state.sessions.index(id: id),
+          let connection = state.servers[id: id.serverID]?.connection
+        else { return .none }
         // Capture rollback info BEFORE mutating: the session + its list index, the pin position
         // (if pinned) and prior seen baseline — so a failed RPC can restore everything locally.
         let session = state.sessions[index]
@@ -1386,17 +1622,17 @@ public struct SessionListFeature {
         let seenCount = state.seenCounts[id]
         // Optimistic removal: drop from the list + clear its pin/seen entries, persist,
         // then run the RPC. On failure we re-insert and surface the error.
-        state.sessions.remove(id: id)
+        state.removeRow(id)
         if state.pinMutations[id] == nil { state.pinnedIDs.removeAll { $0 == id } }
         state.seenCounts[id] = nil
         // Mark as in-flight so a fetch landing during the PATCH window filters it out and the
         // poll skips — closing the window where a reload could resurrect the removed row.
         state.archivingIDs.insert(id)
-        let pinnedIDs = state.pinnedIDs
-        let seenCounts = state.seenCounts
+        savePins(state)
+        saveSeenCounts(state, of: id.serverID)
         // Cancel any in-flight fetch (list load OR search) too: one started before this
         // archive could land afterward and resurrect the row we just optimistically removed.
-        let archiveProfile = state.scopedProfileName
+        let archiveProfile = state.wireProfile(id.scope)
         let archiveQuery = state.searchQuery
         return .concatenate(
           // Tell the parent FIRST (before the PATCH runs) so it can tear the live-chat slot
@@ -1404,18 +1640,15 @@ public struct SessionListFeature {
           // keep streaming into a now-archived session.
           .send(.delegate(.sessionArchived(id: id))),
           .merge(
-            .cancel(id: CancelID.fetch),
-            .run { [rest, preferences, connection = state.connection] send in
-              preferences.savePinnedIDs(connection.serverID, pinnedIDs)
-              preferences.saveSeenCounts(connection.serverID, seenCounts)
+            supersedeFetch(id.scope, state),
+            .run { [rest] send in
               do {
                 try await rest.archive(connection, id.sessionID, true, archiveProfile)
                 await send(.archiveSucceeded(id: id))
               } catch {
                 await send(.archiveFailed(
                   id: id, session: session, index: index, pinIndex: pinIndex,
-                  seenCount: seenCount, profileName: archiveProfile, searchQuery: archiveQuery,
-                  error: asRESTError(error)
+                  seenCount: seenCount, searchQuery: archiveQuery, error: asRESTError(error)
                 ))
               }
             }
@@ -1426,7 +1659,7 @@ public struct SessionListFeature {
         // Mirror of the archived sheet's guard: the view already hides Delete affordances
         // when the capability is off, but a context menu rendered before the flag flipped
         // can still fire — refuse rather than round-trip a doomed DELETE.
-        guard state.deleteSupported else { return .none }
+        guard state.deleteSupported(for: id) else { return .none }
         state.confirmationDialog = ConfirmationDialogState {
           TextState("Delete session?")
         } actions: {
@@ -1444,23 +1677,25 @@ public struct SessionListFeature {
       case let .confirmationDialog(.presented(.confirmDelete(id))):
         // Same capability guard as `deleteButtonTapped` — the flag can flip (e.g. mirrored
         // from the archived sheet) while this dialog is already up.
-        guard state.deleteSupported else { return .none }
-        guard let index = state.sessions.index(id: id) else { return .none }
+        guard state.deleteSupported(for: id),
+          let connection = state.servers[id: id.serverID]?.connection,
+          let index = state.sessions.index(id: id)
+        else { return .none }
         // Mirror of `.confirmArchive`: capture rollback info BEFORE mutating (session + list
         // index + pin position + seen baseline), then optimistically remove + persist and run
         // the DELETE. On failure everything is restored locally.
         let session = state.sessions[index]
         let pinIndex = state.pinMutations[id] == nil ? state.pinnedIDs.firstIndex(of: id) : nil
         let seenCount = state.seenCounts[id]
-        state.sessions.remove(id: id)
+        state.removeRow(id)
         if state.pinMutations[id] == nil { state.pinnedIDs.removeAll { $0 == id } }
         state.seenCounts[id] = nil
         // In-flight guard: a fetch landing during the DELETE window filters this id out and
         // the poll skips — closing the window where a reload could resurrect the removed row.
         state.deletingIDs.insert(id)
-        let pinnedIDs = state.pinnedIDs
-        let seenCounts = state.seenCounts
-        let deleteProfile = state.scopedProfileName
+        savePins(state)
+        saveSeenCounts(state, of: id.serverID)
+        let deleteProfile = state.wireProfile(id.scope)
         let deleteQuery = state.searchQuery
         return .concatenate(
           // Tell the parent FIRST (before the DELETE runs) so it can tear the live-chat slot
@@ -1470,18 +1705,15 @@ public struct SessionListFeature {
           .merge(
             // Cancel any in-flight fetch (list load OR search): one started before this
             // delete could land afterward and resurrect the row we just removed.
-            .cancel(id: CancelID.fetch),
-            .run { [rest, preferences, connection = state.connection] send in
-              preferences.savePinnedIDs(connection.serverID, pinnedIDs)
-              preferences.saveSeenCounts(connection.serverID, seenCounts)
+            supersedeFetch(id.scope, state),
+            .run { [rest] send in
               do {
                 try await rest.deleteSession(connection, id.sessionID, deleteProfile)
                 await send(.deleteSucceeded(id: id, profileName: deleteProfile))
               } catch {
                 await send(.deleteFailed(
                   id: id, session: session, index: index, pinIndex: pinIndex,
-                  seenCount: seenCount, profileName: deleteProfile, searchQuery: deleteQuery,
-                  error: asRESTError(error)
+                  seenCount: seenCount, searchQuery: deleteQuery, error: asRESTError(error)
                 ))
               }
             }
@@ -1498,10 +1730,10 @@ public struct SessionListFeature {
         state.deletingIDs.remove(id)
         return .merge(
           .send(.delegate(.sessionDeleteSucceeded(id: id, profileName: profileName))),
-          cancelOrRestartFetch(&state)
+          cancelOrRestartFetch(id.scope, &state)
         )
 
-      case let .deleteFailed(id, session, index, pinIndex, seenCount, profileName, searchQuery, error):
+      case let .deleteFailed(id, session, index, pinIndex, seenCount, searchQuery, error):
         // The delete didn't take — the server still has the session. Lift the guard and
         // roll back (rollback rule: `rollBackFailedRemoval`). A missing-endpoint verdict
         // (`isMissingEndpointVerdict`) → flip the capability off SILENTLY, no banner,
@@ -1510,18 +1742,14 @@ public struct SessionListFeature {
         state.deletingIDs.remove(id)
         rollBackFailedRemoval(
           &state, id: id, session: session, index: index, pinIndex: pinIndex,
-          seenCount: seenCount, profileName: profileName, searchQuery: searchQuery
+          seenCount: seenCount, searchQuery: searchQuery
         )
         if error.isMissingEndpointVerdict {
-          state.deleteSupported = false
+          state.servers[id: id.serverID]?.deleteSupported = false
         } else {
           state.loadError = error.sessionMutationBanner("Couldn’t delete the session.")
         }
-        return .none
-
-      case let .confirmationDialog(.presented(.confirmDeleteProfile(name))):
-        guard let profile = state.profiles[id: name], !profile.isDefault else { return .none }
-        return deleteProfile(name, on: state.connection)
+        return resumeFetch(id.scope, &state)
 
       case .confirmationDialog:
         return .none
@@ -1534,18 +1762,18 @@ public struct SessionListFeature {
         // row. Future authoritative fetches exclude archived sessions server-side
         // (`archived=exclude`), so no permanent filter is needed.
         state.archivingIDs.remove(id)
-        return cancelOrRestartFetch(&state)
+        return cancelOrRestartFetch(id.scope, &state)
 
-      case let .archiveFailed(id, session, index, pinIndex, seenCount, profileName, searchQuery, error):
+      case let .archiveFailed(id, session, index, pinIndex, seenCount, searchQuery, error):
         // The archive didn't take — the server still has the session. Lift the in-flight
         // guard, roll back (rollback rule: `rollBackFailedRemoval`), and surface the error.
         state.archivingIDs.remove(id)
         rollBackFailedRemoval(
           &state, id: id, session: session, index: index, pinIndex: pinIndex,
-          seenCount: seenCount, profileName: profileName, searchQuery: searchQuery
+          seenCount: seenCount, searchQuery: searchQuery
         )
         state.loadError = error.sessionMutationBanner("Couldn’t archive the session.")
-        return .none
+        return resumeFetch(id.scope, &state)
 
       case let .renameButtonTapped(id):
         guard let session = state.sessions[id: id] else { return .none }
@@ -1554,7 +1782,9 @@ public struct SessionListFeature {
         return .none
 
       case .confirmRename:
-        guard let id = state.renamingID, let session = state.sessions[id: id] else {
+        guard let id = state.renamingID, let session = state.sessions[id: id],
+          let connection = state.servers[id: id.serverID]?.connection
+        else {
           state.renamingID = nil
           state.renameDraft = ""
           return .none
@@ -1563,17 +1793,17 @@ public struct SessionListFeature {
         // (an empty draft clears the title, mirroring the server's null/empty behaviour).
         let previousTitle = session.title
         let trimmed = state.renameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        state.sessions[id: id]?.title = trimmed.isEmpty ? nil : trimmed
+        state.updateRow(id) { $0.title = trimmed.isEmpty ? nil : trimmed }
         state.renamingID = nil
         state.renameDraft = ""
         // Mark as in-flight (poll skips while set) and cancel any in-flight fetch — one started
         // before this PATCH could land mid-window and clobber the optimistic title with the
         // server's old one. Mirrors archive's protection.
         state.renamingInFlightIDs.insert(id)
-        let renameProfile = state.scopedProfileName
+        let renameProfile = state.wireProfile(id.scope)
         return .merge(
-          .cancel(id: CancelID.fetch),
-          .run { [rest, connection = state.connection] send in
+          supersedeFetch(id.scope, state),
+          .run { [rest] send in
             do {
               try await rest.rename(connection, id.sessionID, trimmed, renameProfile)
               await send(.renameSucceeded(id: id))
@@ -1592,15 +1822,15 @@ public struct SessionListFeature {
         // otherwise clobber the optimistic title with the server's pre-rename value.
         // Mirrors archiveSucceeded's protection.
         state.renamingInFlightIDs.remove(id)
-        return cancelOrRestartFetch(&state)
+        return cancelOrRestartFetch(id.scope, &state)
 
       case let .renameFailed(id, previousTitle, error):
         // The rename didn't take (e.g. a 400 for an over-long/duplicate title) — lift the guard,
         // restore the previous title locally, and surface the error.
         state.renamingInFlightIDs.remove(id)
-        state.sessions[id: id]?.title = previousTitle
+        state.updateRow(id) { $0.title = previousTitle }
         state.loadError = error.sessionMutationBanner("Couldn’t rename the session.")
-        return .none
+        return resumeFetch(id.scope, &state)
 
       case .cancelRename:
         state.renamingID = nil
@@ -1615,13 +1845,18 @@ public struct SessionListFeature {
         // earlier presentation must not be re-injected into this one (see
         // `archivedSheetGeneration`).
         state.archivedSheetGeneration += 1
+        // The sheet shows what the pills show, with each server's delete verdict: an
+        // already-flipped flag hides the sheet's Delete affordances from the start.
         state.archived = ArchivedSessionsFeature.State(
-          connection: state.connection,
-          profileName: state.scopedProfileName,
-          now: state.now,
-          // Seed the sheet with the list's capability verdict so an already-flipped flag
-          // hides the sheet's Delete affordances from the start.
-          deleteSupported: state.deleteSupported
+          sources: state.shownScopes.compactMap { scope in
+            guard let server = state.servers[id: scope.serverID], let connection = server.connection
+            else { return nil }
+            return ArchivedSessionsFeature.Source(
+              scope: scope, connection: connection, hasProfiles: server.profilesSupported,
+              deleteSupported: server.deleteSupported, origin: state.origin(of: scope)
+            )
+          },
+          now: state.now
         )
         return .none
 
@@ -1639,14 +1874,16 @@ public struct SessionListFeature {
         // turn anchor and tears the live-chat slot down when the id matches (an archived
         // session CAN be the slot: opening one from the sheet resumes it without
         // un-archiving, and another client can archive the slot's session).
-        let profileName = state.archived?.profileName
+        guard let source = state.archived?.source(of: id) else { return .none }
+        let connection = source.connection
+        let profileName = source.wireProfile
         // Stamp the round-trip with the CURRENT presentation so its outcome can only be
         // re-injected into this sheet instance (id alone is ambiguous after a
         // dismiss-and-reopen re-deletes the same session).
         let generation = state.archivedSheetGeneration
         return .concatenate(
           .send(.delegate(.sessionDeleted(id: id))),
-          .run { [rest, connection = state.connection] send in
+          .run { [rest] send in
             do {
               try await rest.deleteSession(connection, id.sessionID, profileName)
               await send(.archivedDeleteSucceeded(
@@ -1691,16 +1928,16 @@ public struct SessionListFeature {
           ))))
         }
         if error.isMissingEndpointVerdict {
-          state.deleteSupported = false
+          state.servers[id: id.serverID]?.deleteSupported = false
         } else {
           state.loadError = error.sessionMutationBanner("Couldn’t delete the session.")
         }
         return .none
 
-      case .archived(.presented(.delegate(.deleteUnsupported))):
+      case let .archived(.presented(.delegate(.deleteUnsupported(server)))):
         // A delete inside the archived sheet answered 404/405 — mirror the capability
         // verdict onto the list's own flag so its Delete affordances hide too.
-        state.deleteSupported = false
+        state.servers[id: server]?.deleteSupported = false
         return .none
 
       case .archived:
@@ -1708,148 +1945,73 @@ public struct SessionListFeature {
 
       // MARK: Profiles
 
-      case let .profilesResponse(.success(result)):
-        state.profilesSupported = true
-        state.profiles = .profiles(result, keeping: state.pendingProfileRenames)
-        // If the persisted selection no longer exists on the server, re-home to default. A
-        // selection whose rename is still pending is kept in the list, so it stays.
-        if state.profiles[id: state.selectedProfileName] == nil {
-          state.selectedProfileName = Self.State.defaultProfileName
+      case let .profilesLoaded(id, .success(result)):
+        guard var server = state.servers[id: id] else { return .none }
+        server.profilesSupported = true
+        server.needsProfilesProbe = false
+        server.profiles = .profiles(result, keeping: server.pendingProfileRenames)
+        state.servers[id: id] = server
+        // Persisted on every successful probe: `AppFeature` reads it as "this agent has the
+        // profiles API", so the next launch scopes chats opened before its own probe answers
+        // (#114).
+        preferences.saveProfilesSupported(id, true)
+        return loadProbed(id, &state)
+
+      case let .profilesLoaded(id, .failure(error)):
+        guard state.servers[id: id] != nil else { return .none }
+        if error == .notFound {
+          // Definitive: an old agent. Its one list is unscoped from now on.
+          preferences.forgetProfiles(of: id)
+          state.servers[id: id]?.profilesSupported = false
+          state.servers[id: id]?.profiles = []
         }
-        // Persisted on EVERY successful probe, "default" included: a persisted selection is
-        // what `AppFeature.makeHomeState` reads as "this agent has the profiles API", so the
-        // next launch scopes chats opened before its own probe answers (#114).
-        preferences.saveSelectedProfileID(state.connection.serverID, state.selectedProfileName)
-        return load(&state)
-
-      case let .profilesResponse(.failure(error)):
-        // A 404 (old agent) withdraws the persisted capability. Transient failures keep it
-        // for the next launch while this session falls back to unscoped requests.
-        if error == .notFound { preferences.forgetProfiles(of: state.connection.serverID) }
-        state.profilesSupported = false
-        state.profiles = []
-        return load(&state)
-
-      case let .profilesRefreshed(result):
-        state.profilesSupported = true
-        state.profiles = .profiles(result, keeping: state.pendingProfileRenames)
-        return .none
-
-      case let .selectProfile(name):
-        // No-op when already selected (avoids a redundant refetch / UI reset).
-        guard name != state.selectedProfileName else { return .none }
-        state.selectedProfileName = name
-        state.sessions = []
-        // Reset the list UI on switch (search doesn't carry across profiles).
-        state.searchQuery = ""
-        // Cron jobs are profile-scoped too: drop the old profile's jobs + peek so the
-        // section can't show cross-profile rows while the scoped refetch is in flight.
-        state.cronJobs = []
-        let collapse = collapseExpandedCronJob(&state)
-        preferences.saveSelectedProfileID(state.connection.serverID, name)
-        return .merge(collapse, load(&state))
+        // Anything else is no verdict: what is known of the server's profiles stays, and so do
+        // their rows. The next load asks again.
+        state.servers[id: id]?.needsProfilesProbe = error != .notFound
+        return loadProbed(id, &state)
 
       case .addProfileTapped:
-        state.addProfile = AddProfileFeature.State(connection: state.connection)
+        let servers = state.addProfileServers
+        // The pill's server, else the last used one, else the first that has profiles.
+        let wanted = state.filter.serverID ?? preferences.loadLastUsedServer()
+        guard let start = servers.first(where: { $0.id == wanted }) ?? servers.first
+        else { return .none }
+        state.addProfile = AddProfileFeature.State(
+          connection: start.connection, servers: servers, showsServerRow: state.servers.count > 1
+        )
         return .none
 
-      case let .addProfile(.presented(.delegate(.created(name)))):
-        // Dismiss the sheet, refresh the profile list (no fetch), THEN select the new profile
-        // (which does the single scoped fetch). Sequential so the refreshed list is in place
-        // before the switch, and avoids a redundant double fetch.
+      case let .addProfile(.presented(.delegate(.created(name, connection)))):
         state.addProfile = nil
-        return .run { [profiles, connection = state.connection] send in
-          if let result = try? await profiles.list(connection) {
-            await send(.profilesRefreshed(result))
-          }
-          await send(.selectProfile(name: name))
-        }
-        .cancellable(id: CancelID.refreshes)
+        return showCreatedProfile(name, on: connection.serverID, &state)
 
       case .addProfile:
         return .none
 
-      case let .renameProfileTapped(name):
-        // Open the rename alert (default profile is never renamable).
-        guard let profile = state.profiles[id: name], !profile.isDefault else { return .none }
-        state.renamingProfileName = name
-        state.profileRenameDraft = profile.name
-        return .none
-
-      case .confirmRenameProfile:
-        guard let name = state.renamingProfileName else { return .none }
-        let newName = state.profileRenameDraft
-        state.renamingProfileName = nil
-        state.profileRenameDraft = ""
-        return .send(.renameProfileButtonTapped(name: name, newName: newName))
-
-      case .cancelRenameProfile:
-        state.renamingProfileName = nil
-        state.profileRenameDraft = ""
-        return .none
-
-      case let .renameProfileButtonTapped(name, newName):
-        // The default profile is never renamable — guard even if the view slips up.
-        guard let profile = state.profiles[id: name], !profile.isDefault,
-          let target = ProfileName.renameTarget(from: name, draft: newName)
-        else { return .none }
-        return renameProfile(&state, name, to: target, on: state.connection)
-
       case let .renameProfileSucceeded(name, newName, server):
-        let server = server ?? state.connection.serverID
+        let server = server ?? state.runningServerID
+        state.servers[id: server]?.pendingProfileRenames.remove(id: name)
+        state.servers[id: server]?.profiles.renameProfile(name, to: newName)
         renameStoredProfile(&state, from: name, to: newName, on: server)
         state.settings?.updatePages(of: server) { $0.profileRenamed(name, to: newName) }
-        guard state.isOwnServer(server) else { return .none }
-        state.pendingProfileRenames.remove(id: name)
-        state.profiles.renameProfile(name, to: newName)
-        // Another profile may have been selected during the request: that choice stands.
-        if state.selectedProfileName == name {
-          state.selectedProfileName = newName
-          preferences.saveSelectedProfileID(server, newName)
-        }
-        // An Archived sheet opened during the request took the old name: its Restore and Delete
-        // must go out with the new one.
-        if state.archived?.profileName == name { state.archived?.profileName = newName }
         return .none
 
       case let .renameProfileFailed(name, server):
-        if state.isOwnServer(server) { state.pendingProfileRenames.remove(id: name) }
+        state.servers[id: server ?? state.runningServerID]?.pendingProfileRenames.remove(id: name)
         showProfileChangeFailure(&state, "Couldn’t rename the profile.", name, server)
         return .none
 
-      case let .deleteProfileButtonTapped(name):
-        // The default profile is never deletable — guard even if the view slips up.
-        guard let profile = state.profiles[id: name], !profile.isDefault else { return .none }
-        state.confirmationDialog = .deleteProfile(confirm: .confirmDeleteProfile(name: name))
-        return .none
-
       case let .deleteProfileSucceeded(name, server):
-        let server = server ?? state.connection.serverID
+        let server = server ?? state.runningServerID
         state.settings?.updatePages(of: server) { $0.profileDeleted(name) }
         // The next new chat can't start in it.
         if preferences.loadLastUsedProfile(server) == name {
-          preferences.saveLastUsedProfile(server, Self.State.defaultProfileName)
+          preferences.saveLastUsedProfile(server, ProfileKey.defaultName)
         }
-        guard state.isOwnServer(server) else {
-          if preferences.loadSelectedProfileID(server) == name {
-            preferences.saveSelectedProfileID(server, Self.State.defaultProfileName)
-          }
-          return .none
-        }
-        state.profiles[id: name] = nil
-        state.pendingProfileRenames.remove(id: name)
-        // If the deleted profile was active, re-home to default and refetch its sessions.
-        if state.selectedProfileName == name {
-          state.selectedProfileName = Self.State.defaultProfileName
-          state.searchQuery = ""
-          state.cronJobs = []
-          let collapse = collapseExpandedCronJob(&state)
-          preferences.saveSelectedProfileID(
-            state.connection.serverID, Self.State.defaultProfileName
-          )
-          return .merge(collapse, load(&state))
-        }
-        return .none
+        state.servers[id: server]?.profiles.remove(id: name)
+        state.servers[id: server]?.pendingProfileRenames.remove(id: name)
+        dropGoneScopes(&state)
+        return collapseHiddenCronJob(&state)
 
       case let .deleteProfileFailed(server):
         showProfileChangeFailure(&state, "Couldn’t delete the profile.", nil, server)
@@ -1897,26 +2059,10 @@ public struct SessionListFeature {
       AddProfileFeature()
     }
     .ifLet(\.$confirmationDialog, action: \.confirmationDialog)
-    // A profile switch (a selection, a deleted active profile re-homing to default, the probe
-    // re-homing or withdrawing the scope) makes the old unfiltered rows another profile's:
-    // drop them so the widgets hold ("unknown") until the scoped refetch lands, instead of
-    // projecting the previous profile's sessions. A rename keeps the same sessions under a new
-    // name, so it keeps them.
-    .onChange(of: \.scopedProfileName) { _, _ in
-      Reduce { state, action in
-        switch action {
-        case .renameProfileSucceeded:
-          break
-        default:
-          state.statusSessions = nil
-        }
-        return .none
-      }
-    }
     // An open Settings tab can stay up for a long time (the old sheet was short-lived) while
     // the list underneath keeps polling: mirror the facts `seedSettings` copied, so a capability
-    // flip, a profile re-homed by a delete, or a re-auth's new connection reaches it in the
-    // same action that changed it. A no-op while the tab is closed.
+    // flip or a re-auth's new connection reaches it in the same action that changed it. A server's
+    // name goes the other way. A no-op while the tab is closed.
     Reduce { state, _ in
       state.syncSettingsSeed()
       return .none
@@ -1929,53 +2075,52 @@ public struct SessionListFeature {
     preferences.savePinMigration(server, migration)
   }
 
-  /// What a server's page in Settings asks for, with the connection of that page. Only what is
-  /// about this list's own server touches the list.
+  /// What a server's page in Settings asks for, with the connection of that page.
   private func reduceServerPage(
     _ delegate: ServerPageFeature.Action.Delegate, on connection: ServerConnection,
     _ state: inout State
   ) -> Effect<Action> {
-    let isOwn = state.isOwnServer(connection.serverID)
+    let server = connection.serverID
+    let isRunning = server == state.runningServerID
     switch delegate {
     case .tokenSaved:
-      if isOwn { state.connection = connection }
-      // The open chat can be on this server, whichever one the list runs: it takes the new token
+      // Read first: `adopt` clears a missing sign-in.
+      let problem = state.servers[id: server]?.problem
+      state.adopt(connection)
+      // The open chat can be on this server, whichever one the app runs: it takes the new token
       // like after a sign-in by the same user.
-      return .send(.delegate(.serverSignedIn(connection, sameUser: true)))
+      let routed = Effect<Action>.send(.delegate(.serverSignedIn(connection, sameUser: true)))
+      return problem == nil ? routed : .merge(routed, .send(.serverReconnected(server)))
 
     case .reconnect:
-      // Manual reconnect = re-fetch the list over REST.
-      return isOwn ? .send(.pulledToRefresh) : .none
+      // Manual reconnect = re-fetch the server's list over REST.
+      return isRunning ? .send(.pulledToRefresh) : .send(.serverReconnected(server))
 
     case let .signedIn(sameUser):
       let routed = Effect<Action>.send(.delegate(.serverSignedIn(connection, sameUser: sameUser)))
-      guard isOwn else { return routed }
       guard sameUser else {
-        // `AppFeature` builds a fresh list for the new user: drop Settings here first, so its
-        // effects end with it.
-        state.closeSettingsTab()
+        // `AppFeature` drops what was the old user's. With one server it builds a fresh list:
+        // drop Settings here first, so its effects end with it.
+        if isRunning, state.servers.count == 1 { state.closeSettingsTab() }
         return routed
       }
-      state.connection = connection
-      return .merge(routed, .send(.pulledToRefresh))
+      state.adopt(connection)
+      return .merge(
+        routed, isRunning ? .send(.pulledToRefresh) : .send(.serverReconnected(server))
+      )
 
     case .installPushPlugin:
       // The push guide's "Ask agent" → leave Settings and open a new chat with the install
-      // prompt pre-filled, on the server of that page, whichever one this list runs. The page
-      // asks only with a sign-in (`SettingsServer.canAskAgent`).
+      // prompt pre-filled, on the server of that page, whichever one the app runs. The page asks
+      // only with a sign-in (`SettingsServer.canAskAgent`).
       state.closeSettingsTab()
       return .send(.delegate(.createSession(
-        initialComposerText: PushSetup.installPrompt, server: connection.serverID
+        initialComposerText: PushSetup.installPrompt, server: server
       )))
 
-    case .profileCreated:
-      guard isOwn else { return .none }
-      return .run { [profiles] send in
-        if let result = try? await profiles.list(connection) {
-          await send(.profilesRefreshed(result))
-        }
-      }
-      .cancellable(id: CancelID.refreshes)
+    case let .profileCreated(name, connection):
+      // The Server row of the Add profile screen can name another server than the page's.
+      return showCreatedProfile(name, on: connection.serverID, &state)
 
     case let .renameProfile(name, newName):
       return renameProfile(&state, name, to: newName, on: connection)
@@ -1991,9 +2136,10 @@ public struct SessionListFeature {
   private func renameProfile(
     _ state: inout State, _ name: String, to newName: String, on connection: ServerConnection
   ) -> Effect<Action> {
-    if state.isOwnServer(connection.serverID), let index = state.profiles.index(id: name) {
-      state.pendingProfileRenames.updateOrAppend(
-        PendingProfileRename(profile: state.profiles[index], index: index)
+    if let known = state.servers[id: connection.serverID]?.profiles,
+      let index = known.index(id: name) {
+      state.servers[id: connection.serverID]?.pendingProfileRenames.updateOrAppend(
+        PendingProfileRename(profile: known[index], index: index)
       )
     }
     return .run { [profiles] send in
@@ -2023,37 +2169,23 @@ public struct SessionListFeature {
   private func showProfileChangeFailure(
     _ state: inout State, _ message: String, _ name: String?, _ server: ServerID?
   ) {
-    let server = server ?? state.connection.serverID
+    let server = server ?? state.runningServerID
     let shown = state.settings?.updatePages(of: server) {
       $0.profileChangeFailed(name, message: message)
     }
     if shown != true { state.loadError = message }
   }
 
-  /// A confirmed profile rename: move the stored pins, seen counts, pin migration of `server`
-  /// to the new name, and the list's keys when it is this list's server.
-  /// `AppFeature` moves the chat store.
+  /// A confirmed profile rename: move the list's keys, the stored pins, seen counts and pin
+  /// migration of `server`, and the pills' choice, to the new name. `AppFeature` moves the chat
+  /// store.
   private func renameStoredProfile(
     _ state: inout State, from old: String, to new: String, on server: ServerID
   ) {
-    if state.isOwnServer(server) {
-      state.renameProfileKeys(from: old, to: new)
-      preferences.savePinnedIDs(server, state.pinnedIDs)
-      preferences.saveSeenCounts(server, state.seenCounts)
-    } else {
-      preferences.savePinnedIDs(server, preferences.loadPinnedIDs(server).map {
-        $0.renamingProfile(old, to: new, on: server)
-      })
-      preferences.saveSeenCounts(server, Dictionary(
-        preferences.loadSeenCounts(server).map {
-          ($0.key.renamingProfile(old, to: new, on: server), $0.value)
-        },
-        uniquingKeysWith: max
-      ))
-      if preferences.loadSelectedProfileID(server) == old {
-        preferences.saveSelectedProfileID(server, new)
-      }
-    }
+    state.renameProfileKeys(from: old, to: new, on: server)
+    savePins(state)
+    saveSeenCounts(state, of: server)
+    preferences.saveSessionFilter(state.filter)
     if preferences.loadLastUsedProfile(server) == old {
       preferences.saveLastUsedProfile(server, new)
     }
@@ -2069,7 +2201,7 @@ public struct SessionListFeature {
     // Confirmed removal supersedes a pending pin's rollback, without canceling its RPC.
     state.pinMutations[id]?.previousIndex = nil
     state.pinnedIDs.removeAll { $0.matches(id) }
-    preferences.savePinnedIDs(state.connection.serverID, state.pinnedIDs)
+    savePins(state)
   }
 
   private func setPinned(_ state: inout State, id: Session.ID, pinned: Bool) -> Effect<Action> {
@@ -2077,18 +2209,19 @@ public struct SessionListFeature {
     let previousIndex = state.pinnedIDs.firstIndex(of: id)
     if pinned { state.pinnedIDs.append(id) }
     else { state.pinnedIDs.removeAll { $0 == id } }
-    preferences.savePinnedIDs(state.connection.serverID, state.pinnedIDs)
+    savePins(state)
     // A server-keyed checkpoint is also evidence of pin capability. Search omits
     // pinned, so it must use that evidence rather than the individual search row.
-    guard state.canWritePinsToServer,
-      preferences.loadPinMigration(state.connection.serverID) != nil
+    guard let server = state.servers[id: id.serverID], server.profilesSupported,
+      let connection = server.connection,
+      preferences.loadPinMigration(server.id) != nil
         || (!state.isSearching && state.sessions[id: id]?.pinned != nil)
     else { return .none }
 
     let mutation = PinMutation(pinned: pinned, previousIndex: previousIndex,
-      profileName: state.selectedProfileName)
+      profileName: id.scope.profileName)
     state.pinMutations[id] = mutation
-    return .run { [rest, connection = state.connection] send in
+    return .run { [rest] send in
       let error: RESTError?
       do {
         try await rest.setPinned(connection, id.sessionID, pinned, mutation.profileName)
@@ -2098,11 +2231,14 @@ public struct SessionListFeature {
     }
   }
 
-  private func applySessionsResponse(
-    _ result: Result<[Session], RESTError>, state: inout State, reconcilePins: Bool
+  private func applyChats(
+    of scope: SessionScope, _ result: Result<[Session], RESTError>, replacesAll: Bool,
+    _ state: inout State
   ) -> Effect<Action> {
+    let server = scope.serverID
     switch result {
     case let .success(sessions):
+      state.servers[id: server]?.loadProblems[scope.profileName] = nil
       // Loading clears old errors; keep mutation failures raised during this fetch.
       // Belt-and-suspenders: drop any session whose archive PATCH or DELETE is still in
       // flight, so a fetch that completes during that window can't repopulate the removed row.
@@ -2113,21 +2249,24 @@ public struct SessionListFeature {
       // The list AND search endpoints can return the same session id more than once
       // (#78). `IdentifiedArray(uniqueElements:)` preconditions on unique ids and
       // trapped in the field, so dedupe first — keep the FIRST occurrence (server order).
-      state.sessions = IdentifiedArray(filtered, uniquingIDsWith: { first, _ in first })
-      // Only an unfiltered response feeds the widgets' source. The list and search fetches
-      // share `CancelID.fetch` (cancel-in-flight), so the response landing now is the one
-      // the current query started: searching ⇔ a search response.
+      if replacesAll, state.isSearching { state.sessions = [] }
+      state.sessions.replaceRows(of: scope, with: filtered)
+      // Only an unfiltered response feeds the widgets' source. A search cancels every list load
+      // and the other way round, so the response landing now is the one the current query
+      // started: searching ⇔ a search response.
       if !state.isSearching {
-        state.statusSessions = state.sessions
+        var rows = state.statusSessions ?? []
+        rows.replaceRows(of: scope, with: filtered)
+        state.statusSessions = rows
       }
-      state.isLoading = state.awaitsCronJobs
+      if !state.awaitsCronJobs(scope) { state.pendingScopes.remove(scope) }
       // Before the seeding and the pin reconcile below, which look rows up by their exact id.
       // Persisted at once: the next `reloadPrefs` reads the store.
       if state.resolveStoredProfiles() {
-        preferences.savePinnedIDs(state.connection.serverID, state.pinnedIDs)
-        preferences.saveSeenCounts(state.connection.serverID, state.seenCounts)
+        savePins(state)
+        saveSeenCounts(state, of: server)
       }
-      let visible = state.sessions
+      let visible = state.sessions.filter { $0.id.scope == scope }
       // Seed last-seen counts for newly-discovered sessions so they don't all show as
       // unread on first sight; only later increases flag unread.
       var seeded = false
@@ -2136,13 +2275,15 @@ public struct SessionListFeature {
         seeded = true
       }
       var effects: [Effect<Action>] = []
-      if seeded { effects.append(persistSeenCounts(state)) }
+      if seeded { effects.append(persistSeenCounts(state, of: server)) }
       // Only a capable list reconciles membership. Search never imports pins or
       // enrolls legacy migration, and absent/nil list rows leave pending IDs intact.
-      if reconcilePins && visible.contains(where: { $0.pinned != nil }) {
+      if state.servers[id: server]?.profilesSupported == true, !state.isSearching,
+        let connection = state.servers[id: server]?.connection,
+        visible.contains(where: { $0.pinned != nil }) {
         let oldPins = state.pinnedIDs
-        let server = state.connection.serverID
-        var migration = preferences.loadPinMigration(server) ?? PinMigration(pendingIDs: oldPins)
+        var migration = preferences.loadPinMigration(server)
+          ?? PinMigration(pendingIDs: oldPins.filter { $0.serverID == server })
         migration.pendingIDs = migration.pendingIDs.resolvingProfiles(from: visible.ids)
         migration.pendingIDs.removeAll { id in
           visible[id: id]?.pinned == true && state.canChangePin(id: id)
@@ -2154,9 +2295,9 @@ public struct SessionListFeature {
           && session.pinned == false && state.canChangePin(id: session.id) {
           let mutation = PinMutation(pinned: true,
             previousIndex: state.pinnedIDs.firstIndex(of: session.id),
-            profileName: state.selectedProfileName)
+            profileName: scope.profileName)
           state.pinMutations[session.id] = mutation
-          effects.append(.run { [rest, connection = state.connection] send in
+          effects.append(.run { [rest] send in
             let error: RESTError?
             do {
               try await rest.setPinned(connection, session.sessionID, true, mutation.profileName)
@@ -2177,79 +2318,265 @@ public struct SessionListFeature {
         for session in visible where session.pinned == true && state.pinMutations[session.id] == nil {
           if membership.insert(session.id).inserted { state.pinnedIDs.append(session.id) }
         }
-        if state.pinnedIDs != oldPins { preferences.savePinnedIDs(state.connection.serverID, state.pinnedIDs) }
+        if state.pinnedIDs != oldPins { savePins(state) }
       }
       return .merge(effects)
 
     case let .failure(error):
-      state.isLoading = false
-      state.loadError = error.message
+      // The server's own line says it, above the list. What was loaded from it stays.
+      state.pendingScopes.remove(scope)
+      state.servers[id: server]?.loadProblems[scope.profileName] = ServerProblem(error)
+      // The profile, or the whole profiles API, may be gone: look before the next load.
+      if error == .notFound, state.servers[id: server]?.profilesSupported == true {
+        state.servers[id: server]?.needsProfilesProbe = true
+      }
       return .none
-
     }
   }
 
-  /// Refresh "now" + the section calendar, clear errors, and reload the non-secret persisted
-  /// prefs (seen counts, pins, swipe action, tips dismissal). Shared by `.task` and `load()`
-  /// — `.task` additionally reloads the selected profile before probing the profiles
-  /// capability.
+  /// Refresh "now" + the section calendar, clear errors, and reload what is stored: the server
+  /// list, the sign-ins that were not readable yet, and the non-secret prefs (seen counts, pins,
+  /// swipe action, tips dismissal). Before every load.
   private func reloadPrefs(_ state: inout State) {
     state.now = now
     state.calendar = calendar
     state.loadError = nil
-    state.seenCounts = preferences.loadSeenCounts(state.connection.serverID)
-    state.pinnedIDs = preferences.loadPinnedIDs(state.connection.serverID)
+    state.syncServers(preferences)
+    for id in state.servers.ids {
+      state.servers[id: id]?.readSignIn(keychain: keychain, bearerTokens: bearerTokens)
+    }
+    let servers = state.servers.ids.elements
+    state.seenCounts = servers.map(preferences.loadSeenCounts)
+      .reduce(into: [:]) { $0.merge($1) { first, _ in first } }
+    state.pinnedIDs = preferences.loadPins(of: servers)
     state.defaultSwipeAction = preferences.loadDefaultSessionSwipeAction()
     state.showsOnboardingTips = !preferences.loadOnboardingTipsDismissed()
   }
 
-  /// Refresh "now", clear errors, reload persisted prefs, and fetch the session list
-  /// (scoped to `scopedProfileName`; unscoped without the profiles API).
-  private func load(_ state: inout State) -> Effect<Action> {
-    reloadPrefs(&state)
-    state.isLoading = true
-    // The open job's runs refresh with every list load (poll, pull-to-refresh, the Run now
-    // success), alongside — never inside — the shared-`fetch` list effect. Only while the
-    // Cron Jobs tab is on screen (never on the Sessions tab or while searching).
-    let runs = state.effectiveTab == .cron ? fetchExpandedCronRuns(state) : .none
-    return .merge(runs, loadList(state))
+  private func savePins(_ state: State) {
+    preferences.savePins(state.pinnedIDs, of: state.servers.ids.elements)
   }
 
-  /// The list (+ jobs) half of `load`, on the shared `fetch` id.
-  private func loadList(_ state: State) -> Effect<Action> {
-    .run { [
-      rest, profiles, connection = state.connection, query = state.searchQuery,
-      profile = state.scopedProfileName, cronJobsSupported = state.cronJobsSupported
-    ] send in
-      await send(fetchSessions(
-        rest: rest, profiles: profiles, connection: connection, query: query, profile: profile
+  private func saveSeenCounts(_ state: State, of server: ServerID) {
+    preferences.saveSeenCounts(server, state.seenCounts.filter { $0.key.serverID == server })
+  }
+
+  /// Reload everything: every server and profile, or the running search.
+  private func load(_ state: inout State) -> Effect<Action> {
+    reloadPrefs(&state)
+    return state.isSearching ? search(&state) : load(state.scopes, &state)
+  }
+
+  /// Load the list of `scopes`, each by itself. A server whose profiles are to be asked first
+  /// loads them all once it answered; one without a sign-in is not asked at all.
+  private func load(_ scopes: [SessionScope], _ state: inout State) -> Effect<Action> {
+    // The open job's runs refresh with every load of its server (poll, pull-to-refresh, the Run
+    // now success), alongside — never inside — the list effect. Only while the Cron Jobs tab is
+    // on screen (never on the Sessions tab or while searching).
+    var effects: [Effect<Action>] = []
+    if state.effectiveTab == .cron, let job = state.expandedCronJobID,
+      scopes.contains(loadedScope(of: job, state)) {
+      effects.append(fetchExpandedCronRuns(state))
+    }
+    effects.append(.cancel(id: CancelID.search))
+    var probed = Set<ServerID>()
+    for scope in scopes {
+      guard let server = state.servers[id: scope.serverID] else { continue }
+      guard let connection = server.connection, !server.needsProfilesProbe else {
+        if probed.insert(server.id).inserted { effects.append(probeProfiles(of: server.id, &state)) }
+        continue
+      }
+      state.pendingScopes.insert(scope)
+      effects.append(loadList(
+        of: scope, on: connection, profile: server.wireProfile(scope.profileName),
+        cronJobsSupported: server.cronJobsSupported
+      ))
+    }
+    return .merge(effects)
+  }
+
+  /// The two source slices of one server and profile, then its cron jobs.
+  private func loadList(
+    of scope: SessionScope, on connection: ServerConnection, profile: String?,
+    cronJobsSupported: Bool
+  ) -> Effect<Action> {
+    .run { [rest, profiles] send in
+      await send(.chatsLoaded(
+        scope,
+        fetchSessions(rest: rest, profiles: profiles, connection: connection, profile: profile),
+        replacesAll: false
       ))
       // Refresh the cron jobs in the SAME effect, after the list, so the two responses
-      // arrive in a deterministic order (no racy merge). Skipped while searching (the
-      // section is hidden then) and once the agent proved it lacks the API.
-      if cronJobsSupported, query.trimmingCharacters(in: .whitespaces).isEmpty {
-        await send(fetchCronJobs(rest: rest, connection: connection, profile: profile))
+      // arrive in a deterministic order (no racy merge). Skipped once the agent proved it lacks
+      // the API.
+      if cronJobsSupported {
+        await send(.cronJobsLoaded(
+          scope, fetchCronJobs(rest: rest, connection: connection, profile: profile)
+        ))
       }
     }
-    // Shared `fetch` id: a newer load/search/poll cancels this one, so an older in-flight
-    // fetch finishing late can't overwrite `state.sessions` (stale list or search results).
-    .cancellable(id: CancelID.fetch, cancelInFlight: true)
+    .cancellable(id: CancelID.fetch(scope), cancelInFlight: true)
+    .cancellable(id: CancelID.refreshes(scope.serverID))
+  }
+
+  /// Ask what the pills show for the current query: one effect, every server and profile at the
+  /// same time, each answer sent on as it comes.
+  private func search(_ state: inout State, debounced: Bool = false) -> Effect<Action> {
+    struct Source {
+      var scope: SessionScope
+      var connection: ServerConnection
+      var profile: String?
+    }
+    let sources = state.shownScopes.compactMap { scope -> Source? in
+      guard let server = state.servers[id: scope.serverID], let connection = server.connection
+      else { return nil }
+      return Source(
+        scope: scope, connection: connection, profile: server.wireProfile(scope.profileName)
+      )
+    }
+    let cancelled = cancelLoads(state)
+    let asked = Set(sources.map(\.scope))
+    // While the user types nothing is asked yet: only what a list load left open stays open.
+    state.pendingScopes = debounced ? state.pendingScopes.intersection(asked) : asked
+    let query = state.searchQuery.trimmingCharacters(in: .whitespaces)
+    return .merge(
+      cancelled,
+      .run { [rest, clock] send in
+        if debounced { try await clock.sleep(for: .milliseconds(300)) }
+        await withTaskGroup(of: (SessionScope, Result<[Session], RESTError>).self) { group in
+          for source in sources {
+            group.addTask {
+              do {
+                return (
+                  source.scope,
+                  .success(try await rest.search(source.connection, query, source.profile))
+                )
+              } catch {
+                return (source.scope, .failure(asRESTError(error)))
+              }
+            }
+          }
+          var isFirst = true
+          for await (scope, result) in group {
+            guard !Task.isCancelled else { return }
+            let isGood = if case .success = result { true } else { false }
+            await send(.chatsLoaded(scope, result, replacesAll: isFirst && isGood))
+            if isGood { isFirst = false }
+          }
+        }
+      }
+      .cancellable(id: CancelID.search, cancelInFlight: true)
+    )
+  }
+
+  /// The query is gone: show the list again as it was, and reload it right away.
+  private func leaveSearch(_ state: inout State) -> Effect<Action> {
+    if let rows = state.statusSessions { state.sessions = rows }
+    return load(&state)
+  }
+
+  /// A server's profiles probe answered: load what it has now.
+  private func loadProbed(_ id: ServerID, _ state: inout State) -> Effect<Action> {
+    dropGoneScopes(&state)
+    let collapse = collapseHiddenCronJob(&state)
+    reloadPrefs(&state)
+    // The list itself loads when the search closes.
+    guard !state.isSearching else { return .merge(collapse, search(&state)) }
+    // The probe's own failure must not ask again in the same breath: load what is known.
+    let needsProbe = state.servers[id: id]?.needsProfilesProbe ?? false
+    state.servers[id: id]?.needsProfilesProbe = false
+    let loads = load(state.servers[id: id]?.scopes ?? [], &state)
+    state.servers[id: id]?.needsProfilesProbe = needsProbe
+    return .merge(collapse, loads)
+  }
+
+  /// Ask a server for its profiles; the answer loads its sessions.
+  private func probeProfiles(of id: ServerID, _ state: inout State) -> Effect<Action> {
+    guard let server = state.servers[id: id] else { return .none }
+    guard let connection = server.connection else {
+      // Nothing to ask with: its line above the list says why. The first load with a sign-in asks.
+      state.servers[id: id]?.needsProfilesProbe = true
+      state.pendingScopes.subtract(server.scopes)
+      state.retryingServerIDs.remove(id)
+      return .none
+    }
+    state.pendingScopes.formUnion(server.scopes)
+    return .run { [profiles] send in
+      do {
+        await send(.profilesLoaded(id, .success(try await profiles.list(connection))))
+      } catch {
+        await send(.profilesLoaded(id, .failure(asRESTError(error))))
+      }
+    }
+    .cancellable(id: CancelID.profilesProbe(id), cancelInFlight: true)
+  }
+
+  /// `State.dropGoneScopes`, with a pills' choice that went with them saved.
+  private func dropGoneScopes(_ state: inout State) {
+    let filter = state.filter
+    state.dropGoneScopes()
+    if state.filter != filter { preferences.saveSessionFilter(state.filter) }
+  }
+
+  /// Take and store a choice of the pills. The list only shows less or more of what is loaded; a
+  /// running search asks again.
+  private func applyFilter(_ filter: SessionFilter, _ state: inout State) -> Effect<Action> {
+    guard filter != state.filter else { return .none }
+    state.filter = filter
+    preferences.saveSessionFilter(filter)
+    let collapse = collapseHiddenCronJob(&state)
+    return .merge(collapse, state.isSearching ? search(&state) : .none)
+  }
+
+  /// A profile was just created: the pills switch to it, and its server is read again.
+  private func showCreatedProfile(
+    _ name: String, on id: ServerID, _ state: inout State
+  ) -> Effect<Action> {
+    guard state.servers[id: id] != nil else { return .none }
+    state.servers[id: id]?.profilesSupported = true
+    state.servers[id: id]?.profiles.append(Profile(name: name))
+    return .merge(
+      applyFilter(SessionFilter(serverID: id, profileName: name), &state),
+      probeProfiles(of: id, &state)
+    )
+  }
+
+  private func cancelLoads(_ state: State) -> Effect<Action> {
+    .merge(Set(state.scopes).union(state.pendingScopes).map { .cancel(id: CancelID.fetch($0)) })
+  }
+
+  /// A change to a row starts: a load or search under way could bring the old row back.
+  private func supersedeFetch(_ scope: SessionScope, _ state: State) -> Effect<Action> {
+    .merge(.cancel(id: CancelID.fetch(scope)), .cancel(id: CancelID.search))
+  }
+
+  /// A refused change stopped the scope's load (`supersedeFetch`): start it again, or nothing
+  /// would, since the poll waits for it.
+  private func resumeFetch(_ scope: SessionScope, _ state: inout State) -> Effect<Action> {
+    if state.isSearching { return state.pendingScopes.isEmpty ? .none : search(&state) }
+    return state.pendingScopes.contains(scope) ? load([scope], &state) : .none
   }
 
   /// A successful archive/delete/rename just lifted its in-flight guard — that guard was
   /// the only thing filtering the removed/renamed row out of a landing response, so a
   /// fetch that started during the RPC window must not deliver its stale response now.
-  /// When one is actually pending (`isLoading`, or an active search whose debounced fetch
+  /// When one is actually pending (`pendingScopes`, or an active search whose debounced fetch
   /// may be in flight — and the poll is paused while searching, so nothing would
   /// self-heal), RESTART the current-context fetch: it supersedes the stale one
   /// (`cancelInFlight`) and lands an authoritative post-RPC response instead of stranding
   /// a stuck spinner or stale search results. Otherwise a bare cancel suffices (the poll
-  /// is the backstop). A JUST-CLEARED search is covered by the `isLoading` arm: clearing
-  /// the query reloads through `load` (see the `searchQuery` binding), which raises the
-  /// flag — the debounced search effect is the only fetch that raises neither.
-  private func cancelOrRestartFetch(_ state: inout State) -> Effect<Action> {
-    guard state.isLoading || state.isSearching else { return .cancel(id: CancelID.fetch) }
-    return load(&state)
+  /// is the backstop). Only the row's own server and profile is concerned. A JUST-CLEARED search
+  /// is covered by `pendingScopes`: clearing the query reloads everything (`leaveSearch`) — the
+  /// debounced search effect is the only fetch that marks nothing.
+  private func cancelOrRestartFetch(
+    _ scope: SessionScope, _ state: inout State
+  ) -> Effect<Action> {
+    if state.isSearching { return load(&state) }
+    guard state.pendingScopes.contains(scope) else {
+      return .cancel(id: CancelID.fetch(scope))
+    }
+    reloadPrefs(&state)
+    return load([scope], &state)
   }
 
   /// THE rollback rule for a failed archive/delete RPC (the server still has the session,
@@ -2259,27 +2586,30 @@ public struct SessionListFeature {
   ///   profile of the server at once, keyed by `ChatID`, so the restore is correct whatever
   ///   list the UI shows now; skipping it would permanently lose the pin/unread baseline for
   ///   a session the server kept.
-  /// - **The row re-insert applies ONLY while the list still shows the SAME context the
-  ///   RPC was issued under** — same profile scope AND same (raw) search query. After a
-  ///   mid-flight profile switch the captured session belongs to the OLD profile's list
-  ///   (a cross-profile row would open under the wrong scope), and after a query change
-  ///   the saved index points into a DIFFERENT result set (the poll is paused while
+  /// - **The row re-insert applies ONLY while the list still shows the SAME (raw) search query
+  ///   the RPC was issued under**, and the row's server and profile are still there. After a
+  ///   query change the saved index points into a DIFFERENT result set (the poll is paused while
   ///   searching, so a wrong-query row would stick). A skipped re-insert self-heals: the
-  ///   original context's next fetch returns the still-existing row.
+  ///   original context's next fetch returns the still-existing row. The unfiltered rows, which
+  ///   no query touches, get it back always.
   private func rollBackFailedRemoval(
     _ state: inout State, id: Session.ID, session: Session, index: Int,
-    pinIndex: Int?, seenCount: Int?, profileName: String?, searchQuery: String
+    pinIndex: Int?, seenCount: Int?, searchQuery: String
   ) {
     if let pinIndex {
       let pinAt = min(pinIndex, state.pinnedIDs.count)
       state.pinnedIDs.insert(id, at: pinAt)
     }
     state.seenCounts[id] = seenCount
-    preferences.savePinnedIDs(state.connection.serverID, state.pinnedIDs)
-    preferences.saveSeenCounts(state.connection.serverID, state.seenCounts)
-    if profileName == state.scopedProfileName, searchQuery == state.searchQuery {
+    savePins(state)
+    saveSeenCounts(state, of: id.serverID)
+    guard state.scopes.contains(id.scope) else { return }
+    if searchQuery == state.searchQuery {
       let insertAt = min(index, state.sessions.count)
       state.sessions.insert(session, at: insertAt)
+    }
+    if state.statusSessions != nil, state.statusSessions?[id: id] == nil {
+      state.statusSessions?.append(session)
     }
   }
 
@@ -2291,15 +2621,15 @@ public struct SessionListFeature {
   }
 
   /// Seed the Settings tab from the list's current facts. Fresh on every visit (the tab's
-  /// state is dropped on leave), so a profile switch, capability flip or pref change since
-  /// the last visit is always reflected.
+  /// state is dropped on leave), so a capability flip or pref change since the last visit is
+  /// always reflected. Each server's delete verdict follows in `syncSettingsSeed`.
   private func seedSettings(_ state: inout State) {
     state.settings = SettingsFeature.State(
       connection: state.connection,
       servers: preferences.loadServers(),
       pushAvailable: state.pushAvailable,
       defaultSwipeAction: state.defaultSwipeAction,
-      deleteSupported: state.deleteSupported,
+      deleteSupported: state.servers[id: state.runningServerID]?.deleteSupported ?? true,
       liveActivityEnabled: preferences.loadLiveActivityEnabled(),
       liveActivityShowsTitles: preferences.loadLiveActivityShowsTitles()
     )
@@ -2310,27 +2640,38 @@ public struct SessionListFeature {
   /// on an agent without the jobs API. `cancelInFlight` on its own id: a refresh or a switch
   /// supersedes the previous fetch without touching the list load.
   private func fetchExpandedCronRuns(_ state: State) -> Effect<Action> {
-    guard let jobID = state.expandedCronJobID, state.cronJobsSupported else { return .none }
-    return .run { [rest, connection = state.connection, profile = state.scopedProfileName] send in
+    guard let jobID = state.expandedCronJobID, let server = state.servers[id: jobID.serverID],
+      server.cronJobsSupported, let connection = server.connection
+    else { return .none }
+    return .run { [rest, profile = server.wireProfile(jobID.profile.name)] send in
       await send(fetchCronRuns(rest: rest, connection: connection, jobID: jobID, profile: profile))
     }
     .cancellable(id: CancelID.cronRuns, cancelInFlight: true)
   }
 
   /// A jobs-only refetch, outside the list load (a cron action changed a job, not the list).
-  private func refetchCronJobs(_ state: State) -> Effect<Action> {
-    .run { [rest, connection = state.connection, profile = state.scopedProfileName] send in
-      await send(fetchCronJobs(rest: rest, connection: connection, profile: profile))
+  private func refetchCronJobs(_ scope: SessionScope, _ state: State) -> Effect<Action> {
+    guard let connection = state.servers[id: scope.serverID]?.connection else { return .none }
+    return .run { [rest, profile = state.wireProfile(scope)] send in
+      await send(.cronJobsLoaded(
+        scope, fetchCronJobs(rest: rest, connection: connection, profile: profile)
+      ))
     }
-    .cancellable(id: CancelID.refreshes)
+    .cancellable(id: CancelID.refreshes(scope.serverID))
+  }
+
+  /// The load a job comes from. A server without the profiles API lists the jobs of all its
+  /// profiles in its one load.
+  private func loadedScope(of job: CronJobID, _ state: State) -> SessionScope {
+    state.servers[id: job.serverID]?.profilesSupported == true
+      ? job.scope : SessionScope(serverID: job.serverID)
   }
 
   /// The banner for a confirmed delete that hits the job's in-flight guard.
   static let cronJobBusyMessage = "Another action on this job is still running. Try again in a moment."
 
   /// Collapse the expanded job: clear the id and its runs slot, and cancel a runs fetch in
-  /// flight. THE one collapse path (tap, the jobs-API 404 flip, profile switches, deleting
-  /// the expanded job, a jobs refetch that no longer lists it).
+  /// flight. THE one collapse path (tap, deleting the expanded job, `collapseHiddenCronJob`).
   private func collapseExpandedCronJob(_ state: inout State) -> Effect<Action> {
     state.expandedCronJobID = nil
     state.expandedCronRuns = nil
@@ -2338,19 +2679,30 @@ public struct SessionListFeature {
     return .cancel(id: CancelID.cronRuns)
   }
 
+  /// Collapse the expanded job when it is no longer on screen: gone from its server's jobs, or
+  /// hidden by the pills.
+  private func collapseHiddenCronJob(_ state: inout State) -> Effect<Action> {
+    guard let id = state.expandedCronJobID,
+      state.cronJobs[id: id] == nil || !state.filter.shows(id.scope)
+    else { return .none }
+    return collapseExpandedCronJob(&state)
+  }
+
   /// Shared trigger/pause/resume/delete flow: guard against a double-fire while the job's
   /// RPC is in flight, then run it and funnel the outcome through `.cronJobActionFinished`.
-  /// Threads the same profile scoping as the jobs fetch (`scopedProfileName`).
+  /// It goes to the job's own server and profile, like the fetch it came from.
   private func performCronAction(
     _ state: inout State,
     id: CronJobID,
     kind: Action.CronJobActionKind,
     rpc: @escaping @Sendable (HermesRESTClient, ServerConnection, String, String?) async throws -> Void
   ) -> Effect<Action> {
-    guard !state.cronActionInFlightIDs.contains(id) else { return .none }
+    guard !state.cronActionInFlightIDs.contains(id), let server = state.servers[id: id.serverID],
+      let connection = server.connection
+    else { return .none }
     state.cronActionInFlightIDs.insert(id)
-    let profile = state.scopedProfileName
-    return .run { [rest, connection = state.connection] send in
+    let profile = server.wireProfile(id.profile.name)
+    return .run { [rest] send in
       do {
         try await rpc(rest, connection, id.jobID, profile)
         await send(.cronJobActionFinished(id: id, kind: kind, error: nil))
@@ -2368,17 +2720,15 @@ public struct SessionListFeature {
     // path owns the shared server acknowledgement so archived and push opens cannot bypass it.
     state.seenCounts[id] = session.messageCount ?? state.seenCounts[id] ?? 0
     if session.unread != nil {
-      state.sessions[id: id]?.unread = false
+      state.updateRow(id) { $0.unread = false }
     }
-    return persistSeenCounts(state)
+    return persistSeenCounts(state, of: id.serverID)
   }
 
-  private func persistSeenCounts(_ state: State) -> Effect<Action> {
-    .run { [preferences, server = state.connection.serverID, counts = state.seenCounts] _ in
-      preferences.saveSeenCounts(server, counts)
-    }
+  private func persistSeenCounts(_ state: State, of server: ServerID) -> Effect<Action> {
+    let counts = state.seenCounts.filter { $0.key.serverID == server }
+    return .run { [preferences] _ in preferences.saveSeenCounts(server, counts) }
   }
-
 }
 
 private enum SessionListCalendarKey: DependencyKey {
@@ -2398,19 +2748,17 @@ public extension DependencyValues {
   }
 }
 
-/// Fetch the cron jobs and map to a response action. `profile` is the list's
-/// `scopedProfileName`; nil (no profiles API) omits the param (see `rest.cronJobs`).
+/// Fetch the cron jobs of one profile; nil (no profiles API) omits the param (see
+/// `rest.cronJobs`).
 private func fetchCronJobs(
   rest: HermesRESTClient,
   connection: ServerConnection,
   profile: String?
-) async -> SessionListFeature.Action {
+) async -> Result<[CronJob], RESTError> {
   do {
-    return .cronJobsResponse(.success(try await rest.cronJobs(connection, profile)))
-  } catch let error as RESTError {
-    return .cronJobsResponse(.failure(error))
+    return .success(try await rest.cronJobs(connection, profile))
   } catch {
-    return .cronJobsResponse(.failure(.unreachable))
+    return .failure(asRESTError(error))
   }
 }
 
@@ -2434,19 +2782,14 @@ private func fetchCronRuns(
   }
 }
 
-/// Fetch the list (or search results when a query is present) and map to a response.
-///
-/// `profile` is the list's `scopedProfileName`: when set, the list goes through the
-/// profile-scoped endpoint and search carries it too (mirrors the desktop); nil (no
-/// profiles API) keeps today's unscoped requests.
+/// Fetch the list of one profile through the profile-scoped endpoint; nil (no profiles API) keeps
+/// the unscoped requests.
 private func fetchSessions(
   rest: HermesRESTClient,
   profiles: HermesProfileClient,
   connection: ServerConnection,
-  query rawQuery: String,
   profile: String?
-) async -> SessionListFeature.Action {
-  let query = rawQuery.trimmingCharacters(in: .whitespaces)
+) async -> Result<[Session], RESTError> {
   @Sendable func page(_ source: SessionSourceFilter, limit: Int) async throws -> [Session] {
     if let profile {
       return try await profiles.sessions(connection, profile, .exclude, .recent, limit, 0, source)
@@ -2454,18 +2797,13 @@ private func fetchSessions(
     return try await rest.sessions(connection, limit, 0, .recent, source)
   }
   do {
-    if !query.isEmpty {
-      return .sessionsResponse(.success(try await rest.search(connection, query, profile)))
-    }
     // Two independent slices, like the desktop sidebar: cron runs are always the newest
     // rows, so one shared page lets a busy job starve the interactive list.
     let interactive = try await page(.interactive, limit: SessionListFeature.interactivePageSize)
     let cron = try await page(.cron, limit: SessionListFeature.cronPageSize)
-    return .sessionsResponse(.success(mergeSessionSlices(interactive, cron)))
-  } catch let error as RESTError {
-    return .sessionsResponse(.failure(error))
+    return .success(mergeSessionSlices(interactive, cron))
   } catch {
-    return .sessionsResponse(.failure(.unreachable))
+    return .failure(asRESTError(error))
   }
 }
 

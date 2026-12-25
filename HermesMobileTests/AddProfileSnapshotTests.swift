@@ -49,4 +49,43 @@ final class AddProfileSnapshotTests: SnapshotTestCase {
       as: deviceImage()
     )
   }
+
+  // MARK: The Server row (#63)
+
+  private func twoServersState() -> AddProfileFeature.State {
+    let work = ServerConnection(
+      serverID: .other, baseURL: URL(string: "http://work.tailnet:9119")!, auth: .token("t")
+    )
+    return AddProfileFeature.State(
+      connection: work,
+      servers: [
+        AddProfileFeature.ServerOption(name: "Home", connection: connection),
+        AddProfileFeature.ServerOption(name: "Work", connection: work),
+      ],
+      showsServerRow: true
+    )
+  }
+
+  /// One server: no Server row.
+  func testAddProfile_oneServer_dark() {
+    assertSnapshot(
+      of: view(AddProfileFeature.State(connection: connection, name: "research")), as: deviceImage()
+    )
+  }
+
+  func testAddProfile_oneServer_light() {
+    assertSnapshot(
+      of: view(AddProfileFeature.State(connection: connection, name: "research")),
+      as: deviceImage(appearance: .light)
+    )
+  }
+
+  /// Two servers: the Server row leads the form, here on "Work".
+  func testAddProfile_twoServers_dark() {
+    assertSnapshot(of: view(twoServersState()), as: deviceImage())
+  }
+
+  func testAddProfile_twoServers_light() {
+    assertSnapshot(of: view(twoServersState()), as: deviceImage(appearance: .light))
+  }
 }

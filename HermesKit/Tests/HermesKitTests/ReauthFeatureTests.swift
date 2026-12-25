@@ -376,4 +376,15 @@ struct ReauthFeatureTests {
     await store.send(.quitTapped)
     await store.receive(\.delegate.quit)
   }
+
+  /// With other servers to go on with, the same button only closes the sheet (#63).
+  @Test func quitIsNotNowWhenTheSignInCanWait() async {
+    var state = ReauthFeature.State(serverURL: url, method: .token)
+    #expect(state.quitTitle == "Quit to start")
+    state.canWait = true
+    #expect(state.quitTitle == "Not now")
+    let store = TestStore(initialState: state) { ReauthFeature() }
+    await store.send(.quitTapped)
+    await store.receive(\.delegate, .notNow)
+  }
 }

@@ -4,13 +4,17 @@ import SwiftUI
 
 /// Re-authentication sheet raised when a live (gated) session dies mid-use. The server URL
 /// is fixed and the username is prefilled — the user just re-enters their password (or a
-/// fresh token in token-mode) to resume. "Quit to start" performs a full logout.
+/// fresh token in token-mode) to resume. "Quit to start" performs a full logout; with several
+/// servers the button is "Not now", which only closes the sheet (#63).
 ///
 /// A server's page in Settings shows it too, as a plain sign-in with a Cancel button
 /// (`onCancel`) instead of the way out of the app.
 struct ReauthView: View {
   @Bindable var store: StoreOf<ReauthFeature>
   var onCancel: (() -> Void)?
+
+  /// The app cannot go on without this sign-in, so the sheet says what happened.
+  private var isExpiry: Bool { onCancel == nil && !store.canWait }
 
   var body: some View {
     NavigationStack {
@@ -20,7 +24,7 @@ struct ReauthView: View {
             .foregroundStyle(.secondary)
         } footer: {
           Text(
-            onCancel == nil
+            isExpiry
               ? "Your session expired. Sign in again to continue." : "Sign in to use this server."
           )
         }
@@ -62,13 +66,17 @@ struct ReauthView: View {
 
         if onCancel == nil {
           Section {
-            Button("Quit to start", role: .destructive) { store.send(.quitTapped) }
+            Button(store.quitTitle, role: store.canWait ? nil : .destructive) {
+              store.send(.quitTapped)
+            }
           } footer: {
-            Text("Signs out completely and returns to the connection screen.")
+            if !store.canWait {
+              Text("Signs out completely and returns to the connection screen.")
+            }
           }
         }
       }
-      .navigationTitle(onCancel == nil ? "Session expired" : "Sign in")
+      .navigationTitle(isExpiry ? "Session expired" : "Sign in")
       .navigationBarTitleDisplayMode(.inline)
       .interactiveDismissDisabled()
       .toolbar {

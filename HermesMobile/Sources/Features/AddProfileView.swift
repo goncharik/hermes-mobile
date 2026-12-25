@@ -2,7 +2,8 @@ import ComposableArchitecture
 import HermesKit
 import SwiftUI
 
-/// The "Add profile" sheet form. Mirrors the desktop create-profile dialog: a name field
+/// The "Add profile" sheet form. Mirrors the desktop create-profile dialog: with several servers
+/// the one the profile is created on, a name field
 /// with inline regex validation (showing `ProfileName.hint`), a "Clone from default"
 /// toggle (on by default), an optional multiline SOUL.md editor, and a server-error
 /// warning banner below the form. Primary action **Create profile** (enabled only when
@@ -14,6 +15,18 @@ struct AddProfileView: View {
 
   var body: some View {
     Form {
+      if store.showsServerRow {
+        Section {
+          Picker("Server", selection: $store.serverID) {
+            ForEach(store.servers) { server in
+              Text(server.name).tag(server.id)
+            }
+          }
+          // The request already went to the chosen one.
+          .disabled(store.isCreating)
+        }
+      }
+
       Section {
         TextField("Profile name", text: $store.name)
           .textInputAutocapitalization(.never)

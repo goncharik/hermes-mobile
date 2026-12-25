@@ -274,7 +274,7 @@ public struct HermesRESTClient: Sendable {
   public var search: @Sendable (_ connection: ServerConnection, _ query: String, _ profile: String?) async throws -> [Session]
   /// Soft-hide (archive) or restore a session — `PATCH /api/sessions/{id}` `{"archived":…}`.
   /// Pass `profile` (the literal name, `"default"` included — see
-  /// `SessionListFeature.State.scopedProfileName`) to scope to that profile (added to both
+  /// `ListServer.wireProfile`) to scope to that profile (added to both
   /// query and body); `nil` omits it. Like every session write (archive, unread, pin, rename,
   /// delete) it goes through `mutateSession`: a `mutation-snapshot` read first, then the write
   /// fenced with `request_id` + `expected_revision` on agents that require it (v0.22.1+).

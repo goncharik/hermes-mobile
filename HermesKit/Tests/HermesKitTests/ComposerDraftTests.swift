@@ -92,14 +92,13 @@ struct ComposerDraftTests {
   }
 
   private func home(profile: String? = nil) -> SessionListFeature.State {
-    var home = SessionListFeature.State(
-      connection: connection, sessions: [Session(id: "s1"), Session(id: "s2")]
+    SessionListFeature.State(
+      connection: connection,
+      sessions: [
+        Session(id: .test("s1", profile: profile)), Session(id: .test("s2", profile: profile)),
+      ],
+      profilesSupported: profile != nil
     )
-    if let profile {
-      home.profilesSupported = true
-      home.selectedProfileName = profile
-    }
-    return home
   }
 
   private func type(_ text: String, in store: StoreOf<AppFeature>) {
@@ -392,6 +391,7 @@ struct ComposerDraftTests {
     let deleted = LockIsolated<[String?]>([])
     let badgeUpdates = LockIsolated(0)
 
+    let s1 = ChatID.test("s1", profile: "work")
     var state = AppFeature.State(home: home(profile: "work"))
     if origin == .archivedSheet {
       state.home?.archived = ArchivedSessionsFeature.State(
@@ -411,11 +411,11 @@ struct ComposerDraftTests {
 
     switch origin {
     case .list:
-      store.send(.home(.deleteButtonTapped(id: "s1")))
-      store.send(.home(.confirmationDialog(.presented(.confirmDelete(id: "s1")))))
+      store.send(.home(.deleteButtonTapped(id: s1)))
+      store.send(.home(.confirmationDialog(.presented(.confirmDelete(id: s1)))))
     case .archivedSheet:
       store.send(.home(.archived(.presented(.delegate(.deleted(
-        id: "s1", session: Session(id: "s1"), index: 0
+        id: s1, session: Session(id: s1), index: 0
       ))))))
     case .chatMenu:
       store.send(.liveChat(.deleteButtonTapped))
@@ -424,8 +424,8 @@ struct ComposerDraftTests {
     await waitUntil { deleted.value == ["work"] }
     // Nothing is confirmed yet: the draft is still there.
     #expect(snapshots.loadDraft("s1", "work") == "work draft")
-    store.send(.home(.selectProfile(name: "other")))
-    #expect(store.home?.scopedProfileName == "other")
+    store.send(.home(.profilePicked(SessionScope(serverID: .test, profileName: "other"))))
+    #expect(store.home?.filter.profileName == "other")
     answer.yield()
     if failing {
       await waitUntil {
@@ -701,7 +701,9 @@ struct ComposerDraftTests {
     #expect(snapshots.loadDraft("s1", nil) == (keeps ? "secret plans" : nil))
     #expect(snapshots.loadDraft("s2", "work") == (keeps ? "in a profile" : nil))
     #expect(snapshots.loadSnapshot("s1")?.model == (keeps ? "cached" : nil))
-    store.send(.home(.delegate(.openSession(Session(id: "s1")))))
+    // The rejected server is off the list after a sign-in to another one.
+    let s1 = ChatID(serverID: signIn.next.serverID, profileName: nil, sessionID: "s1")
+    store.send(.home(.delegate(.openSession(Session(id: s1)))))
     #expect(store.liveChat?.composerText == (keeps ? "secret plans" : ""))
     #expect(store.liveChat?.model == (keeps ? "cached" : nil))
   }
@@ -744,22 +746,33 @@ struct ComposerDraftTests {
 
   // MARK: - 8b. A profile is renamed or deleted
 
-  /// The list on the custom profile "work", next to "home".
+  private func row(_ id: String, _ profile: String) -> Session {
+    Session(id: .test(id, profile: profile))
+  }
+
+  /// The list with rows of the custom profile "work", next to "home".
   private func profilesHome() -> SessionListFeature.State {
     var home = home(profile: "work")
     home.profiles = [
       Profile(name: "default", isDefault: true), Profile(name: "work"), Profile(name: "home"),
     ]
+    home.settings = SettingsFeature.State(connection: connection)
     return home
   }
 
+  /// What the server's page in Settings asks the list for once the user confirmed.
+  private func ask(
+    _ delegate: ServerPageFeature.Action.Delegate, in store: StoreOf<AppFeature>
+  ) {
+    store.send(.home(.settings(.presented(.delegate(.server(connection, delegate))))))
+  }
+
   private func rename(in store: StoreOf<AppFeature>) {
-    store.send(.home(.renameProfileButtonTapped(name: "work", newName: "office")))
+    ask(.renameProfile(name: "work", newName: "office"), in: store)
   }
 
   private func deleteWork(in store: StoreOf<AppFeature>) {
-    store.send(.home(.deleteProfileButtonTapped(name: "work")))
-    store.send(.home(.confirmationDialog(.presented(.confirmDeleteProfile(name: "work")))))
+    ask(.deleteProfile(name: "work"), in: store)
   }
 
   @Test func aRenamedProfileKeepsItsDrafts() async {
@@ -768,7 +781,7 @@ struct ComposerDraftTests {
     let store = appStore(AppFeature.State(home: profilesHome())) {
       $0.hermesProfiles.rename = { @Sendable _, _, _ in }
     }
-    store.send(.home(.delegate(.openSession(Session(id: "s1")))))
+    store.send(.home(.delegate(.openSession(row("s1", "work")))))
     type("half a thought", in: store)
     store.send(.path(.popFrom(id: store.path.ids[0])))
     store.send(.chatViewDisappeared)
@@ -776,7 +789,7 @@ struct ComposerDraftTests {
 
     rename(in: store)
     await waitUntil { snapshots.loadDraft("s1", "office") != nil }
-    store.send(.home(.delegate(.openSession(Session(id: "s1")))))
+    store.send(.home(.delegate(.openSession(row("s1", "office")))))
     #expect(store.liveChat?.profileName == "office")
     #expect(store.liveChat?.composerText == "half a thought")
     #expect(snapshots.loadDraft("s2", "office") == "another session")
@@ -827,7 +840,7 @@ struct ComposerDraftTests {
     if let officeDraft { seed(officeDraft, profile: "office") }
     let (store, answer) = heldRenameStore()
     rename(in: store)
-    store.send(.home(.delegate(.openSession(Session(id: "s1")))))
+    store.send(.home(.delegate(.openSession(row("s1", "work")))))
     #expect(store.liveChat?.profileName == "work")
     #expect(store.liveChat?.composerText == "older")
     type("older, and a new thought", in: store)
@@ -837,7 +850,7 @@ struct ComposerDraftTests {
     store.send(.path(.popFrom(id: store.path.ids[0])))
     store.send(.chatViewDisappeared)
     #expect(store.liveChat == nil)
-    store.send(.home(.delegate(.openSession(Session(id: "s1")))))
+    store.send(.home(.delegate(.openSession(row("s1", "work")))))
     #expect(store.liveChat?.profileName == "work")
     #expect(store.liveChat?.composerText == "older, and a new thought")
     #expect(snapshots.loadDraft("s1", "work") == "older, and a new thought")
@@ -848,7 +861,7 @@ struct ComposerDraftTests {
     seed("older", profile: "work")
     let (store, answer) = heldRenameStore()
     rename(in: store)
-    store.send(.home(.delegate(.openSession(Session(id: "s1")))))
+    store.send(.home(.delegate(.openSession(row("s1", "work")))))
     type("older, and a new thought", in: store)
 
     answer.yield(nil)
@@ -856,7 +869,7 @@ struct ComposerDraftTests {
     store.send(.path(.popFrom(id: store.path.ids[0])))
     store.send(.chatViewDisappeared)
     #expect(store.liveChat == nil)
-    store.send(.home(.delegate(.openSession(Session(id: "s1")))))
+    store.send(.home(.delegate(.openSession(row("s1", "office")))))
     #expect(store.liveChat?.profileName == "office")
     #expect(store.liveChat?.composerText == "older, and a new thought")
     #expect(snapshots.loadDraft("s1", "office") == "older, and a new thought")
@@ -869,11 +882,10 @@ struct ComposerDraftTests {
     seed("half a thought", profile: "work")
     let (store, answer) = heldRenameStore()
     rename(in: store)
-    store.send(.home(.profilesRefreshed([
+    store.send(.home(.profilesResponse(.success([
       Profile(name: "default", isDefault: true), Profile(name: "office"), Profile(name: "home"),
-    ])))
-    store.send(.home(.selectProfile(name: "office")))
-    store.send(.home(.delegate(.openSession(Session(id: "s1")))))
+    ]))))
+    store.send(.home(.delegate(.openSession(row("s1", "office")))))
     #expect(store.liveChat?.profileName == "office")
     #expect(store.liveChat?.composerText == "")
     answer.yield(nil)

@@ -2,8 +2,9 @@ import HermesKit
 import SwiftUI
 
 /// One interactive session in the session list, rendered as the desktop's "Inbox style" card:
-/// a header line (workspace · age), the title, a preview line, and a footer (model · message
-/// count). Natural height — no min-height floor (#79).
+/// a header line (workspace, or the server's name with several servers · age), the profile where
+/// there is more than one, the title, a preview line, and a footer (model · message count).
+/// Natural height — no min-height floor (#79).
 ///
 /// Deliberately separate from `SessionRowView` (which stays the compact one-liner for the flat
 /// cron-run fallback and the archived sheet) so each style owns its own
@@ -24,6 +25,9 @@ struct SessionCardView: View {
   var needsInput: Bool = false
   /// `false` for search hits, which carry no `cwd`: the header leaves the workspace out.
   var showsWorkspace: Bool = true
+  /// The server (in place of the workspace) and the profile (on its own line), where the list has
+  /// more than one to tell apart (#63).
+  var origin = SessionOrigin()
 
   private var status: SessionStatus {
     SessionStatus(needsInput: needsInput, isWorking: isActive, isUnread: isUnread)
@@ -40,9 +44,17 @@ struct SessionCardView: View {
   }()
 
   var body: some View {
-    let content = SessionCardContent(session: session, showsWorkspace: showsWorkspace)
+    let content = SessionCardContent(
+      session: session, showsWorkspace: showsWorkspace, origin: origin
+    )
     return VStack(alignment: .leading, spacing: 3) {
       header(content)
+      if let profile = content.profile {
+        Text(profile)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+      }
       Text(content.title)
         .font(.headline)
         .fontWeight(isUnread ? .bold : .semibold)
@@ -78,8 +90,8 @@ struct SessionCardView: View {
           .font(.caption.monospaced())
           .foregroundStyle(.tertiary)
       }
-      if let workspace = content.workspace {
-        Text(workspace)
+      if let place = content.server ?? content.workspace {
+        Text(place)
           .font(.caption)
           .foregroundStyle(.secondary)
           .lineLimit(1)

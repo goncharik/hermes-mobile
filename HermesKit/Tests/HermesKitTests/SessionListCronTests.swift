@@ -140,13 +140,15 @@ struct SessionListCronTests {
 
   // MARK: Fetch + capability gate (store)
 
-  @Test func refreshFetchesCronJobsScopedToSelectedProfile() async {
+  @Test func refreshFetchesCronJobsScopedToTheirProfile() async {
     let requestedProfile = LockIsolated<String?>("unset")
-    // Hoisted: the @Sendable dependency closure can't call the MainActor-isolated helper.
-    let run = cronRun("local-1")
+    let run = Session(
+      id: .test("local-1", profile: "work"), messageCount: 1, source: "cron"
+    )
+    let job = CronJob(id: .test("job1", profile: "work"), name: "Digest")
     let store = TestStore(
       initialState: SessionListFeature.State(
-        connection: connection, selectedProfileName: "work", profilesSupported: true
+        connection: connection, profiles: [Profile(name: "work")], profilesSupported: true
       )
     ) {
       SessionListFeature()
@@ -156,7 +158,7 @@ struct SessionListCronTests {
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [run] }
       $0.hermesREST.cronJobs = { @Sendable _, profile in
         requestedProfile.setValue(profile)
-        return [CronJob(id: "job1", name: "Digest")]
+        return [job]
       }
     }
 
@@ -166,16 +168,16 @@ struct SessionListCronTests {
     }
     // Only a cron run, no interactive session: still loading until the jobs decide the tab.
     await store.receive(\.sessionsResponse.success) {
-      $0.sessions = [self.cronRun("local-1")]
+      $0.sessions = [run]
       // Cron rows ride along; the projection, not the source, excludes them.
-      $0.statusSessions = [self.cronRun("local-1")]
-      $0.seenCounts = ["local-1": 1]  // cron sessions ARE seeded (issue #24 gap 1)
+      $0.statusSessions = [run]
+      $0.seenCounts = [run.id: 1]  // cron sessions ARE seeded (issue #24 gap 1)
     }
     await store.receive(\.cronJobsResponse.success) {
       $0.isLoading = false
-      $0.cronJobs = [CronJob(id: "job1", name: "Digest")]
+      $0.cronJobs = [job]
     }
-    // Profile-scoped agents get the LITERAL selected name (matching the scoped session list).
+    // Profile-scoped agents get the LITERAL name (matching the scoped session list).
     #expect(requestedProfile.value == "work")
   }
 
@@ -225,7 +227,7 @@ struct SessionListCronTests {
 
     await store.send(.pulledToRefresh)
     await store.receive(\.sessionsResponse.failure) {
-      $0.loadError = RESTError.unreachable.message
+      $0.loadProblem = .cannotConnect
     }
     #expect(store.state.sessions.map(\.id) == ["kept"])
   }
@@ -468,10 +470,11 @@ struct SessionListCronTests {
   @Test func expandingFetchesTheJobsRunsScopedToTheProfile() async {
     let requested = LockIsolated<(id: String, profile: String?, limit: Int)?>(nil)
     let runs = [cronRun("local-2"), cronRun("local-1"), scriptRow]
+    let job = CronJobID.test("job1", profile: "work")
     let store = TestStore(
       initialState: SessionListFeature.State(
-        connection: connection, selectedProfileName: "work", profilesSupported: true,
-        cronJobs: [CronJob(id: "job1", name: "Digest")]
+        connection: connection, profilesSupported: true,
+        cronJobs: [CronJob(id: job, name: "Digest")]
       )
     ) {
       SessionListFeature()
@@ -482,8 +485,8 @@ struct SessionListCronTests {
       }
     }
 
-    await store.send(.cronJobTapped(id: "job1")) {
-      $0.expandedCronJobID = "job1"
+    await store.send(.cronJobTapped(id: job)) {
+      $0.expandedCronJobID = job
     }
     await store.receive(\.cronRunsResponse) {
       $0.expandedCronRuns = runs
@@ -766,6 +769,7 @@ struct SessionListCronTests {
     #expect(store.state.expandedCronJobID == "job1")
   }
 
+  /// The pills filter on the phone: the jobs stay loaded, but an expanded job they hide closes.
   @Test func aProfileSwitchClearsTheExpandedJobAndItsRuns() async {
     let store = TestStore(
       initialState: SessionListFeature.State(
@@ -776,20 +780,16 @@ struct SessionListCronTests {
     ) {
       SessionListFeature()
     } withDependencies: {
-      $0.date = .constant(now)
-      $0.continuousClock = TestClock()
+      // Every request deliberately unstubbed: a switch asks nothing.
       $0.preferences = .inMemory()
-      $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
-      // `cronJobRuns` deliberately unstubbed: the switch must not refetch the old job.
-      $0.hermesREST.cronJobs = { @Sendable _, _ in [] }
     }
     store.exhaustivity = .off
 
-    await store.send(.selectProfile(name: "work")) {
+    await store.send(.profilePicked(SessionScope(serverID: .test, profileName: "work"))) {
       $0.expandedCronJobID = nil
       $0.expandedCronRuns = nil
-      $0.cronJobs = []
     }
+    #expect(store.state.sortedCronJobs.isEmpty)
     await store.finish()
   }
 
@@ -811,11 +811,12 @@ struct SessionListCronTests {
     }
   }
 
-  @Test func deletingTheActiveProfileClearsTheExpandedJobAndItsRuns() async {
+  @Test func deletingAProfileClearsItsExpandedJobAndItsRuns() async {
+    let job = CronJobID.test("job1", profile: "work")
     let store = TestStore(
       initialState: SessionListFeature.State(
-        connection: connection, profiles: [Profile(name: "work")], selectedProfileName: "work",
-        profilesSupported: true, cronJobs: [CronJob(id: "job1")], expandedCronJobID: "job1",
+        connection: connection, profiles: [Profile(name: "work")],
+        profilesSupported: true, cronJobs: [CronJob(id: job)], expandedCronJobID: job,
         expandedCronRuns: [cronRun("local-1")]
       )
     ) {
@@ -825,13 +826,12 @@ struct SessionListCronTests {
       $0.continuousClock = TestClock()
       $0.preferences = .inMemory()
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
-      // `cronJobRuns` deliberately unstubbed: the re-home must not refetch the old job.
+      // `cronJobRuns` deliberately unstubbed: nothing refetches the old job.
       $0.hermesREST.cronJobs = { @Sendable _, _ in [] }
     }
     store.exhaustivity = .off
 
     await store.send(.deleteProfileSucceeded(name: "work")) {
-      $0.selectedProfileName = SessionListFeature.State.defaultProfileName
       $0.cronJobs = []
       $0.expandedCronJobID = nil
       $0.expandedCronRuns = nil
@@ -1142,11 +1142,13 @@ struct SessionListCronTests {
   @Test func confirmDeletesWithTheProfileRemovesTheJobCollapsesAndRefetches() async {
     let deleted = LockIsolated<[String]>([])
     let deleteProfile = LockIsolated<String?>("unset")
+    let job1 = CronJobID.test("job1", profile: "work")
+    let backup = CronJob(id: .test("job2", profile: "work"), name: "Backup")
     let store = TestStore(
       initialState: SessionListFeature.State(
-        connection: connection, selectedProfileName: "work", profilesSupported: true,
-        cronJobs: [CronJob(id: "job1", name: "Digest"), CronJob(id: "job2", name: "Backup")],
-        expandedCronJobID: "job1", expandedCronRuns: [cronRun("local-1")]
+        connection: connection, profilesSupported: true,
+        cronJobs: [CronJob(id: job1, name: "Digest"), backup],
+        expandedCronJobID: job1, expandedCronRuns: [cronRun("local-1")]
       )
     ) {
       SessionListFeature()
@@ -1156,19 +1158,19 @@ struct SessionListCronTests {
         deleteProfile.setValue(profile)
       }
       // `hermesREST.sessions` deliberately unstubbed: a delete refetches jobs only.
-      $0.hermesREST.cronJobs = { @Sendable _, _ in [CronJob(id: "job2", name: "Backup")] }
+      $0.hermesREST.cronJobs = { @Sendable _, _ in [backup] }
     }
 
-    await store.send(.deleteCronJobTapped(id: "job1")) {
-      $0.confirmationDialog = self.deleteDialog(title: "Digest", id: "job1")
+    await store.send(.deleteCronJobTapped(id: job1)) {
+      $0.confirmationDialog = self.deleteDialog(title: "Digest", id: job1)
     }
-    await store.send(.confirmationDialog(.presented(.confirmDeleteCronJob(id: "job1")))) {
+    await store.send(.confirmationDialog(.presented(.confirmDeleteCronJob(id: job1)))) {
       $0.confirmationDialog = nil
-      $0.cronActionInFlightIDs = ["job1"]
+      $0.cronActionInFlightIDs = [job1]
     }
     await store.receive(\.cronJobActionFinished) {
       $0.cronActionInFlightIDs = []
-      $0.cronJobs = [CronJob(id: "job2", name: "Backup")]
+      $0.cronJobs = [backup]
       $0.expandedCronJobID = nil
       $0.expandedCronRuns = nil
     }

@@ -73,7 +73,8 @@ struct ServerMigrationTests {
     #expect(probed.value == connection)
     #expect(store.state.rootScreen == .home)
     #expect(store.state.home?.connection == connection)
-    #expect(store.state.home?.selectedProfileName == "work")
+    #expect(store.state.home?.filter == .all) // the pills start with nothing chosen
+    #expect(store.state.home?.profilesSupported == true)
     try old.expectMigrated()
     return tokens
   }

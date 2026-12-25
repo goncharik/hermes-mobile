@@ -303,7 +303,6 @@ struct ComposerFocusTests {
         home: SessionListFeature.State(
           connection: connection,
           profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-          selectedProfileName: "default",
           profilesSupported: true
         ),
         liveChat: seat,

@@ -2,7 +2,7 @@ import SwiftUI
 
 /// Liquid-glass background on iOS 26+, `.regularMaterial` + hairline fallback below.
 ///
-/// One place for the `#available(iOS 26, *)` gate: the nav-bar profile pill, the
+/// One place for the `#available(iOS 26, *)` gate: the list's filter pills, the
 /// scroll-to-bottom button and the copied toast all render the same glass-vs-material
 /// decision and only differ by shape, press-reactivity and the fallback's drop shadow.
 struct GlassBackground<S: Shape>: ViewModifier {

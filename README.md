@@ -49,11 +49,10 @@ away from your desk and still keep your agent moving.
   view (a Settings option picks whether a full swipe archives or deletes) — and
   resume or start a new one. Cron jobs get their own tab: see each job's status and
   recent runs, and run, pause, resume or delete it.
-- **Switch profiles.** Keep multiple Hermes profiles on one agent and switch between
-  them with one tap from a Safari-style header pill — each profile has its own scoped session list.
-  A new chat starts in the profile of the last new chat you sent, whichever one the list shows;
-  you can change it on the new chat screen before the first message. Create custom profiles
-  (with an optional SOUL.md) right from the app.
+- **See every profile at once.** Keep multiple Hermes profiles on one agent: the list shows the
+  sessions of all of them, and a pill above it narrows it to one. A new chat starts in the profile
+  of the last new chat you sent; you can change it on the new chat screen before the first message.
+  Create custom profiles (with an optional SOUL.md) right from the app.
 - **Watch it work.** Streaming responses render as native Markdown. A running turn shows
   the agent's live status and an elapsed timer; when it finishes, its tool calls, reasoning
   and interim commentary fold behind one "Worked for …" line above the reply. Expand it to

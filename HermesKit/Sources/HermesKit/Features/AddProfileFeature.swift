@@ -1,20 +1,38 @@
 import ComposableArchitecture
 import Foundation
 
-/// The Add-profile form (presented as a sheet from the session list). Mirrors the
-/// desktop's create-profile dialog: a name (validated against `ProfileName`), a
-/// "clone from default" toggle, and an optional SOUL.md body.
+/// The Add-profile form (presented as a sheet from the profile pill's menu and from a server's
+/// page in Settings). Mirrors the desktop's create-profile dialog: a name (validated against
+/// `ProfileName`), a "clone from default" toggle, and an optional SOUL.md body — plus, with
+/// several servers, the server it is created on.
 ///
 /// Creating is a two-call sequence (matching the desktop): `profiles.create` then, when
 /// the SOUL.md text is non-blank, `profiles.updateSoul`. On success it emits
-/// `.delegate(.created(name:))` so the parent can refresh and select the new profile; on
+/// `.delegate(.created(name:connection:))` so the pills can switch to the new profile; on
 /// failure it surfaces the `RESTError.message` (a server 400 detail verbatim) in an
-/// inline error banner.
+/// inline error banner and keeps what was typed.
 @Reducer
 public struct AddProfileFeature {
+  /// One server the profile can be created on.
+  public struct ServerOption: Equatable, Identifiable, Sendable {
+    public var name: String
+    public var connection: ServerConnection
+    public var id: ServerID { connection.serverID }
+
+    public init(name: String, connection: ServerConnection) {
+      self.name = name
+      self.connection = connection
+    }
+  }
+
   @ObservableState
   public struct State: Equatable {
-    public var connection: ServerConnection
+    /// The servers offered: those with the profiles API. Never empty.
+    public var servers: IdentifiedArrayOf<ServerOption>
+    /// The Server row's choice.
+    public var serverID: ServerID
+    /// The Server row is hidden with one added server.
+    public var showsServerRow: Bool
     public var name: String
     public var cloneFromDefault: Bool
     public var soul: String
@@ -36,15 +54,28 @@ public struct AddProfileFeature {
       return !trimmed.isEmpty && ProfileName.isValid(trimmed) && !isCreating
     }
 
+    /// Where the profile is created.
+    public var connection: ServerConnection? { servers[id: serverID]?.connection }
+
+    /// Offer `servers`, starting on the one of `connection`, which is offered in any case.
     public init(
       connection: ServerConnection,
+      servers: IdentifiedArrayOf<ServerOption> = [],
+      showsServerRow: Bool = false,
       name: String = "",
       cloneFromDefault: Bool = true,
       soul: String = "",
       isCreating: Bool = false,
       errorBanner: String? = nil
     ) {
-      self.connection = connection
+      var offered = servers
+      if offered[id: connection.serverID] == nil {
+        let host = connection.baseURL.host() ?? connection.baseURL.absoluteString
+        offered.insert(ServerOption(name: host, connection: connection), at: 0)
+      }
+      self.servers = offered
+      self.serverID = connection.serverID
+      self.showsServerRow = showsServerRow
       self.name = name
       self.cloneFromDefault = cloneFromDefault
       self.soul = soul
@@ -63,8 +94,8 @@ public struct AddProfileFeature {
 
     @CasePathable
     public enum Delegate {
-      /// A profile was created — the parent refreshes the list and selects it.
-      case created(name: String)
+      /// A profile was created on the server of `connection` — the pills switch to it.
+      case created(name: String, connection: ServerConnection)
     }
   }
 
@@ -81,12 +112,12 @@ public struct AddProfileFeature {
         return .none
 
       case .createTapped:
-        guard state.canCreate else { return .none }
+        guard state.canCreate, let connection = state.connection else { return .none }
         state.isCreating = true
         state.errorBanner = nil
         let name = state.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let soul = state.soul.trimmingCharacters(in: .whitespacesAndNewlines)
-        return .run { [profiles, connection = state.connection, cloneFromDefault = state.cloneFromDefault] send in
+        return .run { [profiles, cloneFromDefault = state.cloneFromDefault] send in
           do {
             try await profiles.create(connection, name, cloneFromDefault)
             if !soul.isEmpty {
@@ -102,7 +133,9 @@ public struct AddProfileFeature {
 
       case let .createResponse(.success(name)):
         state.isCreating = false
-        return .send(.delegate(.created(name: name)))
+        // The Server row is locked while the request runs.
+        guard let connection = state.connection else { return .none }
+        return .send(.delegate(.created(name: name, connection: connection)))
 
       case let .createResponse(.failure(error)):
         state.isCreating = false

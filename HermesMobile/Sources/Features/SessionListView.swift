@@ -3,9 +3,9 @@ import HermesKit
 import SwiftUI
 
 /// The session list: searchable, pull-to-refresh, inbox-style cards sectioned by update date
-/// (Today, Yesterday, …). The top-leading button opens the Archived sessions sheet; Search and
-/// the selected profile's Edit menu sit top-trailing. The tabs and New session live in the
-/// bottom bar (`HomeTabBar`).
+/// (Today, Yesterday, …), over every added server and profile, narrowed by the two filter pills
+/// (`SessionFilterPills`). The top-leading button opens the Archived sessions sheet; Search sits
+/// top-trailing. The tabs and New session live in the bottom bar (`HomeTabBar`).
 struct SessionListView: View {
   @Bindable var store: StoreOf<SessionListFeature>
   /// The session shown in the split view's detail column (#80), whose row gets the
@@ -35,7 +35,8 @@ struct SessionListView: View {
           // Search results are flat cards. A hit carries only id, snippet (as `preview`) and
           // start time: the untitled card promotes the snippet to its title, and the header
           // leaves out the workspace it doesn't know.
-          ForEach(store.sessions) { session in
+          pillsAndNotices
+          ForEach(store.searchResults) { session in
             row(session, showsWorkspace: false)
           }
         } else {
@@ -62,8 +63,8 @@ struct SessionListView: View {
     .overlay(alignment: .bottom) {
       CopiedToastView(token: store.copiedIDToastToken)
     }
-    // The profile pill is the centered (principal) title; "Sessions" / "Cron Jobs" is a list
-    // header row instead. The pill needs the inline bar, so keep the nav title empty + inline.
+    // "Sessions" / "Cron Jobs" is a list header row, with the pills under it, so the nav title
+    // stays empty.
     .navigationTitle("")
     .navigationBarTitleDisplayMode(.inline)
     // Search is opened from the toolbar's search button (Sessions tab only): the field then
@@ -83,22 +84,13 @@ struct SessionListView: View {
           Label("Archived sessions", systemImage: "archivebox")
         }
       }
-      if store.profilesSupported {
-        ToolbarItem(placement: .principal) {
-          profilePill
-        }
-      }
-      // One trailing group, so iOS 26 draws Search + Edit profile in a single glass pill.
-      ToolbarItemGroup(placement: .topBarTrailing) {
+      ToolbarItem(placement: .topBarTrailing) {
         if store.effectiveTab == .sessions {
           Button {
             store.send(.searchButtonTapped, animation: reduceMotion ? nil : .snappy)
           } label: {
             Label("Search sessions", systemImage: "magnifyingglass")
           }
-        }
-        if store.canEditSelectedProfile {
-          profileEditMenu
         }
       }
     }
@@ -126,21 +118,6 @@ struct SessionListView: View {
       Button("Save") { store.send(.confirmRename) }
       Button("Cancel", role: .cancel) { store.send(.cancelRename) }
     }
-    .alert(
-      "Rename profile",
-      isPresented: Binding(
-        get: { store.renamingProfileName != nil },
-        set: { presented in if !presented { store.send(.cancelRenameProfile) } }
-      )
-    ) {
-      TextField("Profile name", text: $store.profileRenameDraft)
-        .textInputAutocapitalization(.never)
-        .autocorrectionDisabled()
-      Button("Save") { store.send(.confirmRenameProfile) }
-      Button("Cancel", role: .cancel) { store.send(.cancelRenameProfile) }
-    } message: {
-      Text(ProfileName.hint)
-    }
     .sheet(item: $store.scope(state: \.archived, action: \.archived)) { archivedStore in
       NavigationStack {
         ArchivedSessionsView(store: archivedStore)
@@ -153,15 +130,15 @@ struct SessionListView: View {
     }
   }
 
-  /// The Sessions tab's non-search body: the "Sessions" header, the push card, the tips row
-  /// and the inline "No sessions" placeholder, the pinned section, then the interactive
+  /// The Sessions tab's non-search body: the "Sessions" header, the pills, the push card, the tips
+  /// row and the inline "No sessions" placeholder, the pinned section, then the interactive
   /// sessions split into update-date sections (cron runs live in their own tab).
   /// Extracted from `body` to keep the `List` builder within the compiler's type-check
   /// budget.
   @ViewBuilder
   private var sessionListContent: some View {
-    // Top-level "Sessions" header, scoped to the active profile pill.
     tabTitleHeader("Sessions")
+    pillsAndNotices
     // The push card and the tips row (#136) lead the list, above Pinned and the date
     // sections; never while searching. With no sessions the placeholder follows them as a row.
     if store.showsPushCard, let card = store.pushCard {
@@ -224,7 +201,7 @@ struct SessionListView: View {
   private var onboardingTipsRow: some View {
     OnboardingTipsView(
       tips: store.onboardingTips,
-      swipeAction: store.effectiveSwipeAction,
+      swipeAction: store.tipsSwipeAction,
       hideButtonTapped: {
         store.send(.onboardingTipsHideButtonTapped, animation: reduceMotion ? nil : .snappy)
       }
@@ -249,8 +226,7 @@ struct SessionListView: View {
     .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 2, trailing: 16))
   }
 
-  /// A tab's top-level title row ("Sessions" / "Cron Jobs"). The active profile is shown in
-  /// the pill (the centered nav title); both tabs are scoped to it.
+  /// A tab's top-level title row ("Sessions" / "Cron Jobs"), above the pills both tabs share.
   private func tabTitleHeader(_ title: String) -> some View {
     Text(title)
       .font(.title2.weight(.bold))
@@ -259,26 +235,23 @@ struct SessionListView: View {
       .accessibilityAddTraits(.isHeader)
   }
 
-  /// The Cron Jobs tab. When the agent exposes `/api/cron/jobs` the rows are the *jobs* only
+  /// The Cron Jobs tab. When an agent exposes `/api/cron/jobs` the rows are its *jobs* only
   /// (state dot, status caption), desktop-style: tapping a job expands a single-open inline
   /// list of its recent *runs*, loaded from `/runs` into `expandedCronRuns` — one timestamp
   /// row per run (`cronJobRunRow(_:)`); a context menu offers Run now / Pause / Resume /
-  /// Delete. Only agents without the jobs API fall back to the flat run list.
+  /// Delete. The runs of agents without the jobs API follow as a flat list.
   @ViewBuilder
   private var cronTabContent: some View {
     tabTitleHeader("Cron Jobs")
-    if !store.cronJobsSupported {
-      // Flat fallback: agent without the jobs API.
-      ForEach(store.cronSessions) { session in
-        cronRunRow(session)
+    pillsAndNotices
+    ForEach(store.sortedCronJobs) { job in
+      cronJobRow(job)
+      if store.expandedCronJobID == job.id {
+        expandedCronRuns
       }
-    } else {
-      ForEach(store.sortedCronJobs) { job in
-        cronJobRow(job)
-        if store.expandedCronJobID == job.id {
-          expandedCronRuns
-        }
-      }
+    }
+    ForEach(store.flatCronRuns) { session in
+      cronRunRow(session)
     }
   }
 
@@ -358,41 +331,20 @@ struct SessionListView: View {
     }
   }
 
-  /// One cron *job* row: state dot, title, the status caption (`CronJob.statusCaption` —
-  /// the state in words, or the next-run countdown from the same `now` the row timestamps
-  /// use, refreshed by the poll with no per-second ticker; overdue tinted orange), and a
-  /// disclosure chevron for the runs.
+  /// One cron *job* row (`CronJobRowView`) with its tap and context menu.
   private func cronJobRow(_ job: CronJob) -> some View {
-    let isExpanded = store.expandedCronJobID == job.id
-    let caption = job.statusCaption(now: store.now)
-    return Button {
+    Button {
       store.send(.cronJobTapped(id: job.id), animation: reduceMotion ? nil : .snappy)
     } label: {
-      HStack(spacing: 10) {
-        Circle()
-          .fill(cronStateColor(job.effectiveState))
-          .frame(width: 8, height: 8)
-        VStack(alignment: .leading, spacing: 2) {
-          Text(job.title)
-            .lineLimit(1)
-          if let caption {
-            Text(caption.text)
-              .font(.caption)
-              .foregroundStyle(caption.isOverdue ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
-              .lineLimit(1)
-          }
-        }
-        Spacer()
-        Image(systemName: "chevron.right")
-          .font(.caption.weight(.semibold))
-          .foregroundStyle(.tertiary)
-          .rotationEffect(.degrees(isExpanded ? 90 : 0))
-      }
-      .contentShape(Rectangle())
+      CronJobRowView(
+        job: job,
+        now: store.now,
+        origin: store.state.origin(of: job.id),
+        isExpanded: store.expandedCronJobID == job.id
+      )
     }
     .buttonStyle(.plain)
     .listRowSeparator(.hidden)
-    .accessibilityLabel(cronJobAccessibilityLabel(job, caption: caption?.text, isExpanded: isExpanded))
     .contextMenu {
       Button("Run now", systemImage: "play") {
         store.send(.triggerCronJob(id: job.id))
@@ -414,104 +366,26 @@ struct SessionListView: View {
     }
   }
 
-  /// Status-pip color per job state — mirrors the desktop's `STATE_DOT` mapping, except
-  /// live states are green (the desktop uses its accent, but ours is orange and would be
-  /// indistinguishable from the amber paused pip): green live, amber paused, red error,
-  /// gray inactive/unknown.
-  private func cronStateColor(_ state: String) -> Color {
-    switch state {
-    case "scheduled", "running", "enabled": .green
-    case "paused": .orange
-    case "error": .red
-    default: Color(.systemGray3) // completed / disabled / unknown
-    }
-  }
+  // MARK: Pills and server notices
 
-  /// Title, the visible status caption ("Paused", "Next in 1 hr.", "Overdue · 2 hr. ago" —
-  /// so the state word is announced), and the disclosure state.
-  private func cronJobAccessibilityLabel(_ job: CronJob, caption: String?, isExpanded: Bool) -> String {
-    var parts = [job.title]
-    if let caption { parts.append(caption) }
-    parts.append(isExpanded ? "expanded" : "collapsed")
-    return parts.joined(separator: ", ")
-  }
-
-  // MARK: Profile pill
-
-  /// Safari-style centered pill in the navigation bar: the active profile's icon (a house
-  /// for the default profile; none for custom ones), its name, and a chevron. Tapping it
-  /// opens the profile `Menu`, where ONE tap on any profile switches to it. Rendered only
-  /// when the agent supports profiles (`profilesSupported`).
-  private var profilePill: some View {
-    Menu {
-      profileMenuContent
-    } label: {
-      HStack(spacing: 4) {
-        if isSelectedDefault {
-          Image(systemName: "house.fill")
-            .imageScale(.small)
-        }
-        Text(store.selectedProfileName)
-          .fontWeight(.semibold)
-          .lineLimit(1)
-        Image(systemName: "chevron.down")
-          .font(.caption2.weight(.semibold))
-      }
-      .foregroundStyle(.primary)
-      .padding(.horizontal, 12)
-      .padding(.vertical, 6)
-      // Safari-style glass chip in the navigation bar.
-      .modifier(GlassBackground(shape: Capsule(), isInteractive: true))
-    }
-    .accessibilityLabel("Profile: \(store.selectedProfileName)")
-  }
-
-  /// The profile `Menu`'s contents: every profile as a plain button — ONE tap selects it — a
-  /// divider, then "Add profile". No checkmarks (Safari-style): the default profile shows a
-  /// house, custom ones a person glyph, and the pill title names the active one. Rename and
-  /// Delete live in the trailing Edit menu (`profileEditMenu`), for the selected profile only.
+  /// The rows above the sessions, on both tabs and while searching: the filter pills, then one
+  /// small line per server with a problem.
   @ViewBuilder
-  private var profileMenuContent: some View {
-    ForEach(store.profiles) { profile in
-      Button {
-        store.send(.selectProfile(name: profile.name))
-      } label: {
-        Label(profile.name, systemImage: profile.isDefault ? "house" : "person.crop.circle")
-      }
+  private var pillsAndNotices: some View {
+    if store.showsServerPill || store.showsProfilePill {
+      SessionFilterPills(store: store)
+        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 8, trailing: 16))
+        .listRowSeparator(.hidden)
+        .listRowBackground(Color.clear)
     }
-
-    Divider()
-
-    Button {
-      store.send(.addProfileTapped)
-    } label: {
-      Label("Add profile", systemImage: "plus")
-    }
-  }
-
-  /// The trailing pencil: Rename / Delete for the SELECTED custom profile. Shown only while
-  /// `canEditSelectedProfile` (never for the default profile). Both go through the reducer —
-  /// the rename alert and the `.bottomActionSheet` delete confirmation.
-  private var profileEditMenu: some View {
-    Menu {
-      Button {
-        store.send(.renameProfileTapped(name: store.selectedProfileName))
-      } label: {
-        Label("Rename profile", systemImage: "pencil")
+    ForEach(store.serverNotices) { notice in
+      ServerNoticeRow(notice: notice) {
+        store.send(.serverNoticeButtonTapped(notice.id))
       }
-      Button(role: .destructive) {
-        store.send(.deleteProfileButtonTapped(name: store.selectedProfileName))
-      } label: {
-        Label("Delete profile", systemImage: "trash")
-      }
-    } label: {
-      Label("Edit profile", systemImage: "pencil")
+      .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+      .listRowSeparator(.hidden)
+      .listRowBackground(Color.clear)
     }
-  }
-
-  private var isSelectedDefault: Bool {
-    store.profiles[id: store.selectedProfileName]?.isDefault
-      ?? (store.selectedProfileName == SessionListFeature.State.defaultProfileName)
   }
 
   /// The open search field in place of the nav bar row: a glass capsule field (focused on
@@ -576,7 +450,8 @@ struct SessionListView: View {
         isActive: session.isActive == true,
         // A push names no profile, so its entry matches by server and session.
         needsInput: needsInputSessionIDs.containsMatch(session.id),
-        showsWorkspace: showsWorkspace
+        showsWorkspace: showsWorkspace,
+        origin: store.state.origin(of: session.id.scope)
       )
       .padding(.leading, branchStem == nil ? 0 : 16)
     }
@@ -594,7 +469,8 @@ struct SessionListView: View {
         now: store.now,
         isUnread: store.unreadSessionIDs.contains(session.id),
         isPinned: isPinned,
-        isActive: session.isActive == true
+        isActive: session.isActive == true,
+        origin: store.state.origin(of: session.id.scope)
       )
     }
   }
@@ -645,18 +521,18 @@ struct SessionListView: View {
       // The context menu always offers BOTH destructive actions regardless of the swipe
       // default; Delete only exists on agents with the DELETE endpoint.
       archiveButton(session)
-      if store.deleteSupported {
+      if store.state.deleteSupported(for: session.id) {
         deleteButton(session)
       }
     }
   }
 
   /// The trailing swipe's destructive slot: Archive or Delete per the user's persisted
-  /// preference (`effectiveSwipeAction` clamps back to Archive on agents without the
-  /// DELETE endpoint). Both confirm through the same reducer-owned dialog.
+  /// preference (`effectiveSwipeAction(for:)` clamps back to Archive when the row's agent lacks
+  /// the DELETE endpoint). Both confirm through the same reducer-owned dialog.
   @ViewBuilder
   private func defaultSwipeActionButton(_ session: Session) -> some View {
-    switch store.effectiveSwipeAction {
+    switch store.state.effectiveSwipeAction(for: session.id) {
     case .archive:
       archiveButton(session)
     case .delete:

@@ -4,12 +4,63 @@ Normative invariants moved out of `CLAUDE.md` (2026-08-14 restructure). The shor
 `CLAUDE.md` → "Session list"; this doc is the full contract. Design history:
 `docs/plans/completed/`.
 
+## Every server and profile in one list (#63)
+
+The list shows the chats of every added server and profile, merged by date. Two pills narrow it.
+The merge, the filter and the grouping are pure (`Models/SessionScope.swift`); the reducer holds one
+`ListServer` per server (sign-in, profiles, capabilities, problem).
+
+**Loading**
+- The unit is a `SessionScope` (server + profile). Each loads by itself, in its own effect
+  (`CancelID.fetch(scope)`), with the two source slices and then the cron jobs. Its answer replaces
+  only its own rows (`replaceRows(of:with:)`), so rows appear as each scope answers.
+- `pendingScopes` = asked, not answered; `isLoading` derives from it. The poll skips a pending scope,
+  or a slow server would be started over every 10 s and never answer.
+- A load always covers everything. The widgets, the Live Activity and the badge need it; the pills
+  only filter on the phone (`visibleSessions`). Only a search asks just `shownScopes`.
+- `profilesSupported`, `deleteSupported` and `cronJobsSupported` are per server (`ListServer`). A
+  server's profiles are probed on its own cancel id. A 404 withdraws the stored verdict and the
+  profiles; any other failure keeps both and asks again with the next load. A server without a usable
+  sign-in is asked by the first load that has one; a token saved on its page loads it at once.
+- Every row action takes its connection and wire profile from the row's own id. There is no
+  "selected profile" to thread.
+
+**The pills** (`SessionFilterPills`, `State.filter`: `SessionFilter`)
+- Under the tab's title, on Sessions and Cron Jobs, and above the search results. A pill is muted
+  while nothing is chosen. Each opens a menu that picks one value; the first item clears it.
+- The server pill hides with one server. The profile pill hides only when no server has profiles.
+- `ProfileFilterMenu` builds the profile menu: "All profiles", then the profiles (grouped by server
+  while none is chosen: two servers can both have `default`), then + Add profile.
+- Picking a profile picks its server. Changing the server clears a profile it does not have. "All
+  profiles" keeps a chosen server. A choice whose server or profile is gone is cleared.
+- Stored as `PreferencesClient.saveSessionFilter`, device-wide, cleared on logout. The old list's
+  stored profile (`hermes.server.<id>.list-profile`) is dropped at launch.
+- The choice never moves a new chat (`docs/features/servers.md`, "Where a new chat goes").
+- Rename and Delete of a profile are on the server's page in Settings only.
+
+**Cards.** `State.origin(of:)` decides what a row names. With two or more servers: the server's name in
+place of the workspace, and the profile on its own line. With one: the workspace, and the profile
+line when that server has more than one profile. A cron job row names its server and its profile, each
+only when the pills show more than one. A server without a name shows its host (`Server.shortName`).
+
+**Servers with a problem.** One small line per server above the rows (`serverNotices`,
+`ServerNoticeRow`), whatever the pills show: "Can't reach Work" + Retry, or "Work needs sign-in" +
+Sign in. What was loaded from it stays until the app restarts; its next good answer takes the line
+away. Retry asks only that server. Sign in goes up as `Delegate.serverNeedsSignIn`
+(`docs/features/servers.md`, "Launch and sign-in"). `loadError` is only for refused changes.
+
+**Add profile** (`AddProfileFeature`) has a Server row, hidden with one added server. It starts on the
+pill's server, else the last used one; from a server's page in Settings on that server. Only servers
+with profiles are offered. The row is locked while the request runs. Afterwards the pills switch to
+the new profile and its server. A failed create keeps the screen, the error and the text.
+
 ## Date sections and inbox cards
 
 The list is the desktop's **Inbox style**, always on and the only list UI — there is no
 grouping pref or picker (the workspace/chronological `SessionGroupingMode` was removed; the
 card header names the workspace instead). The Sessions tab, top to bottom: the "Sessions"
-header, the push card and the tips row (`docs/features/onboarding.md`), a **Pinned** section
+header, the filter pills and the server lines (above), the push card and the tips row
+(`docs/features/onboarding.md`), a **Pinned** section
 (pin order), then the **update-date sections**. Cron jobs and
 their runs live in the **Cron Jobs tab** (below). All of it
 is display-only over the one `sessions` array. The list is a flat `.listStyle(.plain)` with no
@@ -27,7 +78,7 @@ trailing (`GlassBackground`, material fallback below iOS 26), offered on every t
 shows while `showsTabBar` holds — the search field is closed and no query is active (search is
 a Sessions-only mode) — else the bar is just New session. `selectedTab` is in-memory (a launch
 starts on Sessions); views render `effectiveTab`, which falls back to Sessions whenever the
-selected tab is unavailable, so a poll or profile switch that drops every cron row never
+selected tab is unavailable, so a poll or a pill's choice that hides every cron row never
 strands an empty tab.
 
 **The Settings tab** (`docs/features/settings.md`) is its own `NavigationStack`
@@ -54,19 +105,12 @@ hydrate) would otherwise land hidden under the Settings layer. Under the Setting
 list keeps rendering the Sessions rows (the tab Settings always returns to), so their scroll
 position survives.
 
-**The nav bar**: Archive on the leading side; the profile pill as the centered title (when
-`profilesSupported`); trailing, in one `ToolbarItemGroup` (one glass pill on iOS 26), Search
-(Sessions tab only) and the profile Edit menu. **The pill's menu selects in ONE tap**: every
-profile as a plain button (no checkmarks, Safari-style — a house for the default, a person
-glyph for custom ones; the pill title names the active one), a divider, then Add profile. No
-nested per-profile submenu. **Rename and Delete live in the trailing pencil menu**,
-for the SELECTED profile only, shown while `canEditSelectedProfile` — a known custom profile
-(never the default one, never a selection the profiles list hasn't loaded, never without the
-profiles API). Both route through the existing rename alert and `.bottomActionSheet` delete
-confirmation.
+**The nav bar**: Archive on the leading side, Search on the trailing side (Sessions tab only). The
+profile pill and its pencil menu that used to be here are gone: the two filter pills sit above the
+rows, and a profile is renamed and deleted on its server's page (#63).
 
 **Search is opened from the toolbar** (Sessions tab only). `searchButtonTapped` sets
-`isSearchPresented`, which hides the nav bar row (Archive, profile pill, Search, Edit) and shows a
+`isSearchPresented`, which hides the nav bar row (Archive, Search) and shows a
 glass capsule field — focused on open — beside a round glass close button in a top
 `safeAreaInset`. `searchCloseTapped` hides it and clears the query, reloading the normal list
 at once when a query was live (the same immediate `load` a cleared query gets through the
@@ -127,10 +171,10 @@ library `\.calendar` has no test value), so TestStores and snapshots pin it.
 derived in HermesKit by `SessionCardContent` (unit-tested); the view only lays it out.
 Anatomy:
 1. **Header**: the status dot (below), the branch elbow stem (`└─`/`├─`) when nested, the
-   workspace label (`Session.workspaceLabel`: `cwd` last path component; a root path verbatim; else
+   server's name with several servers, else the workspace label (`Session.workspaceLabel`: `cwd` last path component; a root path verbatim; else
    "No workspace"), pin glyph, then the relative age on the trailing edge. Search passes
    `showsWorkspace: false` — a search hit carries no `cwd`, so the slot is left out rather
-   than claim "No workspace".
+   than claim "No workspace". Under it the profile, when `origin(of:)` gives one.
 2. **Title**: `displayName` (`resolvedTitle ?? resolvedPreview ?? id`), headline, semibold —
    bold when unread — up to two lines.
 3. **Preview**: one line, shown **only under a real title**. An untitled session promotes its
@@ -142,8 +186,8 @@ Anatomy:
 
 Cards are natural-height (no min-height floor — see "Rows are natural-height" below), carry
 their own working glow (`CardActiveGlow`, separate pulse state from the row's), and expose one
-combined accessibility label (`SessionCardContent.accessibilityLabel`: workspace, title,
-preview, model, count, age, then the status and Pinned). Nested branch cards keep a 16pt
+combined accessibility label (`SessionCardContent.accessibilityLabel`: server or workspace,
+profile, title, preview, model, count, age, then the status and Pinned). Nested branch cards keep a 16pt
 leading indent on top of the header stem, so the whole card reads as belonging to the parent.
 
 **The status dot** mirrors desktop's `SessionStatusDot` for the states mobile can know, one
@@ -163,7 +207,8 @@ expanded cron job are neither: timestamp-only, tap-only (see below).
 
 **Archived** is a direct top-trailing **"Archived sessions" toolbar button** (`archivebox`;
 the former organize `Menu` — grouping picker, cron toggle, Archived — is gone) presenting a
-sheet backed by a server query (`?archived=only`, `ArchivedSessionsFeature`); restore =
+sheet backed by a server query (`?archived=only`, `ArchivedSessionsFeature`) for each server and
+profile the pills showed when it was opened (`Source`), merged by date; restore =
 `archive(id, false)`; tap-to-open bubbles up the existing `openSession` delegate.
 
 **Stale prefs**: `PreferencesClient.live(defaults:)` removes the retired
@@ -189,11 +234,12 @@ failure there settles on the placeholder.
 
 **The Cron Jobs tab lists *jobs* only, desktop-style** (`State.sortedCronJobs`: soonest next
 run first, no-next-run last, then title). `GET /api/cron/jobs` is fetched sequentially INSIDE
-the session-load effect (after `.sessionsResponse`, same CancelID — deterministic TestStore
-order, no racy merge), with the LITERAL selected profile name when `profilesSupported`,
-unscoped otherwise. **Capability-gated**: only a missing-route 404 (FastAPI's "Not Found", or no
-JSON detail — `notFoundMeansNoRoute`) flips `cronJobsSupported` off → the flat run list
-(`cronSessions` via the compact `cronRunRow(_:)`), fetch skipped thereafter; transient failures
+each scope's load effect (`cronJobsLoaded` after `chatsLoaded`, same CancelID — deterministic
+TestStore order, no racy merge), with the LITERAL profile name when the server has profiles,
+unscoped otherwise. **Capability-gated per server**: only a missing-route 404 (FastAPI's "Not Found",
+or no JSON detail — `notFoundMeansNoRoute`) flips its `cronJobsSupported` off → its runs are listed
+flat under the jobs (`flatCronRuns` via the compact `cronRunRow(_:)`), fetch skipped thereafter;
+transient failures
 keep the previous jobs (no flapping). A 404 for an unknown profile ("Profile 'x' does not
 exist.", seen while a rename runs) is transient: the next refresh asks again. Agents without
 the jobs API therefore keep the flat list exactly as before.
@@ -210,8 +256,8 @@ a job's runs come only from the server's own job↔run join:
   = "No runs yet"). The fetch runs on its own `CancelID.cronRuns` with `cancelInFlight`, so a
   refresh or a job switch supersedes it without touching the list load, and a late response
   for a job that is no longer expanded is dropped (`cronRunsResponse(jobID:)` guard). Tap is
-  single-open (`expandedCronJobID`); every collapse — re-tap, the jobs-API 404 flip, a profile
-  switch, deleting the expanded job, a jobs refetch that no longer lists it — goes through
+  single-open (`expandedCronJobID`); every collapse — re-tap, the jobs-API 404 flip, a pill's
+  choice that hides the job, deleting the expanded job, a jobs refetch that no longer lists it — goes through
   `collapseExpandedCronJob` (clears id + slot, cancels the fetch), so one job's runs never
   show under another; `onDisappear` cancels the fetch too.
 - **Refresh**: a `load` (the 10 s poll, pull-to-refresh, the Run now success) refetches the
@@ -265,8 +311,11 @@ shows the shared unread dot when that run is in the list's cron slice and unread
 
 **Pin membership syncs with the server; pin order stays device-local.**
 
+- Each server owns which of its chats are pinned (`hermes.server.<id>.pins`). The one order across all
+  servers is the phone's (`PreferencesClient.loadPinOrder`); `orderedPins` puts the two together. A
+  pin the order does not know goes last. The pills hide pins, never drop them.
 - Server sync requires `profilesSupported` and pin capability discovered from a list response.
-  Otherwise pins stay local-only. Writes use the selected literal profile, including `"default"`.
+  Otherwise pins stay local-only. Writes use the row's literal profile, including `"default"`.
   After discovery, search rows support Pin/Unpin even without a `pinned` field; search responses
   never reconcile membership or initiate migration.
 - Explicit list membership is authoritative except for pending writes and legacy migration.
@@ -278,7 +327,7 @@ shows the shared unread dot when that run is in the list's cron slice and unread
   (e.g. a failed profiles probe) stays local, and the next capable list decides membership.
 - Pin writes are single-flight per ID. Failure restores only that ID at its bounded prior index
   and shows an error that survives the completion-triggered refetch. Stale pre-write fetches
-  cannot overwrite completed writes; profile switches clear old rows.
+  cannot overwrite completed writes.
 - Pin and archive/delete do not exclude each other, including archived-sheet deletes.
   Confirmed removal prevents a later pin failure from restoring removed membership.
 
@@ -360,13 +409,12 @@ removed row), sends `delegate.sessionDeleted` FIRST, and cancels the in-flight f
 running the RPC. A transient failure rolls back per **`rollBackFailedRemoval`** (the ONE
 rollback rule, shared with archive) and sets the "Couldn't delete the session." banner. The
 rule is deliberately asymmetric: the **pin + seen metadata is ALWAYS restored and
-persisted** (both live under device-global prefs keys keyed by session id — not
-profile-scoped — so skipping them would lose the pin/unread baseline for a session the
-server kept), while the **row re-insert applies only when the list still shows the same
-context the RPC was issued under** — same profile scope AND same raw search query (the
-failure action carries both). A profile mismatch means a cross-profile row that opens under
-the wrong scope; a query mismatch means the saved index points into a different result set,
-and the poll is paused while searching so the wrong-query row would stick. A skipped
+persisted** (both are stored for every profile of the server at once, so skipping them would
+lose the pin/unread baseline for a session the server kept), while the **row re-insert applies
+only when the row's server and profile are still listed and the raw search query is the one the
+RPC was issued under** (the failure action carries it). After a query change the saved index
+points into a different result set, and the poll is paused while searching so the wrong-query
+row would stick. The pills change nothing here: they only hide rows. A skipped
 re-insert self-heals: the original context's next fetch returns the still-existing row. On
 success the list emits `delegate.sessionDeleteSucceeded` — the confirmation delegate,
 distinct from the optimistic `sessionDeleted`. Success also **cancels-or-restarts** the
@@ -409,28 +457,27 @@ a prematurely-cleared entry.
 
 **The unsent composer draft (#183) goes on the confirmed delete too**, never at initiation: nothing
 could rebuild it after a failed delete. `sessionDeleteSucceeded` carries the profile the DELETE was
-sent with, because the draft is keyed by server + profile + session and the selected profile may have changed
-before the reply. When the deleted session is in the slot, its composer text is saved at
+sent with, because the draft is keyed by server + profile + session. When the deleted session is in the slot, its composer text is saved at
 initiation, since that teardown skips the flush. A failed delete and an archive keep the draft.
-A profile change can also come from a server's page in Settings (`reduceServerPage`); `server` in the
-replies says whose it is, and another server's touches only what is stored for it.
+A profile is changed on its server's page in Settings (`reduceServerPage`); `server` in the replies
+says whose it is.
 A confirmed profile rename moves the profile's drafts and a confirmed profile delete removes them:
 `AppFeature` observes `renameProfileSucceeded(name:newName:server:)` and `deleteProfileSucceeded(name:server:)`
 (`docs/architecture.md`, `ChatSnapshotClient`). The profile rename is confirmed-first, unlike the
-optimistic session rename: `renameProfileSucceeded` is where `profiles`, `selectedProfileName` (only
-if it is still the old name) and the saved preference change; `renameProfileFailed(name:)` only shows
-the error. A session opened during the request therefore never saves its draft under a name the server
-may refuse, and a profile switch made meanwhile stays. Two rules cover the time until the reply:
+optimistic session rename: `renameProfileSucceeded` is where the server's `profiles`, the ids of the
+loaded rows and the pills' choice (only if it is still the old name) change; `renameProfileFailed`
+only shows the error. A session opened during the request therefore never saves its draft under a name
+the server may refuse, and a choice made meanwhile stays. Two rules cover the time until the reply:
 
 - **A reload never drops a profile whose rename is pending.** The server can leave the old name out of
   `/api/profiles` while the rename runs. `pendingProfileRenames` keeps the entry, and a reload without
-  the old name puts it back before the check that re-homes a missing selection to `default`. This
+  the old name puts it back before the check that clears a choice whose profile is gone. This
   also holds when the list already has the new name, which can belong to another profile, so the menu
   can show both until the reply. The reply (or a confirmed delete of the profile) drops the entry;
-  a profile missing with no pending rename still re-homes.
-- **An open Archived sheet follows the confirmed rename.** The sheet copies the profile name when it
-  opens, so `renameProfileSucceeded` changes that copy too when it is the old name. Restore and Delete
-  then go out with the name the server has.
+  a profile missing with no pending rename still goes, with its rows.
+- **An open Archived sheet follows the confirmed rename.** The sheet copies its servers and profiles
+  (`Source`) when it opens, so `renameProfileSucceeded` changes that copy and its rows too. Restore and
+  Delete then go out with the name the server has.
 
 **Archived-sheet delete is immediate — no confirmation (deliberate)**: those sessions are
 already tucked away and the sheet is the bulk-cleanup surface. Same optimistic shape as
@@ -443,7 +490,7 @@ the rollback payload); the list forwards it as its own `sessionDeleted` (so `App
 applies the same snapshot wipe + slot teardown as a main-list delete — an archived session
 CAN be the live slot: opening one from the sheet resumes it without un-archiving, and
 another client can archive the slot's session out from under this device; the wipe stays
-even if the DELETE later fails), threads the sheet's `profileName` into the RPC, and
+even if the DELETE later fails), sends the RPC to the row's own server and profile, and
 **re-injects `deleteSucceeded`/`deleteFailed` only while the SAME sheet presentation still
 owns the delete**: the round-trip is stamped with `archivedSheetGeneration` (bumped on
 every present) and the outcome must match the current generation AND find the id in the
@@ -465,8 +512,8 @@ over the SAME REST calls as the list (`rest.archive` / `rest.deleteSession`) and
 `ConfirmationDialogState` copy, presented with `.bottomActionSheet`. Differences from the list,
 all deliberate:
 
-- **Scoped to the chat's own `profileName`**, never the list's `scopedProfileName`: the slot
-  survives a sidebar profile switch, so the list's scope could hit another profile's `state.db`.
+- **Scoped to the chat's own connection and `profileName`**, never the pills' choice: that could hit
+  another profile's `state.db`.
 - **Not optimistic, and run by the parent**: the chat only confirms and hands the call to
   `AppFeature` (`ChatFeature.Delegate.removeSession`, carrying the chat's connection and
   profile). A slot effect would die with the slot (`.ifLet`) when the user goes back or picks
@@ -506,8 +553,8 @@ all deliberate:
 **The default swipe action is a device-local pref**: `SessionSwipeAction` (`archive` |
 `delete`, `.archive` default) persisted via `PreferencesClient`, reset in **all three logout
 recipes** (Settings → Sign out, retry-screen logout, reauth quit). Views must read the
-computed **`effectiveSwipeAction`**, which clamps back to `.archive` while
-`!deleteSupported` — the stored pref survives the clamp, so it re-activates if a capable agent
+computed **`effectiveSwipeAction(for:)`**, which clamps back to `.archive` while the row's server
+cannot delete — the stored pref survives the clamp, so it re-activates if a capable agent
 returns. Settings exposes a "Default swipe action" `Picker`, rendered only when
 `deleteSupported` (the flag is passed in when presenting the sheet); a change persists and
 bubbles a delegate so the list mirrors the value immediately.

@@ -140,24 +140,42 @@ public struct SettingsFeature {
     /// Follow what the session list knows about its server while the tab stays open. The
     /// connection is taken only when the list's own changed: a page's edit reaches the list a
     /// step later, by delegate.
-    mutating func syncRunningServer(
-      connection: ServerConnection, pushAvailable: Bool, deleteSupported: Bool
-    ) {
+    mutating func syncRunningServer(connection: ServerConnection, pushAvailable: Bool) {
       let id = connection.serverID
       if self.connection != connection {
         self.connection = connection
         servers[id: id]?.connection = connection
         updatePages(of: id) { $0.adopt(connection) }
       }
-      func follow(_ server: inout SettingsServer) {
-        server.pushVerdict = pushAvailable
-        server.deleteSupported = deleteSupported
-      }
+      follow(id) { $0.pushVerdict = pushAvailable }
+    }
+
+    /// The list's verdict on a server's session delete.
+    mutating func syncDeleteSupported(_ isSupported: Bool, of server: ServerID) {
+      follow(server) { $0.deleteSupported = isSupported }
+    }
+
+    /// Change a server's facts in its row and on its open page.
+    private mutating func follow(_ id: ServerID, _ change: (inout SettingsServer) -> Void) {
       guard var row = servers[id: id] else { return }
-      follow(&row)
+      change(&row)
       guard row != servers[id: id] else { return }
       servers[id: id] = row
-      updatePages(of: id) { follow(&$0.info) }
+      updatePages(of: id) { change(&$0.info) }
+    }
+
+    /// The servers an open page's Add profile screen offers.
+    mutating func syncAddProfileServers(
+      _ offered: IdentifiedArrayOf<AddProfileFeature.ServerOption>
+    ) {
+      for id in path.ids {
+        guard var page = path[id: id, case: \.server],
+          page.addProfileServers != offered || page.hasOtherServers != (servers.count > 1)
+        else { continue }
+        page.addProfileServers = offered
+        page.hasOtherServers = servers.count > 1
+        path[id: id, case: \.server] = page
+      }
     }
 
     /// Run `update` on the open page of a server. Returns whether there is one.
@@ -263,7 +281,7 @@ public struct SettingsFeature {
         state.bundleInfo = bundleInfo.info()
         state.appIconCatalog = appIcon.catalog()
         state.liveActivitiesAllowedBySystem = liveActivity.areActivitiesEnabled()
-        // The app reads only its own server's sign-in at launch.
+        // The tab is seeded with the running server's sign-in only.
         for id in state.servers.ids {
           state.servers[id: id]?.readSignIn(keychain: keychain, bearerTokens: bearerTokens)
         }
@@ -295,9 +313,7 @@ public struct SettingsFeature {
           .server(
             ServerPageFeature.State(
               info: server,
-              profilesSupported: SessionListFeature.State.persistedProfilesSupported(
-                preferences, server: id
-              )
+              profilesSupported: preferences.knowsProfiles(of: id)
             )
           )
         )

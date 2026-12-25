@@ -244,8 +244,8 @@ struct WidgetLaunchRoutingTests {
     #expect(store.state.home?.effectiveTab == .sessions)
   }
 
-  /// A row from ANOTHER profile than the list shows resumes under that profile, without
-  /// changing the list's selection (and without borrowing the list's same-id row).
+  /// A row the list doesn't hold resumes under its own profile, without changing the pills'
+  /// choice (and without borrowing the same-id row of another profile).
   @Test func openSessionFromOtherProfileResumesUnderItsProfile() async {
     let writes = LockIsolated<[(String, String?)]>([])
     let store = TestStore(
@@ -253,7 +253,6 @@ struct WidgetLaunchRoutingTests {
         home: SessionListFeature.State(
           connection: connection,
           sessions: [Session(id: "s-w", title: "Default-profile row")],
-          selectedProfileName: "default",
           profilesSupported: true
         )
       )
@@ -267,26 +266,26 @@ struct WidgetLaunchRoutingTests {
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
-    // Opened directly, not through the list's `openSession` delegate: that path would scope
-    // the chat to the list's "default" profile.
     await store.send(.launchIntentReceived(.openSession(id: "s-w", profile: "work")))
+    await store.receive(\.home.delegate.openSession)
     await store.finish()
     #expect(store.state.liveChat?.storedSessionID == "s-w")
     #expect(store.state.liveChat?.profileName == "work")
     #expect(store.state.liveChat?.title == nil)
     #expect(store.state.path.last?.sessionKey == "s-w")
-    #expect(store.state.home?.selectedProfileName == "default")
+    #expect(store.state.home?.filter == .all)
     #expect(writes.value.first?.0 == "s-w")
     #expect(writes.value.first?.1 == "work")
   }
 
-  /// The list's own profile (or no profile on the URL) routes through the list's
-  /// `openSession` like a push tap, scoped to the selected profile.
-  @Test func openSessionForSelectedProfileUsesTheListPath() async {
+  /// A row the list holds routes through the list's `openSession` like a push tap, in the
+  /// row's own profile.
+  @Test func openSessionOfALoadedRowUsesTheListPath() async {
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(
-          connection: connection, selectedProfileName: "work", profilesSupported: true
+          connection: connection, sessions: [Session(id: .test("s-w", profile: "work"))],
+          profilesSupported: true
         )
       )
     ) {
@@ -499,24 +498,25 @@ struct WidgetLaunchRoutingTests {
     #expect(store.state.pendingApprovalSessionIDs.isEmpty)
   }
 
-  /// Cold launch from a row of ANOTHER profile than the persisted selection: the landing list
-  /// is seeded with the profiles capability from the prefs, so the replay resumes the session
-  /// under its own profile and leaves the selection alone.
+  /// Cold launch from a row of a named profile: the landing list is seeded with the profiles
+  /// capability from the prefs, so the replay resumes the session under its own profile and
+  /// leaves the pills alone.
   @Test func preHomeOpenSessionFromOtherProfileReplaysUnderItsProfile() async {
     let store = TestStore(initialState: AppFeature.State(autoConnecting: true)) {
       AppFeature()
     } withDependencies: {
       $0.preferences.loadServerURL = { "http://mac.tailnet:9119" }
-      $0.preferences.loadSelectedProfileID = { _ in "default" }
+      $0.preferences.loadProfilesSupported = { _ in true }
       $0.push = PushClient.inMemory().client
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
     await store.send(.launchIntentReceived(.openSession(id: "s-w", profile: "work")))
     await store.send(.autoConnectSucceeded(connection))
+    await store.receive(\.home.delegate.openSession)
     await store.finish()
     #expect(store.state.home?.profilesSupported == true)
-    #expect(store.state.home?.selectedProfileName == "default")
+    #expect(store.state.home?.filter == .all)
     #expect(store.state.liveChat?.storedSessionID == "s-w")
     #expect(store.state.liveChat?.profileName == "work")
     #expect(store.state.path.last?.sessionKey == "s-w")
@@ -555,7 +555,9 @@ struct WidgetLaunchRoutingTests {
       $0.pendingLaunchIntentServerID = .other
     }
     await store.send(.onboarding(.delegate(.connected(connection)))) {
-      $0.home = SessionListFeature.State(connection: self.connection)
+      $0.home = .landing(
+        on: self.connection, besides: Server(id: .other, address: "http://old.tailnet:9119")
+      )
       $0.pendingLaunchIntent = nil
       $0.pendingLaunchIntentServerID = nil
     }
@@ -575,7 +577,9 @@ struct WidgetLaunchRoutingTests {
       $0.pendingLaunchIntentServerID = .other
     }
     await store.send(.autoConnectSucceeded(connection)) {
-      $0.home = SessionListFeature.State(connection: self.connection)
+      $0.home = .landing(
+        on: self.connection, besides: Server(id: .other, address: "http://old.tailnet:9119")
+      )
       $0.pendingLaunchIntent = nil
       $0.pendingLaunchIntentServerID = nil
       $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
@@ -597,7 +601,9 @@ struct WidgetLaunchRoutingTests {
       $0.pendingLaunchIntent = .newChatWithCamera
     }
     await store.send(.onboarding(.delegate(.connected(connection)))) {
-      $0.home = SessionListFeature.State(connection: self.connection)
+      $0.home = .landing(
+        on: self.connection, besides: Server(id: .other, address: "http://old.tailnet:9119")
+      )
       $0.pendingLaunchIntent = nil
       $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
       $0.path = StackState([ChatScreen.State(sessionKey: nil)])

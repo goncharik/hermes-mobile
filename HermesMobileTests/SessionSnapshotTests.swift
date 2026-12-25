@@ -921,8 +921,8 @@ final class SessionSnapshotTests: SnapshotTestCase {
     ]
   }
 
-  /// Default state: the profiles API is supported, the default profile is active, so the
-  /// principal toolbar shows the house-icon "default" pill.
+  /// Default state: the profiles API is supported and nothing is chosen, so the muted "All
+  /// profiles" pill sits under the title and every card names its profile.
   func testSessionList_profilePill_default() {
     let now = self.now
     let mobile = "/Users/me/dev/hermes-mobile"
@@ -946,7 +946,6 @@ final class SessionSnapshotTests: SnapshotTestCase {
             calendar: listCalendar,
             seenCounts: seen,
             profiles: IdentifiedArray(uniqueElements: profileFixtures()),
-            selectedProfileName: "default",
             profilesSupported: true,
             showsOnboardingTips: false
           )
@@ -962,12 +961,12 @@ final class SessionSnapshotTests: SnapshotTestCase {
     assertSnapshot(of: view, as: deviceImage())
   }
 
-  /// A custom profile is active — the pill shows the name with no leading house icon.
+  /// A profile is chosen: the pill shows its name.
   func testSessionList_profilePill_customSelected() {
     let now = self.now
     let mobile = "/Users/me/dev/hermes-mobile"
     let sessions: [Session] = (0..<3).map { i in
-      Session(id: "w\(i)",
+      Session(id: ChatID(serverID: .test, profileName: "work", sessionID: "w\(i)"),
               title: ["Quarterly planning", "Standup notes", "Roadmap review"][i],
               updatedAt: Date(timeIntervalSince1970: 1_749_556_800 - Double(i) * 86_400),
               cwd: mobile,
@@ -981,12 +980,12 @@ final class SessionSnapshotTests: SnapshotTestCase {
         store: Store(
           initialState: SessionListFeature.State(
             connection: connection,
+            filter: SessionFilter(serverID: .test, profileName: "work"),
             sessions: IdentifiedArray(uniqueElements: sessions),
             now: now,
             calendar: listCalendar,
             seenCounts: seen,
             profiles: IdentifiedArray(uniqueElements: profileFixtures()),
-            selectedProfileName: "work",
             profilesSupported: true,
             showsOnboardingTips: false
           )
@@ -1002,29 +1001,187 @@ final class SessionSnapshotTests: SnapshotTestCase {
     assertSnapshot(of: view, as: deviceImage())
   }
 
-  /// Menu-open content. SwiftUI `Menu` popovers don't render in the snapshot host, so this
-  /// captures the menu's logical content inline — the same rows the pill's `Menu` builds:
-  /// the default profile (with a checkmark on the active one), each custom profile, a
-  /// divider, then the "Add profile" row.
-  func testSessionList_profileMenu_content() {
-    let profiles = profileFixtures()
-    // Mirrors the production `profileMenuContent`: no checkmarks (Safari-style) — the
-    // default profile shows a house, custom profiles a neutral person glyph. The active
-    // profile is indicated by the pill title, not a menu checkmark.
-    let view = List {
-      ForEach(profiles) { profile in
-        if profile.isDefault {
-          Label(profile.name, systemImage: "house")
-        } else {
-          Label(profile.name, systemImage: "person.crop.circle")
-        }
-      }
-      Divider()
-      Label("Add profile", systemImage: "plus")
+  // MARK: Filter pills, cards and notices of several servers (#63)
+
+  /// The list state of one server ("Home"), or of two with "Work", each with the profiles API.
+  private func filterState(
+    servers names: [String], profiles: [String] = ["default", "coder"], filter: SessionFilter = .all
+  ) -> SessionListFeature.State {
+    let servers = zip([ServerID.test, .other], names).map { id, name in
+      Server(id: id, name: name, address: "http://\(name.lowercased()).tailnet:9119")
     }
-    .listStyle(.plain)
-    .frame(width: device.size?.width ?? 390, height: 240)
-    assertSnapshot(of: view, as: componentImage())
+    let all = IdentifiedArray(uniqueElements: profiles.map { Profile(name: $0, isDefault: $0 == "default") })
+    var state = SessionListFeature.State(
+      connection: connection, servers: servers, filter: filter, now: now, calendar: listCalendar,
+      showsOnboardingTips: false
+    )
+    for id in state.servers.ids {
+      state.servers[id: id]?.profiles = all
+      state.servers[id: id]?.profilesSupported = true
+    }
+    return state
+  }
+
+  private func pillsView(_ state: SessionListFeature.State) -> some View {
+    SessionFilterPills(store: Store(initialState: state) { SessionListFeature() })
+      .padding()
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .background(Color(.systemBackground))
+  }
+
+  /// Both pills with nothing chosen. `deviceImage`: the component render leaves the glass out.
+  func testPills_twoServers_dark() {
+    assertSnapshot(
+      of: pillsView(filterState(servers: ["Home", "Work"])), as: deviceImage(height: 160)
+    )
+  }
+
+  func testPills_twoServers_light() {
+    assertSnapshot(
+      of: pillsView(filterState(servers: ["Home", "Work"])),
+      as: deviceImage(appearance: .light, height: 160)
+    )
+  }
+
+  /// One server: only the profile pill, also with one profile.
+  func testPills_oneServer_dark() {
+    assertSnapshot(
+      of: pillsView(filterState(servers: ["Home"], profiles: ["default"])),
+      as: deviceImage(height: 160)
+    )
+  }
+
+  func testPills_oneServer_light() {
+    assertSnapshot(
+      of: pillsView(filterState(servers: ["Home"], profiles: ["default"])),
+      as: deviceImage(appearance: .light, height: 160)
+    )
+  }
+
+  /// A card as the list of `state` draws it for a chat of `scope`.
+  private func originCard(
+    _ state: SessionListFeature.State, _ scope: SessionScope
+  ) -> some View {
+    SessionCardView(session: cardFixtureSession(), now: now, origin: state.origin(of: scope))
+      .padding()
+      .frame(width: device.size?.width ?? 390)
+  }
+
+  /// Two servers: the server's name in place of the project, the profile on a new line.
+  func testSessionCard_twoServers_dark() {
+    let card = originCard(filterState(servers: ["Home", "Work"]), SessionScope(serverID: .other))
+    assertSnapshot(of: card, as: componentImage())
+  }
+
+  func testSessionCard_twoServers_light() {
+    let card = originCard(filterState(servers: ["Home", "Work"]), SessionScope(serverID: .other))
+    assertSnapshot(of: card, as: componentImage(appearance: .light))
+  }
+
+  /// One server with one profile: the project, no profile line.
+  func testSessionCard_oneServer_dark() {
+    let state = filterState(servers: ["Home"], profiles: ["default"])
+    assertSnapshot(of: originCard(state, SessionScope(serverID: .test)), as: componentImage())
+  }
+
+  func testSessionCard_oneServer_light() {
+    let state = filterState(servers: ["Home"], profiles: ["default"])
+    assertSnapshot(
+      of: originCard(state, SessionScope(serverID: .test)), as: componentImage(appearance: .light)
+    )
+  }
+
+  /// One server with several profiles: the project and the profile line.
+  func testSessionCard_oneServerProfiles_dark() {
+    let card = originCard(
+      filterState(servers: ["Home"]), SessionScope(serverID: .test, profileName: "coder")
+    )
+    assertSnapshot(of: card, as: componentImage())
+  }
+
+  func testSessionCard_oneServerProfiles_light() {
+    let card = originCard(
+      filterState(servers: ["Home"]), SessionScope(serverID: .test, profileName: "coder")
+    )
+    assertSnapshot(of: card, as: componentImage(appearance: .light))
+  }
+
+  /// A cron job of "Work" while the pills show everything: the row names its server and profile.
+  private func originCronJobRow() -> some View {
+    let id = CronJobID(serverID: .other, profileName: "coder", jobID: "digest")
+    return CronJobRowView(
+      job: CronJob(
+        id: id, name: "Morning news digest", state: "scheduled",
+        nextRunAt: now.addingTimeInterval(7 * 3_600)
+      ),
+      now: now, origin: filterState(servers: ["Home", "Work"]).origin(of: id)
+    )
+    .padding()
+    .frame(width: device.size?.width ?? 390)
+  }
+
+  func testCronJobRow_twoServers_dark() {
+    assertSnapshot(of: originCronJobRow(), as: componentImage())
+  }
+
+  func testCronJobRow_twoServers_light() {
+    assertSnapshot(of: originCronJobRow(), as: componentImage(appearance: .light))
+  }
+
+  /// The line above the list, as the state of a "Work" with `problem` gives it.
+  private func noticeView(_ problem: ServerProblem) -> some View {
+    var state = filterState(servers: ["Home", "Work"])
+    state.servers[id: .other]?.signInProblem = problem
+    return VStack {
+      ForEach(state.serverNotices) { ServerNoticeRow(notice: $0, buttonTapped: {}) }
+    }
+    .padding()
+    .frame(width: device.size?.width ?? 390)
+  }
+
+  /// "Can't reach Work" with Retry.
+  func testServerNotice_unreachable_dark() {
+    assertSnapshot(of: noticeView(.cannotConnect), as: componentImage())
+  }
+
+  func testServerNotice_unreachable_light() {
+    assertSnapshot(of: noticeView(.cannotConnect), as: componentImage(appearance: .light))
+  }
+
+  /// "Work needs sign-in" with Sign in.
+  func testServerNotice_needsSignIn_dark() {
+    assertSnapshot(of: noticeView(.needsSignIn), as: componentImage())
+  }
+
+  func testServerNotice_needsSignIn_light() {
+    assertSnapshot(of: noticeView(.needsSignIn), as: componentImage(appearance: .light))
+  }
+
+  /// The whole list over two servers: pills, a server's line, and the merged cards by date.
+  func testSessionList_twoServers() {
+    let mobile = "/Users/me/dev/hermes-mobile"
+    let rows: [(String, SessionScope)] = [
+      ("Refactor the streaming parser", SessionScope(serverID: .test)),
+      ("Quarterly planning", SessionScope(serverID: .other, profileName: "coder")),
+      ("Plan the iOS MVP", SessionScope(serverID: .test, profileName: "coder")),
+      ("Standup notes", SessionScope(serverID: .other)),
+    ]
+    var state = filterState(servers: ["Home", "Work"])
+    state.sessions = IdentifiedArray(uniqueElements: rows.enumerated().map { index, row in
+      Session(
+        id: ChatID(serverID: row.1.serverID, profileName: row.1.profileName, sessionID: "s\(index)"),
+        title: row.0, updatedAt: Date(timeIntervalSince1970: 1_749_556_800 - Double(index) * 43_200),
+        cwd: mobile, messageCount: 10, model: "claude-sonnet-4-5"
+      )
+    })
+    state.seenCounts = Dictionary(uniqueKeysWithValues: state.sessions.map { ($0.id, 10) })
+    state.servers[id: .other]?.signInProblem = .needsSignIn
+    let view = NavigationStack {
+      SessionListView(
+        store: Store(initialState: state) { SessionListFeature().ignoring(\.task) }
+      )
+    }
+    assertSnapshot(of: view, as: deviceImage())
   }
 
   /// Fallback: the agent doesn't expose `/api/profiles` (`profilesSupported == false`), so

@@ -2,7 +2,8 @@ import ComposableArchitecture
 import HermesKit
 import SwiftUI
 
-/// The Archived sessions sheet: a flat list of soft-archived sessions. Swipe (or long-press)
+/// The Archived sessions sheet: a flat list of soft-archived sessions, of the servers and
+/// profiles the list's pills show. Swipe (or long-press)
 /// to **Restore** (un-archive) or **Delete** permanently (immediate, no confirmation —
 /// this is the bulk-cleanup surface), or tap to open/resume the session in the main stack.
 struct ArchivedSessionsView: View {
@@ -20,7 +21,9 @@ struct ArchivedSessionsView: View {
         Button {
           store.send(.sessionTapped(id: session.id))
         } label: {
-          SessionRowView(session: session, now: store.now)
+          SessionRowView(
+            session: session, now: store.now, origin: store.state.origin(of: session.id)
+          )
         }
         .buttonStyle(.plain)
         .listRowSeparator(.hidden)
@@ -28,7 +31,7 @@ struct ArchivedSessionsView: View {
           // Delete FIRST: SwiftUI places the first listed button nearest the edge and
           // makes it the full-swipe target — a full swipe deletes (immediately, no
           // confirmation), matching the destructive-nearest-edge convention.
-          if store.deleteSupported {
+          if store.state.deleteSupported(for: session.id) {
             deleteButton(session)
           }
           restoreButton(session)
@@ -39,7 +42,7 @@ struct ArchivedSessionsView: View {
           Button("Copy ID", systemImage: "doc.on.doc") {
             store.send(.copyIDButtonTapped(id: session.id))
           }
-          if store.deleteSupported {
+          if store.state.deleteSupported(for: session.id) {
             deleteButton(session)
           }
         }

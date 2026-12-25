@@ -329,7 +329,7 @@ struct ServerStorageTests {
     let store = TestStore(initialState: SessionListFeature.State(
       connection: ServerConnection(baseURL: TwoServers.url(.test), token: "t"),
       seenCounts: prefs.loadSeenCounts(.test), pinnedIDs: prefs.loadPinnedIDs(.test),
-      selectedProfileName: "work", profilesSupported: true
+      profiles: [Profile(name: "work")], profilesSupported: true
     )) { SessionListFeature() } withDependencies: { $0.preferences = prefs }
     store.exhaustivity = .off
     await store.send(.sessionsResponse(.success([Session(id: exact, messageCount: 3)])))
@@ -434,7 +434,16 @@ struct ServerStorageTests {
 
     // Archived: restore and delete.
     let archived = TestStore(initialState: ArchivedSessionsFeature.State(
-      connection: connection, sessions: rows
+      sources: [ServerID.test, .other].map {
+        ArchivedSessionsFeature.Source(
+          scope: SessionScope(serverID: $0),
+          connection: ServerConnection(
+            serverID: $0, baseURL: TwoServers.url($0), auth: .token("t")
+          ),
+          hasProfiles: false, deleteSupported: true
+        )
+      },
+      sessions: rows
     )) { ArchivedSessionsFeature() } withDependencies: {
       $0.hermesREST.archive = { @Sendable _, _, _, _ in try await Task.never() }
     }
@@ -540,7 +549,7 @@ private struct TwoServers {
       preferences.savePinnedIDs(server, [id])
       preferences.savePinMigration(server, PinMigration(pendingIDs: [id]))
       preferences.saveSeenCounts(server, [id: 1])
-      preferences.saveSelectedProfileID(server, "work")
+      preferences.saveProfilesSupported(server, true)
       preferences.saveLastUsedProfile(server, "work")
       preferences.saveOwnedAgentUpdate(server, owned)
       chats.saveDraft(id, "draft", now)
@@ -559,7 +568,7 @@ private struct TwoServers {
     #expect(preferences.loadPinnedIDs(server) == [])
     #expect(preferences.loadPinMigration(server) == nil)
     #expect(preferences.loadSeenCounts(server) == [:])
-    #expect(preferences.loadSelectedProfileID(server) == nil)
+    #expect(!preferences.loadProfilesSupported(server))
     #expect(preferences.loadLastUsedProfile(server) == nil)
     #expect(preferences.loadOwnedAgentUpdate(server, owned.scope) == nil)
     #expect(chats.loadDraft(id) == nil)
@@ -575,7 +584,7 @@ private struct TwoServers {
     #expect(preferences.loadPinnedIDs(server) == [id])
     #expect(preferences.loadPinMigration(server)?.pendingIDs == [id])
     #expect(preferences.loadSeenCounts(server) == [id: 1])
-    #expect(preferences.loadSelectedProfileID(server) == "work")
+    #expect(preferences.loadProfilesSupported(server))
     #expect(preferences.loadLastUsedProfile(server) == "work")
     #expect(preferences.loadOwnedAgentUpdate(server, owned.scope) == owned)
     #expect(chats.loadDraft(id) == "draft")

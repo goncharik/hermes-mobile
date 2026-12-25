@@ -1,11 +1,12 @@
 # Servers (#63)
 
-Everything the app stores or sends belongs to one server of an ordered list. Today the session list
-still shows one server, the first entry; there is no Add or Remove yet. Settings lists the servers
-and has a page for each (`docs/features/settings.md`, "A server's page"), and a new chat can go to
-any of them ("Where a new chat goes", below). This doc covers the storage and transport under it:
-the list, the identity of a chat, what is per server, the migration of an install that had one
-server, and clearing one server.
+Everything the app stores or sends belongs to one server of an ordered list. The session list shows
+the chats of all of them (`docs/features/session-list.md`, "Every server and profile in one list").
+Settings lists the servers and has a page for each (`docs/features/settings.md`, "A server's page"),
+and a new chat can go to any of them ("Where a new chat goes", below). There is no Add or Remove yet.
+This doc covers the storage and transport under it: the list, the identity of a chat, what is per
+server, launch and sign-in, the migration of an install that had one server, and clearing one
+server.
 
 ## The server list
 
@@ -13,7 +14,9 @@ server, and clearing one server.
 `ServerID`, a name (may be empty) and the address. `ServerConnection` carries the `serverID`, so
 every request says which server it is for.
 
-- **The app runs the first entry.** A sign-in calls `putServerFirst(_:address:)`.
+- **The app runs the first entry.** A sign-in calls `putServerFirst(_:address:)`. "Runs" is what is
+  left for one server: the launch check with one server, push registration, and a push tap for a
+  chat that is not loaded.
 - **One address, one entry.** `serverID(forAddress:)` returns the id of the entry with the same
   address (`Server.isSameAddress`: the case of scheme and host and a trailing slash don't count,
   the port does). A new address gets a new unique id.
@@ -46,8 +49,8 @@ connection and profile. An omitted profile and `default` are the same key (`Prof
   then the exact key replaces it. An exact entry that already exists wins.
 - **A push** names only a session id. It matches the loaded row or the live slot with that id; an
   approval entry for neither keeps the unknown profile. Its tap opens the chat in the chat's own
-  profile, whichever one the list shows by then: the live slot's, else the one this phone stored the
-  chat under (`docs/features/push-notifications.md`, "Which profile a tap opens").
+  profile, whatever the pills show by then: the live slot's or the loaded row's, else the one this
+  phone stored the chat under (`docs/features/push-notifications.md`, "Which profile a tap opens").
 
 So a set that can hold such an entry (`pendingApprovalSessionIDs`, `needsInputSessionIDs`) is read
 with `containsMatch` and changed with `insertMatching` / `removeMatching`, never with `contains`.
@@ -61,14 +64,15 @@ with `containsMatch` and changed with `insertMatching` / `removeMatching`, never
 | Bearer tokens | `BearerTokenStores`: one `BearerTokenStore` each |
 | Pins, pin migration, unread counts | `PreferencesClient`, `hermes.server.<id>.…` |
 | Last used profile (`loadLastUsedProfile`): the last new chat sent there | same |
-| The list's own profile selection (`loadSelectedProfileID`) | same |
+| Whether the server has profiles (`loadProfilesSupported`) | same |
 | Owned agent update | same; its `scope` (server + account) check stays |
 | Snapshots, turn anchors, drafts | `ChatSnapshotStore`; `maxSessions` and `maxDrafts` apply per server |
 
-Either profile name is also the verdict that the server has profiles
-(`SessionListFeature.State.persistedProfilesSupported`); its 404 drops both (`forgetProfiles`).
+A stored last used profile also says that the server has profiles (`knowsProfiles(of:)`); the 404 of
+the profiles request drops both (`forgetProfiles(of:)`).
 
-**Device-wide:** the last used server (`loadLastUsedServer`), swipe action, read aloud, Live Activity
+**Device-wide:** the last used server (`loadLastUsedServer`), the choice of the list's pills
+(`loadSessionFilter`), the order of the pins across all servers (`loadPinOrder`), swipe action, read aloud, Live Activity
 toggles, onboarding tips, app icon, model favorites and collapsed providers, push token, push card
 snooze.
 
@@ -77,9 +81,13 @@ snooze.
 A read has three answers (`KeychainRead`): `.found`, `.notFound`, `.unreadable(status)`. Only
 `.notFound` means signed out. `.unreadable` raises the connection-failed screen; its Retry sends
 `signInReadRequested`, which reads the Keychain again. It never lands on Welcome and deletes
-nothing. The app reads only its own server's item at launch; Settings reads the others' when it opens,
-and a new chat reads its server's when it goes there. Both fill the token store only while that is empty (`restore(…onlyIfEmpty:)`), because the store may
-already hold a newer pair than the Keychain.
+nothing. With several servers there is no such screen: the server's line says "Can't reach", and
+every load reads it again.
+
+With one server, launch reads its item. With several, the list reads all of them before its first
+request (`ListServer.readSignIn`). Settings and a new chat read what they need too. All of them fill
+the token store only while that is empty (`restore(…onlyIfEmpty:)`), because the store may already
+hold a newer pair than the Keychain.
 
 ### Transport
 
@@ -95,6 +103,21 @@ Requests made before a server exists (status probe, provider list, OAuth token e
 **The process-wide cookie jar is retired.** Only `ServerMigration.swift` may name it, to empty it
 once. `URLSession.shared` and a `.default` configuration use that jar silently, so no client may
 use them either.
+
+## Launch and sign-in
+
+- **One server**: launch checks it first. An unreachable server raises the retry screen, a rejected
+  sign-in goes back to onboarding (#62). Nothing about that changed.
+- **Several servers** (`StoredSignIn.several`): the list opens at once, without a check. Each server
+  reports its own problem with a line above the list (`ServerNotice`).
+- **Sign in on that line** opens `ReauthFeature` for that server only (`serverNeedsSignIn` →
+  `raiseReauth`). Its way of signing in is asked first (`signInMethodLoaded`). A chat whose session
+  died opens the same sheet for its own server.
+- **"Not now"** stands in place of "Quit to start" while more than one server is listed
+  (`ReauthFeature.State.canWait`). It closes the sheet and changes nothing.
+- **The same user** goes on (`applySignIn`): the new sign-in replaces the dead one in the list and in
+  a chat on that server. **Another user** starts clean: with several servers only that server's stored
+  data, rows, badge entries and open chat go.
 
 ## Where a new chat goes
 
@@ -124,14 +147,14 @@ the list on iPad. `AppFeature.newChatTarget` is the one place that resolves it.
   that is still loading. So the first chat on a server nothing is known about connects twice: without
   a profile, then in the default one.
 
-**The list has its own selection** (`loadSelectedProfileID`), started once from the last used profile.
-It never writes the last used one and never moves a new chat.
+**The list's pills have their own choice** (`loadSessionFilter`). It never writes the last used pair
+and never moves a new chat.
 
-An open chat can be on another server than the list. So whatever acts on the slot uses the CHAT's
-connection and profile, and whatever the list's server says (the delete verdict, a sign-in) reaches
-the slot only when it is on that server. A token saved on a server's page reaches the open chat of
-that server like a sign-in by the same user: a chat that is not connected dials again with it, a
-connected one keeps its socket and uses it for the next dial.
+An open chat can be on any server, also on one the pills hide. So whatever acts on the slot uses the
+CHAT's connection and profile, and what a server says (the delete verdict, a sign-in) reaches the slot
+only when it is on that server. A token saved on a server's page reaches the open chat of that server
+like a sign-in by the same user: a chat that is not connected dials again with it, a connected one
+keeps its socket and uses it for the next dial.
 
 ## Migration
 
@@ -185,6 +208,8 @@ compares `wipeCount(server)`, which a wipe of that server and `wipeAll` both rai
   clearing, unknown profiles).
 - `NewChatTargetTests`: where a new chat goes, the menus, the switch, the fallbacks.
   `AppLayoutTests.testSwitchingANewChatKeepsItsComposer`: the screen stays.
+- `MergedSessionListTests`: the whole app over two servers with two profiles each (the merge, the
+  pills, a failing and a silent server, row actions, launch, the Live Activity).
 - `ServerPageFeatureTests`: a page of one server while the app runs another.
 - `ServerTestSupport.swift` (both test targets): one-server shorthands. There a bare string is a
   chat on the server `.test` in the `default` profile; spell the server or profile out when a test

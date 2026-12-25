@@ -293,7 +293,7 @@ struct ChatMenuArchiveDeleteTests {
       initialState: AppFeature.State(
         home: SessionListFeature.State(
           connection: connection,
-          selectedProfileName: "default",
+          filter: SessionFilter(serverID: .test, profileName: "default"),
           profilesSupported: true
         ),
         liveChat: savedChat(profile: "work")

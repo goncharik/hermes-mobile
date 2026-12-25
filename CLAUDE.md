@@ -46,14 +46,17 @@ bullets below are the compressed rules.
 - **Storage and transport are per server (#63)**: `PreferencesClient` keeps an ordered `[Server]`,
   the app runs the FIRST entry, `ServerConnection` carries its `serverID`. Keychain item, cookie
   jar + `URLSession` (`ServerTransports`), `BearerTokenStore`, pins, seen counts, last used profile,
-  the list's profile selection, owned update, snapshots and drafts belong to one server; the other
-  prefs (last used server included) are device-wide.
+  profiles verdict, owned update, snapshots and drafts belong to one server; the other prefs (last
+  used server, the pills' choice and the pin order included) are device-wide.
+- **Launch**: one server is checked first (#62, retry screen / onboarding); with several the list
+  opens at once and each server reports its own problem in one line. `ReauthFeature` signs in on one
+  server; with several its Quit is "Not now", and another user clears only that server's data.
 - **A new chat starts on the server + profile of the last new chat SENT**, resolved only by
   `AppFeature.newChatTarget` and written only by `rememberNewChat` (first message landed) — never by
   a menu choice or the list. The hero's menus replace the unsent chat (`switchNewChat` →
   `teardownSlot` → `.switchLiveChat`: text + attachments kept, picked model dropped, same view),
-  off unless `canSwitchNewChat`. The open chat can be on ANOTHER server than the list: act on the
-  slot with the chat's own connection + profile.
+  off unless `canSwitchNewChat`. The open chat can be on ANY server, also one the pills hide: act on
+  the slot with the chat's own connection + profile.
 - **A chat is a `ChatID` (server + profile + session id), a cron job a `CronJobID`** — never key
   state or storage by a bare session id; that is for the wire only. Omitted profile = `default`;
   `.unknown` (migrated data, a push) matches by server + session until the exact key replaces it,
@@ -114,7 +117,7 @@ bullets below are the compressed rules.
   detail, the path stays empty, and the chat is never detached (no pop/turn-end teardown).
   Regular never shows a blank detail — every seat comes from `detailRefill`; narrowing drops
   an `isPristineNewChat` seat instead of pushing it. The seat is on the last used server + profile
-  and never follows the list's selection (#63). A regular fill dials its chat from the reducer AND
+  and never follows the list's pills (#63). A regular fill dials its chat from the reducer AND
   bumps `slotGeneration`, which the detail view is `.id`-keyed on so nothing leaks between
   sessions. Sidebar highlight is a plain optional (`highlightedSessionID`), never
   `List(selection:)`. Details: `docs/features/ipad-layout.md`.
@@ -316,6 +319,14 @@ bullets below are the compressed rules.
 
 ## Session list
 
+- **One list over every server and profile (#63)**, narrowed by the server + profile pills
+  (`SessionFilter`, on the phone only). A load ALWAYS covers everything (widgets, Live Activity and
+  badge need it), one effect per `SessionScope` whose answer replaces only its own rows; the poll
+  skips a scope that has not answered; only a search asks just what the pills show. Capabilities and
+  problems are per server (`ListServer`). **Every row action takes connection + wire profile from the
+  row's own id** — there is no selected profile. A server that fails keeps its loaded rows and gets
+  one line above the list; `loadError` is only for refused changes. Merge, filter and grouping are
+  pure (`Models/SessionScope.swift`). Details: `docs/features/session-list.md`.
 - **Working glow is event-driven** (`ChatFeature.Delegate.runningChanged`); the poll is
   only a backstop, and a cached running-guess must never start a glow on its own.
 - **`ChatSnapshotClient` (GRDB)**: snapshots + turn anchors are a NON-AUTHORITATIVE cache
@@ -324,10 +335,12 @@ bullets below are the compressed rules.
   `.background`), wiped on logout, and one server's part when another user signs in there; behind
   the client boundary (no reactive `@FetchAll`). Details: `docs/architecture.md`.
 - **Persistence**: secrets → `KeychainClient`; non-secret prefs (servers, seen counts, pins,
-  swipe default, read-aloud toggle, profile, model-picker favorites/collapsed providers,
+  pin order, the pills' choice, swipe default, read-aloud toggle, last used server/profile,
+  model-picker favorites/collapsed providers,
   push-card snooze, tips dismissal) → `PreferencesClient`. Clients over `@Shared` for test
   isolation; both have `.inMemory()`. **Logout must clear every prefs entry.**
-- **Pin membership syncs with the server; pin order stays device-local.** Details in
+- **Pin membership syncs with each pin's own server; the one order across servers stays
+  device-local.** Details in
   `docs/features/session-list.md`.
 - **Archive, rename, and delete are server-side**, optimistic with rollback (list → REST
   `PATCH`/`DELETE`; chat rename → `session.title`). Every session `PATCH`/`DELETE` goes
@@ -338,14 +351,14 @@ bullets below are the compressed rules.
   `deleteSupported` flip on 404 **or 405** (older agents serve the path for
   `PATCH`/`GET`) — silent, mirrored both ways with the archived sheet; the swipe-default
   pref (`SessionSwipeAction`, logout-cleared) clamps to Archive via
-  `effectiveSwipeAction` when unsupported. Slot delete tears down with
+  `effectiveSwipeAction(for:)` when the row's server can't. Slot delete tears down with
   `teardownSlot(flushSnapshot: false)` + snapshot wipe (flush would re-save it); archive
   and delete both refill the regular-width detail (`thenFill: detailRefill`); the
   approval-badge entry clears only on the CONFIRMED delete (`sessionDeleteSucceeded`).
   Archived-sheet delete is immediate — no confirmation (deliberate) — and its DELETE
   round-trip runs in the parent list (a presented sheet's effects die on dismissal).
-  A destructive success restarts (not bare-cancels) a pending fetch; a failure after a
-  profile switch drops the rollback re-insert. Details: `docs/features/session-list.md`.
+  A destructive success restarts (not bare-cancels) a pending fetch, and so does a failure whose
+  start stopped one; a failure after a query change drops the rollback re-insert. Details: `docs/features/session-list.md`.
 - **Chat ⋯ menu Archive/Delete**: rules in `docs/features/session-list.md`.
 - **Date sections, inbox cards, cron jobs, and branch nesting are display-only** over one
   array fetched as TWO source slices (interactive + cron, never one shared page — cron runs
@@ -411,11 +424,11 @@ bullets below are the compressed rules.
   different session → replace slot + SET the path (single new marker in compact, empty in
   regular; never stack). Cold-launch taps replay through this same path. A push names no profile:
   the slot, a loaded row, then the profile the phone stored the chat under
-  (`ChatSnapshotClient.storedProfile`) decide, else the list's. A session not found there is asked
-  for in the list's profile (`fallbackProfileName`), then shows that and never becomes a new chat
-  (`isOpenedByID`); a missing profile (`isProfileNotFound`, never part of `isSessionNotFound`) counts
-  as not found there. The next tap looks it up again, and its pushes are not silenced
-  (`wasNotFound`).
+  (`ChatSnapshotClient.storedProfile`) decide, else the pills' choice, else the last new chat's. A
+  session not found there is asked for in one more profile (`fallbackProfileName`), then shows that
+  and never becomes a new chat (`isOpenedByID`); a missing profile (`isProfileNotFound`, never part
+  of `isSessionNotFound`) counts as not found there. The next tap looks it up again, and its pushes
+  are not silenced (`wasNotFound`).
 - **App Intents and quick actions (#93) only route** (quick actions = dynamic shortcut items
   set via `QuickActionsClient` only while signed in, routed by `QuickActionSceneDelegate`; App
   Shortcuts never reach the long-press menu): `LaunchIntentBridge` → `launchIntentReceived` → the
@@ -436,8 +449,8 @@ bullets below are the compressed rules.
 
 ## Multi-profile
 
-- Device-local with per-call scoping: the list's selected profile *name* persists per
-  server in `PreferencesClient` (new chats use the last used one instead, "Servers"); never `POST /api/profiles/active` (mutates the server default
+- Device-local with per-call scoping: the list shows every profile, a pill narrows it, and new chats
+  use the last used one ("Servers"); never `POST /api/profiles/active` (mutates the server default
   for all clients). Thread the literal name (incl. `"default"`) into `session.create`, every
   session-scoped gateway RPC and session-scoped REST when the profiles API exists, else omit
   it — omitted = the server's LAUNCH profile, not `"default"` (#114). Every session-scoped RPC
@@ -446,7 +459,9 @@ bullets below are the compressed rules.
   (`profileScopedMethods`; `session.mutate` included, as the host routes on it before its contract
   check (r71); Hermes rejects unknown keys elsewhere, so never the legacy
   `clarify`/`sudo`/`secret.respond`). Search is scoped too (as on desktop).
-  Add-profile is create-then-PUT-soul; selector capability-gated; no per-profile color.
+  Add-profile (pill menu or a server's page; a Server row with several servers) is
+  create-then-PUT-soul; rename/delete only on the server's page; the profile pill hides only when no
+  server has profiles; no per-profile color.
   Profile comparison and the persisted capability verdict: `docs/architecture.md`.
 
 ## Testing (required for every change)

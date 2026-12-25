@@ -32,8 +32,8 @@ public struct ChatFeature {
     static let pageSize = 50
 
     public var connection: ServerConnection
-    /// The profile this chat is scoped to, seeded from `SessionListFeature.State
-    /// .scopedProfileName`: the literal selected name (including `"default"`, #114) whenever
+    /// The profile this chat is scoped to, the one of its row (`ListServer.wireProfile`) or of a
+    /// new chat's target: the literal name (including `"default"`, #114) whenever
     /// the agent has the profiles API, threaded verbatim into `session.create` and every
     /// session-scoped RPC (#212) — each built by `GatewayParams.session`, which adds `profile`
     /// only on methods whose Hermes contract declares it (incl. the #17 heal's resume and replay,
@@ -774,8 +774,8 @@ public struct ChatFeature {
     /// session in the chat's place, and the chat is not cached under that profile. Set by
     /// `AppFeature`.
     var isOpenedByID = false
-    /// With `isOpenedByID`: the list's profile, asked when `profileName` does not have the session
-    /// (the profile was renamed on another device). Set by `AppFeature`; `nil` = the same one.
+    /// With `isOpenedByID`: the profile asked next when `profileName` does not have the session (it
+    /// was renamed on another device). Set by `AppFeature`; `nil` = there is no other one to ask.
     var fallbackProfileName: String?
     /// The last hydrate of a chat opened by id found no session in any profile asked. The next tap
     /// then looks the session up again instead of matching this chat (`AppFeature`).
@@ -5312,9 +5312,9 @@ public struct ChatFeature {
     .cancellable(id: CancelID.hydrate, cancelInFlight: true)
   }
 
-  /// `hydrate` once more, in the list's profile, for a chat opened by id that its own profile does
-  /// not have. A distinct action, so a not-found there ends the search instead of looping. Shares
-  /// `CancelID.hydrate`, like the branch probe below.
+  /// `hydrate` once more, in `fallbackProfileName`, for a chat opened by id that its own profile
+  /// does not have. A distinct action, so a not-found there ends the search instead of looping.
+  /// Shares `CancelID.hydrate`, like the branch probe below.
   private func hydrateInFallbackProfile(sessionID: String, profileName: String) -> Effect<Action> {
     .run { [gateway] send in
       let params = GatewayParams.session(
@@ -5864,10 +5864,10 @@ public struct ChatFeature {
       state.hasReplayedBranchSeed = true
       return replayBranchSeed(seed, profile: state.profileName)
     }
-    // A push or widget tap named this session and the server never had it here, nor in the list's
-    // profile (`fallbackProfileName`): it was deleted, or it lives in another profile. A new
-    // session in its place would only hide that. The socket is fine, so the chat stays connected
-    // without a session (nothing can be sent), and the next foreground asks again.
+    // A push or widget tap named this session and the server never had it here, nor in
+    // `fallbackProfileName`: it was deleted, or it lives in another profile. A new session in its
+    // place would only hide that. The socket is fine, so the chat stays connected without a session
+    // (nothing can be sent), and the next foreground asks again.
     if Self.isNotFoundByID(error, state) {
       state.status = .ready
       state.liveSessionID = nil

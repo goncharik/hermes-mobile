@@ -19,7 +19,9 @@ struct SettingsFeatureTests {
     preferences.savePinnedIDs(["s1"])
     preferences.saveSeenCounts(["s1": 4])
     preferences.saveDefaultSessionSwipeAction(.delete)
-    preferences.saveSelectedProfileID("staging")
+    preferences.saveProfilesSupported(.other, true)
+    preferences.saveSessionFilter(SessionFilter(serverID: .other, profileName: "staging"))
+    preferences.savePinOrder(["s1"])
     preferences.savePinMigration(.test,PinMigration(pendingIDs: ["legacy"]))
     preferences.savePinMigration(.other,PinMigration(pendingIDs: []))
     preferences.saveAutoSpeakReplies(true)
@@ -44,7 +46,9 @@ struct SettingsFeatureTests {
     #expect(preferences.loadPinnedIDs() == []) // pins are per-server — cleared on logout
     #expect(preferences.loadSeenCounts() == [:]) // unread state cleared too
     #expect(preferences.loadDefaultSessionSwipeAction() == .archive) // swipe pref reset on logout
-    #expect(preferences.loadSelectedProfileID() == nil) // selected profile cleared on logout
+    #expect(!preferences.loadProfilesSupported(.other))
+    #expect(preferences.loadSessionFilter() == .all) // the pills' choice cleared on logout
+    #expect(preferences.loadPinOrder() == [])
     #expect(preferences.loadPinMigration(.test) == nil)
     #expect(preferences.loadPinMigration(.other) == nil)
     #expect(preferences.loadAutoSpeakReplies() == false) // read-aloud toggle off after logout

@@ -53,10 +53,10 @@ struct ServerPageFeatureTests {
     preferences: PreferencesClient, snapshots: ChatSnapshotClient = .inMemory(),
     _ prepare: @escaping (inout DependencyValues) -> Void
   ) -> StoreOf<AppFeature> {
-    var home = SessionListFeature.State(connection: connection)
+    var home = SessionListFeature.State(connection: connection, servers: servers)
     home.profilesSupported = true
     home.profiles = [Profile(name: "default", isDefault: true), Profile(name: "work")]
-    home.selectedProfileName = "work"
+    home.filter = SessionFilter(serverID: .test, profileName: "work")
     let store = Store(initialState: AppFeature.State(home: home)) {
       AppFeature()
     } withDependencies: {
@@ -548,8 +548,8 @@ struct ServerPageFeatureTests {
   @Test(arguments: [true, false])
   func aSignInTouchesOnlyThePagesServer(sameUser: Bool) async {
     let preferences = storedPreferences()
-    preferences.saveSelectedProfileID(.other, "work")
-    preferences.saveSelectedProfileID(.test, "work")
+    preferences.saveLastUsedProfile(.other, "work")
+    preferences.saveLastUsedProfile(.test, "work")
     let store = appStore(preferences: preferences) { _ in }
     open(.other, in: store)
     let signedIn = ServerConnection(
@@ -562,9 +562,9 @@ struct ServerPageFeatureTests {
     #expect(openPage(store)?.signIn == nil)
     #expect(openPage(store)?.info.connection == signedIn)
     await waitUntil {
-      (preferences.loadSelectedProfileID(.other) == "work") == sameUser
+      (preferences.loadLastUsedProfile(.other) == "work") == sameUser
     }
-    #expect(preferences.loadSelectedProfileID(.test) == "work")
+    #expect(preferences.loadLastUsedProfile(.test) == "work")
     #expect(store.home?.connection == connection)
     #expect(preferences.loadServers().map(\.id) == [.test, .other])
   }
@@ -594,7 +594,7 @@ struct ServerPageFeatureTests {
     await waitUntil { openPage(store)?.profiles.map(\.name) == ["default"] }
 
     send(.addProfileTapped, in: store)
-    #expect(openPage(store)?.addProfile?.connection.serverID == server)
+    #expect(openPage(store)?.addProfile?.serverID == server)
     send(.addProfile(.presented(.binding(.set(\.name, "job")))), in: store)
     send(.addProfile(.presented(.createTapped)), in: store)
     await waitUntil { openPage(store)?.profiles.map(\.name) == ["default", "job"] }
@@ -680,7 +680,7 @@ struct ServerPageFeatureTests {
     }
     let untouched: ServerID = server == .test ? .other : .test
     #expect(draft(untouched, "work") == untouched.rawValue)
-    #expect(store.home?.selectedProfileName == (confirmed && server == .test ? "office" : "work"))
+    #expect(store.home?.filter.profileName == (confirmed && server == .test ? "office" : "work"))
   }
 
   @Test func profilesAreHiddenWithoutSupport() async {

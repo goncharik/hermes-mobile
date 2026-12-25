@@ -37,7 +37,7 @@ extension RESTTransportSuite {
       let initial = SessionListFeature.State(
         connection: connection, sessions: [row], searchQuery: "find",
         seenCounts: [a: 0], pinnedIDs: original,
-        selectedProfileName: profile, profilesSupported: true, cronJobsSupported: false
+        profiles: [Profile(name: profile)], profilesSupported: true, cronJobsSupported: false
       )
       // A checkpoint proves that this server previously returned a capable list.
       prefs.savePinMigration(initial.connection.serverID, PinMigration(pendingIDs: []))
@@ -132,11 +132,11 @@ struct SessionListFeatureTests {
     let clock = TestClock()
     let store = TestStore(initialState: SessionListFeature.State(
       connection: connection, sessions: [Session(id: "a")],
-      selectedProfileName: "work", profilesSupported: true
+      profilesSupported: true
     )) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
       $0.hermesREST.setPinned = { @Sendable _, id, pinned, profile in
-        #expect(id == "a" && pinned && profile == "work")
+        #expect(id == "a" && pinned && profile == "default")
         try await clock.sleep(for: .seconds(1))
       }
     }
@@ -145,7 +145,7 @@ struct SessionListFeatureTests {
     await store.send(.sessionsResponse(.success([Session(id: "a", pinned: false)]))) {
       $0.sessions = [Session(id: "a", pinned: false)]
       $0.seenCounts = ["a": 0]
-      $0.pinMutations["a"] = .init(pinned: true, previousIndex: 0, profileName: "work")
+      $0.pinMutations["a"] = .init(pinned: true, previousIndex: 0, profileName: "default")
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
     #expect(prefs.loadPinMigration(store.state.connection.serverID)?.pendingIDs == ["a"])
@@ -197,13 +197,13 @@ struct SessionListFeatureTests {
     let clock = TestClock()
     let initial = SessionListFeature.State(
       connection: connection, pinnedIDs: prefs.loadPinnedIDs(),
-      selectedProfileName: "work", profilesSupported: true
+      profilesSupported: true
     )
     let store = TestStore(initialState: initial) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
       $0.hermesREST.setPinned = { @Sendable received, id, pinned, profile in
         #expect(received == connection)
-        #expect(pinned && profile == "work")
+        #expect(pinned && profile == "default")
         try await clock.sleep(for: .seconds(id == "a" ? 1 : 2))
         writes.withValue { $0.append(id) }
       }
@@ -217,10 +217,10 @@ struct SessionListFeatureTests {
       $0.seenCounts = ["a": 0, "b": 0, "legacy": 0, "desktop": 0]
       $0.pinnedIDs = ["b", "a", "absent", "legacy", "desktop"]
       $0.pinMutations["a"] = .init(
-        pinned: true, previousIndex: 1, profileName: "work"
+        pinned: true, previousIndex: 1, profileName: "default"
       )
       $0.pinMutations["b"] = .init(
-        pinned: true, previousIndex: 0, profileName: "work"
+        pinned: true, previousIndex: 0, profileName: "default"
       )
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
@@ -297,11 +297,11 @@ struct SessionListFeatureTests {
     func launch(fails: Bool) -> TestStoreOf<SessionListFeature> {
       TestStore(initialState: SessionListFeature.State(
         connection: connection, seenCounts: prefs.loadSeenCounts(), pinnedIDs: prefs.loadPinnedIDs(),
-        selectedProfileName: "work", profilesSupported: true
+        profilesSupported: true
       )) { SessionListFeature() } withDependencies: {
         $0.preferences = .live(defaults: UserDefaults(suiteName: suite)!)
         $0.hermesREST.setPinned = { @Sendable _, id, pinned, profile in
-          #expect(id == "a" && pinned && profile == "work")
+          #expect(id == "a" && pinned && profile == "default")
           writes.withValue { $0 += 1 }
           try await clock.sleep(for: .seconds(1))
           if fails { throw RESTError.unreachable }
@@ -313,7 +313,7 @@ struct SessionListFeatureTests {
     await first.send(.sessionsResponse(.success([Session(id: "a", pinned: false)]))) {
       $0.sessions = [Session(id: "a", pinned: false)]
       $0.seenCounts = ["a": 0]
-      $0.pinMutations["a"] = .init(pinned: true, previousIndex: 0, profileName: "work")
+      $0.pinMutations["a"] = .init(pinned: true, previousIndex: 0, profileName: "default")
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
     #expect(prefs.loadPinMigration(server)?.pendingIDs == ["a", "off-page"])
@@ -327,7 +327,7 @@ struct SessionListFeatureTests {
     let second = launch(fails: false)
     await second.send(.sessionsResponse(.success([Session(id: "a", pinned: false)]))) {
       $0.sessions = [Session(id: "a", pinned: false)]
-      $0.pinMutations["a"] = .init(pinned: true, previousIndex: 0, profileName: "work")
+      $0.pinMutations["a"] = .init(pinned: true, previousIndex: 0, profileName: "default")
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
     #expect(prefs.loadPinMigration(server)?.pendingIDs == ["a", "off-page"])
@@ -425,11 +425,11 @@ struct SessionListFeatureTests {
     func launch() -> TestStoreOf<SessionListFeature> {
       TestStore(initialState: SessionListFeature.State(
         connection: connection, seenCounts: prefs.loadSeenCounts(),
-        pinnedIDs: prefs.loadPinnedIDs(), selectedProfileName: "work", profilesSupported: true
+        pinnedIDs: prefs.loadPinnedIDs(), profilesSupported: true
       )) { SessionListFeature() } withDependencies: {
         $0.preferences = .live(defaults: UserDefaults(suiteName: suite)!)
         $0.hermesREST.setPinned = { @Sendable _, id, pinned, profile in
-          #expect(pinned && profile == "work")
+          #expect(pinned && profile == "default")
           writes.withValue { $0.append(id) }
         }
       }
@@ -449,7 +449,7 @@ struct SessionListFeatureTests {
       $0.seenCounts["later"] = 0
       $0.seenCounts["nil-row"] = 0
       $0.pinMutations["later"] = .init(
-        pinned: true, previousIndex: 0, profileName: "work"
+        pinned: true, previousIndex: 0, profileName: "default"
       )
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
@@ -469,41 +469,30 @@ struct SessionListFeatureTests {
 
   @Test func pendingMigrationFollowsIDsAcrossProfiles() async {
     let prefs = PreferencesClient.inMemory()
-    prefs.savePinnedIDs(["work-pin", "default-pin", "off-page"])
+    let workPin = ChatID.test("work-pin", profile: "work")
+    prefs.savePinnedIDs([workPin, "default-pin", "off-page"])
     let writes = LockIsolated<[String]>([])
     let clock = TestClock()
     let store = TestStore(initialState: SessionListFeature.State(
       connection: connection, pinnedIDs: prefs.loadPinnedIDs(),
-      selectedProfileName: "work", profilesSupported: true, cronJobsSupported: false
+      profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
+      profilesSupported: true, cronJobsSupported: false
     )) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
-      $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesProfiles.sessions = { @Sendable _, profile, _, _, _, _, source in
-        guard source == .interactive else { return [] }
-        #expect(profile == "default")
-        return [Session(id: "default-pin", pinned: false)]
-      }
       $0.hermesREST.setPinned = { @Sendable _, id, pinned, profile in
         #expect(pinned)
         writes.withValue { $0.append("\(profile ?? "nil"):\(id)") }
         try await clock.sleep(for: .seconds(1))
       }
     }
-    await store.send(.sessionsResponse(.success([Session(id: "work-pin", pinned: true)]))) {
-      $0.sessions = [Session(id: "work-pin", pinned: true)]
-      $0.seenCounts = ["work-pin": 0]
+    await store.send(.sessionsResponse(.success([Session(id: workPin, pinned: true)]))) {
+      $0.sessions = [Session(id: workPin, pinned: true)]
+      $0.seenCounts = [workPin: 0]
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
     #expect(prefs.loadPinMigration(store.state.connection.serverID)?.pendingIDs == ["default-pin", "off-page"])
-    await store.send(.selectProfile(name: "default")) {
-      $0.selectedProfileName = "default"
-      $0.sessions = []
-      $0.isLoading = true
-      $0.statusSessions = nil
-    }
-    await store.receive(\.sessionsResponse.success) {
-      $0.isLoading = false
-      $0.sessions = [Session(id: "default-pin", pinned: false)]
+    await store.send(.sessionsResponse(.success([Session(id: "default-pin", pinned: false)]))) {
+      $0.sessions = [Session(id: workPin, pinned: true), Session(id: "default-pin", pinned: false)]
       $0.seenCounts["default-pin"] = 0
       $0.pinMutations["default-pin"] = .init(pinned: true, previousIndex: 1, profileName: "default")
       if !$0.isSearching { $0.statusSessions = $0.sessions }
@@ -513,30 +502,26 @@ struct SessionListFeatureTests {
     await store.receive(\.pinMigrationFinished) { $0.pinMutations = [:] }
     await store.finish()
     #expect(writes.value == ["default:default-pin"])
-    #expect(prefs.loadPinnedIDs() == ["work-pin", "default-pin", "off-page"])
+    #expect(prefs.loadPinnedIDs() == [workPin, "default-pin", "off-page"])
     #expect(prefs.loadPinMigration(store.state.connection.serverID)?.pendingIDs == ["off-page"])
   }
 
-  @Test func pinMigrationProfileSwitchPreservesRows() async {
+  @Test func pinMigrationInOneProfileLeavesTheOthersRows() async {
     let prefs = PreferencesClient.inMemory()
     prefs.savePinnedIDs(["a"])
     let clock = TestClock()
     let writes = LockIsolated(0)
     let state = SessionListFeature.State(
-      connection: connection, pinnedIDs: ["a"], profilesSupported: true, cronJobsSupported: false
+      connection: connection, pinnedIDs: ["a"],
+      profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
+      profilesSupported: true, cronJobsSupported: false
     )
     let store = TestStore(initialState: state) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
-      $0.date = .constant(now)
       $0.hermesREST.setPinned = { @Sendable _, id, pinned, profile in
         #expect(id == "a" && pinned && profile == "default")
         writes.withValue { $0 += 1 }
         try await clock.sleep(for: .seconds(1))
-      }
-      $0.hermesProfiles.sessions = { @Sendable _, profile, _, _, _, _, source in
-        guard source == .interactive else { return [] }
-        #expect(profile == "work")
-        return [Session(id: "work-row", pinned: true)]
       }
     }
 
@@ -550,29 +535,20 @@ struct SessionListFeatureTests {
     }
     await store.send(.sessionsResponse(.success([Session(id: "a", pinned: false)])))
     #expect(store.state.pinnedIDs == ["a"])
-    await store.send(.selectProfile(name: "work")) {
-      $0.selectedProfileName = "work"
-      $0.sessions = []
-      $0.now = now
-      $0.isLoading = true
-      $0.statusSessions = nil
-    }
-    // The old rows are cleared before the replacement scoped response arrives.
-    #expect(store.state.sessions.isEmpty)
-    await store.receive(\.sessionsResponse.success) {
-      $0.isLoading = false
-      $0.sessions = [Session(id: "work-row", pinned: true)]
-      $0.seenCounts["work-row"] = 0
-      $0.pinnedIDs = ["a", "work-row"]
+    let workRow = ChatID.test("work-row", profile: "work")
+    await store.send(.sessionsResponse(.success([Session(id: workRow, pinned: true)]))) {
+      $0.sessions = [Session(id: "a", pinned: false), Session(id: workRow, pinned: true)]
+      $0.seenCounts[workRow] = 0
+      $0.pinnedIDs = ["a", workRow]
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
-    #expect(store.state.pinnedIDs == ["a", "work-row"])
+    #expect(store.state.pinnedIDs == ["a", workRow])
     await clock.advance(by: .seconds(1))
     await store.receive(\.pinMigrationFinished) { $0.pinMutations = [:] }
     #expect(writes.value == 1) // repeated list while pending cannot duplicate the PATCH
-    #expect(store.state.sessions.ids.elements == ["work-row"])
-    #expect(store.state.pinnedIDs == ["a", "work-row"])
-    #expect(prefs.loadPinnedIDs() == ["a", "work-row"])
+    #expect(store.state.sessions.ids.elements == ["a", workRow])
+    #expect(store.state.pinnedIDs == ["a", workRow])
+    #expect(prefs.loadPinnedIDs() == ["a", workRow])
     await store.finish()
   }
 
@@ -607,7 +583,7 @@ struct SessionListFeatureTests {
     let migration = PinMigration(pendingIDs: mismatch == "retired-id" ? [] : ["a"])
     var state = SessionListFeature.State(
       connection: connection, sessions: [Session(id: "new-row")], pinnedIDs: ["newer"],
-      selectedProfileName: "work", profilesSupported: true
+      profilesSupported: true
     )
     if mismatch != "no-mutation" {
       state.pinMutations["a"] = .init(
@@ -686,7 +662,7 @@ struct SessionListFeatureTests {
     await store.receive(\.profilesResponse.failure)
     await store.receive(\.sessionsResponse.failure) {
       $0.isLoading = false
-      $0.loadError = RESTError.unreachable.message
+      $0.loadProblem = .cannotConnect
     }
     await store.receive(\.cronJobsResponse.failure) {
       $0.cronJobsSupported = false
@@ -844,19 +820,20 @@ struct SessionListFeatureTests {
     }
     await store.send(\.binding.searchQuery, "failed") { $0.searchQuery = "failed" }
     await clock.advance(by: .milliseconds(300))
+    // The server gets its line above the list; the next answer takes it away.
     await store.receive(\.sessionsResponse.failure) {
-      $0.loadError = RESTError.unreachable.message
+      $0.loadProblem = .cannotConnect
     }
     await store.send(\.binding.searchQuery, "replacement") {
       $0.searchQuery = "replacement"
-      $0.loadError = nil
     }
     await clock.advance(by: .milliseconds(300))
     await store.receive(\.sessionsResponse.success) {
       $0.sessions = [Session(id: "result", preview: "replacement")]
       $0.seenCounts = ["result": 0]
+      $0.loadProblem = nil
     }
-    #expect(store.state.loadError == nil)
+    #expect(store.state.serverNotices.isEmpty)
     await store.finish()
   }
 
@@ -967,38 +944,31 @@ struct SessionListFeatureTests {
   @Test func profilesResponseWithDuplicateNamesDedupesKeepingFirst() async {
     let prefs = PreferencesClient.inMemory()
     let store = TestStore(
-      initialState: SessionListFeature.State(connection: connection, selectedProfileName: "work")
+      initialState: SessionListFeature.State(connection: connection, cronJobsSupported: false)
     ) {
       SessionListFeature()
     } withDependencies: {
       $0.date = .constant(now)
       $0.preferences = prefs
-      $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
     }
+    store.exhaustivity = .off
 
     let duplicated = [
       Profile(name: "default", isDefault: true),
       Profile(name: "work", model: "first"),
       Profile(name: "work", model: "second"),
     ]
-    await store.send(.profilesResponse(.success(duplicated))) {
-      $0.profilesSupported = true
-      $0.profiles = [Profile(name: "default", isDefault: true), Profile(name: "work", model: "first")]
-      $0.now = self.now
-      $0.isLoading = true
+    // The probe on opening, and the one after a created profile.
+    for _ in 1...2 {
+      await store.send(.profilesResponse(.success(duplicated))) {
+        $0.profilesSupported = true
+        $0.profiles = [Profile(name: "default", isDefault: true), Profile(name: "work", model: "first")]
+      }
+      await store.receive(\.sessionsResponse.success)
+      await store.receive(\.sessionsResponse.success) { $0.isLoading = false }
     }
-    await store.receive(\.sessionsResponse.success) {
-      $0.statusSessions = []
-    }
-    await store.receive(\.cronJobsResponse.failure) {
-      $0.isLoading = false
-      $0.cronJobsSupported = false
-    }
-
-    await store.send(.profilesRefreshed(duplicated))
-    #expect(store.state.profiles.map(\.id) == ["default", "work"])
-    #expect(store.state.profiles[id: "work"]?.model == "first")
+    await store.finish()
   }
 
   @Test func tappingSessionEmitsOpenDelegateAndMarksSeen() async {
@@ -1037,7 +1007,7 @@ struct SessionListFeatureTests {
     let prefs = PreferencesClient.inMemory()
     let initial = SessionListFeature.State(
       connection: connection, searchQuery: "find", seenCounts: ["a": 0],
-      selectedProfileName: "work", profilesSupported: true, cronJobsSupported: false
+      profilesSupported: true, cronJobsSupported: false
     )
     let store = TestStore(initialState: initial) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
@@ -1072,19 +1042,20 @@ struct SessionListFeatureTests {
   @Test(arguments: [true, false], ["default", "work"])
   func searchIgnoresMembershipEvenWithKnownCapability(serverPinned: Bool, profile: String) async {
     let prefs = PreferencesClient.inMemory()
-    let original: [ChatID] = serverPinned ? ["keep", "legacy"] : ["keep", "legacy", "a"]
+    let a = ChatID.test("a", profile: profile)
+    let original: [ChatID] = serverPinned ? ["keep", "legacy"] : ["keep", "legacy", a]
     prefs.savePinnedIDs(original)
     let initial = SessionListFeature.State(
-      connection: connection, searchQuery: "find", seenCounts: ["a": 0],
-      pinnedIDs: original, selectedProfileName: profile, profilesSupported: true
+      connection: connection, searchQuery: "find", seenCounts: [a: 0],
+      pinnedIDs: original, profiles: [Profile(name: profile)], profilesSupported: true
     )
     let migration = PinMigration(pendingIDs: original)
     prefs.savePinMigration(initial.connection.serverID, migration)
     let store = TestStore(initialState: initial) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
     }
-    await store.send(.sessionsResponse(.success([Session(id: "a", pinned: serverPinned)]))) {
-      $0.sessions = [Session(id: "a", pinned: serverPinned)]
+    await store.send(.sessionsResponse(.success([Session(id: a, pinned: serverPinned)]))) {
+      $0.sessions = [Session(id: a, pinned: serverPinned)]
     }
     await store.finish()
     #expect(store.state.pinnedIDs == original)
@@ -1100,7 +1071,7 @@ struct SessionListFeatureTests {
     prefs.savePinnedIDs(original)
     let initial = SessionListFeature.State(
       connection: connection, searchQuery: "find", seenCounts: ["a": 0],
-      pinnedIDs: original, selectedProfileName: "work", profilesSupported: true
+      pinnedIDs: original, profilesSupported: true
     )
     let migration = PinMigration(pendingIDs: ["a", "legacy"])
     prefs.savePinMigration(initial.connection.serverID, migration)
@@ -1123,13 +1094,13 @@ struct SessionListFeatureTests {
     prefs.savePinnedIDs(original)
     var initial = SessionListFeature.State(
       connection: connection, searchQuery: "find", seenCounts: ["a": 0, "legacy": 0, "other": 0],
-      pinnedIDs: original, selectedProfileName: "work", profilesSupported: true
+      pinnedIDs: original, profilesSupported: true
     )
     switch operation {
     case "pin", "other-profile-pin":
       initial.pinMutations["a"] = .init(
         pinned: !serverPinned, previousIndex: nil,
-        profileName: operation == "pin" ? "work" : "default"
+        profileName: operation == "pin" ? "default" : "work"
       )
     case "archive": initial.archivingIDs = ["a"]
     case "delete": initial.deletingIDs = ["a"]
@@ -1168,7 +1139,7 @@ struct SessionListFeatureTests {
       connection: connection,
       sessions: IdentifiedArray(uniqueElements: [Session(id: "a")] + (mixed ? [Session(id: "explicit", pinned: false)] : [])),
       searchQuery: context.hasSuffix("search") ? "find" : "",
-      pinnedIDs: original, selectedProfileName: legacy ? "default" : "work", profilesSupported: !legacy
+      pinnedIDs: original, profilesSupported: !legacy
     )
 
     let writes = LockIsolated(0)
@@ -1199,13 +1170,13 @@ struct SessionListFeatureTests {
     let initial = SessionListFeature.State(
       connection: connection,
       sessions: [Session(id: "a", pinned: !pinned), Session(id: "legacy")],
-      pinnedIDs: original, selectedProfileName: "work", profilesSupported: true
+      pinnedIDs: original, profilesSupported: true
     )
     let writes = LockIsolated(0)
     let store = TestStore(initialState: initial) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
       $0.hermesREST.setPinned = { @Sendable _, id, value, profile in
-        #expect(id == "a" && value == pinned && profile == "work")
+        #expect(id == "a" && value == pinned && profile == "default")
         writes.withValue { $0 += 1 }
       }
     }
@@ -1214,7 +1185,7 @@ struct SessionListFeatureTests {
       $0.pinnedIDs = pinned ? ["legacy", "a"] : ["legacy"]
       $0.pinMutations["a"] = .init(
         pinned: pinned, previousIndex: pinned ? nil : 1,
-        profileName: "work"
+        profileName: "default"
       )
     }
     await store.receive(\.pinWriteFinished) {
@@ -1242,7 +1213,7 @@ struct SessionListFeatureTests {
     let store = TestStore(
       initialState: SessionListFeature.State(
         connection: connection, pinnedIDs: originalPins,
-        selectedProfileName: "work", profilesSupported: true,
+        profilesSupported: true,
         cronJobsSupported: false
       )
     ) {
@@ -1252,7 +1223,7 @@ struct SessionListFeatureTests {
       $0.preferences = prefs
       $0.hermesProfiles.sessions = { @Sendable _, profile, _, _, _, _, source in
         guard source == .interactive else { return [] }
-        #expect(profile == "work")
+        #expect(profile == "default")
         return sessions
       }
     }
@@ -1276,20 +1247,21 @@ struct SessionListFeatureTests {
   @Test(arguments: ["work", "default"])
   func pinMigrationCompletedUsesFirstDuplicateAndPersistsWithoutNewSeenCounts(profile: String) async {
     let prefs = PreferencesClient.inMemory()
-    prefs.savePinnedIDs(["false-first", "nil-first", "absent"])
+    func id(_ sessionID: String) -> ChatID { .test(sessionID, profile: profile) }
+    prefs.savePinnedIDs([id("false-first"), id("nil-first"), "absent"])
     prefs.savePinMigration(connection.serverID,PinMigration(pendingIDs: []))
     let rows = [
-      Session(id: "false-first", pinned: false), Session(id: "false-first", pinned: true),
-      Session(id: "nil-first"), Session(id: "nil-first", pinned: false),
-      Session(id: "new", pinned: true), Session(id: "new", pinned: false),
-      Session(id: "archiving", pinned: true), Session(id: "deleting", pinned: true),
+      Session(id: id("false-first"), pinned: false), Session(id: id("false-first"), pinned: true),
+      Session(id: id("nil-first")), Session(id: id("nil-first"), pinned: false),
+      Session(id: id("new"), pinned: true), Session(id: id("new"), pinned: false),
+      Session(id: id("archiving"), pinned: true), Session(id: id("deleting"), pinned: true),
     ]
-    let counts: [ChatID: Int] = ["false-first": 4, "nil-first": 5, "new": 6]
+    let counts: [ChatID: Int] = [id("false-first"): 4, id("nil-first"): 5, id("new"): 6]
     prefs.saveSeenCounts(counts)
     let store = TestStore(initialState: SessionListFeature.State(
       connection: connection, seenCounts: counts,
-      pinnedIDs: prefs.loadPinnedIDs(), archivingIDs: ["archiving"], deletingIDs: ["deleting"],
-      selectedProfileName: profile, profilesSupported: true, cronJobsSupported: false
+      pinnedIDs: prefs.loadPinnedIDs(), archivingIDs: [id("archiving")], deletingIDs: [id("deleting")],
+      profiles: [Profile(name: profile)], profilesSupported: true, cronJobsSupported: false
     )) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
       $0.date = .constant(now)
@@ -1306,11 +1278,11 @@ struct SessionListFeatureTests {
     await store.receive(\.sessionsResponse.success) {
       $0.isLoading = false
       $0.sessions = [rows[0], rows[2], rows[4]]
-      $0.pinnedIDs = ["nil-first", "absent", "new"]
+      $0.pinnedIDs = [id("nil-first"), "absent", id("new")]
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
     await store.finish()
-    #expect(prefs.loadPinnedIDs() == ["nil-first", "absent", "new"])
+    #expect(prefs.loadPinnedIDs() == [id("nil-first"), "absent", id("new")])
     #expect(prefs.loadSeenCounts() == counts)
   }
 
@@ -1319,20 +1291,22 @@ struct SessionListFeatureTests {
     let clock = TestClock()
     let requests = LockIsolated(0)
     let prefs = PreferencesClient.inMemory()
-    let rows = [Session(id: "fresh", pinned: true)]
+    let profile = context == "work" ? "work" : "default"
+    let fresh = ChatID.test("fresh", profile: profile)
+    let rows = [Session(id: fresh, pinned: true)]
     @Sendable func fetch() async throws -> [Session] {
       let request = requests.withValue { $0 += 1; return $0 }
       if request == 1 {
         do { try await clock.sleep(for: .seconds(1)) }
         catch is CancellationError { /* Simulate an endpoint completing after cancellation. */ }
         if fails { throw RESTError.unreachable }
-        return [Session(id: "stale", pinned: true)]
+        return [Session(id: .test("stale", profile: profile), pinned: true)]
       }
       return rows
     }
     let store = TestStore(initialState: SessionListFeature.State(
       connection: connection, searchQuery: context == "search" ? "find" : "",
-      selectedProfileName: context == "default" ? "default" : "work",
+      profiles: context == "legacy" ? [] : [Profile(name: profile)],
       profilesSupported: context != "legacy", cronJobsSupported: false
     )) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
@@ -1346,7 +1320,7 @@ struct SessionListFeatureTests {
         guard source == .interactive else { return [] }
         return try await fetch() }
       $0.hermesREST.search = { @Sendable _, query, profile in
-        #expect(query == "find" && profile == "work")
+        #expect(query == "find" && profile == "default")
         return try await fetch()
       }
     }
@@ -1358,28 +1332,27 @@ struct SessionListFeatureTests {
     await store.receive(\.sessionsResponse.success) {
       $0.isLoading = false
       $0.sessions = IdentifiedArray(uniqueElements: rows)
-      $0.seenCounts = ["fresh": 0]
-      if context == "work" || context == "default" { $0.pinnedIDs = ["fresh"] }
+      $0.seenCounts = [fresh: 0]
+      if context == "work" || context == "default" { $0.pinnedIDs = [fresh] }
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
     await clock.advance(by: .seconds(1))
     await store.finish()
     #expect(requests.value == 2)
-    #expect(prefs.loadPinnedIDs() == (context == "work" || context == "default" ? ["fresh"] : []))
+    #expect(prefs.loadPinnedIDs() == (context == "work" || context == "default" ? [fresh] : []))
   }
 
   @Test func whitespaceOnlyProfileQueryStillAppliesScopedListResponse() async {
     let prefs = PreferencesClient.inMemory()
     let sessions = [Session(id: "server-pinned", pinned: true)]
     let store = TestStore(initialState: SessionListFeature.State(
-      connection: connection, searchQuery: "   ", selectedProfileName: "work",
-      profilesSupported: true, cronJobsSupported: false
+      connection: connection, searchQuery: "   ", profilesSupported: true, cronJobsSupported: false
     )) { SessionListFeature() } withDependencies: {
       $0.date = .constant(now)
       $0.preferences = prefs
       $0.hermesProfiles.sessions = { @Sendable _, profile, _, _, _, _, source in
         guard source == .interactive else { return [] }
-        #expect(profile == "work")
+        #expect(profile == "default")
         return sessions
       }
     }
@@ -1414,7 +1387,7 @@ struct SessionListFeatureTests {
     }
     await store.receive(\.sessionsResponse.failure) {
       $0.isLoading = false
-      $0.loadError = RESTError.unreachable.message
+      $0.loadProblem = .cannotConnect
     }
   }
 
@@ -1452,7 +1425,7 @@ struct SessionListFeatureTests {
     let writes = LockIsolated<[(String, Bool, String?)]>([])
     let store = TestStore(initialState: SessionListFeature.State(
       connection: connection, sessions: [Session(id: "a", pinned: false)],
-      selectedProfileName: "work", profilesSupported: true, cronJobsSupported: false
+      profilesSupported: true, cronJobsSupported: false
     )) { SessionListFeature() } withDependencies: {
       $0.preferences = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
@@ -1474,14 +1447,14 @@ struct SessionListFeatureTests {
     }
     await store.send(.pinSession(id: "a")) {
       $0.pinnedIDs = ["a"]
-      $0.pinMutations["a"] = .init(pinned: true, previousIndex: nil, profileName: "work")
+      $0.pinMutations["a"] = .init(pinned: true, previousIndex: nil, profileName: "default")
     }
     await store.receive(\.pinWriteFinished) {
       $0.pinMutations["a"] = nil
     }
     await store.send(.unpinSession(id: "a")) {
       $0.pinnedIDs = []
-      $0.pinMutations["a"] = .init(pinned: false, previousIndex: 0, profileName: "work")
+      $0.pinMutations["a"] = .init(pinned: false, previousIndex: 0, profileName: "default")
     }
     await store.receive(\.pinWriteFinished) {
       $0.pinMutations["a"] = nil
@@ -1489,7 +1462,7 @@ struct SessionListFeatureTests {
     await store.finish()
     #expect(writes.value.map { $0.0 } == ["a", "a"])
     #expect(writes.value.map { $0.1 } == [true, false])
-    #expect(writes.value.map { $0.2 } == ["work", "work"])
+    #expect(writes.value.map { $0.2 } == ["default", "default"])
   }
 
   @Test(arguments: [true, false], [true, false])
@@ -1500,7 +1473,7 @@ struct SessionListFeatureTests {
     prefs.savePinnedIDs(original)
     let initial = SessionListFeature.State(
       connection: connection, sessions: [Session(id: "a", pinned: !pinned)],
-      pinnedIDs: original, selectedProfileName: "work", profilesSupported: true,
+      pinnedIDs: original, profilesSupported: true,
       cronJobsSupported: false
     )
     let writes = LockIsolated(0)
@@ -1512,7 +1485,7 @@ struct SessionListFeatureTests {
         return [Session(id: "a", pinned: !pinned)]
       }
       $0.hermesREST.setPinned = { @Sendable _, id, value, profile in
-        #expect(id == "a" && value == pinned && profile == "work")
+        #expect(id == "a" && value == pinned && profile == "default")
         writes.withValue { $0 += 1 }
         try await clock.sleep(for: .seconds(1))
         if fails { throw RESTError.unreachable }
@@ -1523,7 +1496,7 @@ struct SessionListFeatureTests {
       $0.pinnedIDs = optimistic
       $0.pinMutations["a"] = .init(
         pinned: pinned, previousIndex: pinned ? nil : 0,
-        profileName: "work"
+        profileName: "default"
       )
     }
     #expect(store.state.pinnedIDs == optimistic)
@@ -1794,7 +1767,7 @@ struct SessionListFeatureTests {
     let writes = LockIsolated<[String]>([])
     let initial = SessionListFeature.State(
       connection: connection, sessions: [Session(id: "a", pinned: true), Session(id: "b", pinned: true)],
-      pinnedIDs: original, selectedProfileName: "work", profilesSupported: true,
+      pinnedIDs: original, profilesSupported: true,
       cronJobsSupported: false
     )
     let store = TestStore(initialState: initial) { SessionListFeature() } withDependencies: {
@@ -1807,13 +1780,13 @@ struct SessionListFeatureTests {
     }
     await store.send(.unpinSession(id: "a")) {
       $0.pinnedIDs = ["b", "c"]
-      $0.pinMutations["a"] = .init(pinned: false, previousIndex: 0, profileName: "work")
+      $0.pinMutations["a"] = .init(pinned: false, previousIndex: 0, profileName: "default")
     }
     #expect(!store.state.canChangePin(id: "a"))
     #expect(store.state.canChangePin(id: "b"))
     await store.send(.unpinSession(id: "b")) {
       $0.pinnedIDs = ["c"]
-      let mutation = SessionListFeature.PinMutation(pinned: false, previousIndex: 0, profileName: "work")
+      let mutation = SessionListFeature.PinMutation(pinned: false, previousIndex: 0, profileName: "default")
       $0.pinMutations["b"] = mutation
     }
     #expect(store.state.pinnedIDs == ["c"])
@@ -1843,7 +1816,7 @@ struct SessionListFeatureTests {
     prefs.savePinnedIDs(["a", "b", "c"])
     let initial = SessionListFeature.State(
       connection: connection, sessions: [Session(id: "a", pinned: true), Session(id: "b", pinned: true)],
-      pinnedIDs: ["a", "b", "c"], selectedProfileName: "work", profilesSupported: true
+      pinnedIDs: ["a", "b", "c"], profilesSupported: true
     )
     let store = TestStore(initialState: initial) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
@@ -1855,12 +1828,12 @@ struct SessionListFeatureTests {
     await store.send(.unpinSession(id: removeAFirst ? "a" : "b")) {
       $0.pinnedIDs = removeAFirst ? ["b", "c"] : ["a", "c"]
       $0.pinMutations[removeAFirst ? "a" : "b"] = .init(
-        pinned: false, previousIndex: removeAFirst ? 0 : 1, profileName: "work"
+        pinned: false, previousIndex: removeAFirst ? 0 : 1, profileName: "default"
       )
     }
     await store.send(.unpinSession(id: removeAFirst ? "b" : "a")) {
       $0.pinnedIDs = ["c"]
-      let mutation = SessionListFeature.PinMutation(pinned: false, previousIndex: 0, profileName: "work")
+      let mutation = SessionListFeature.PinMutation(pinned: false, previousIndex: 0, profileName: "default")
       $0.pinMutations[removeAFirst ? "b" : "a"] = mutation
     }
     #expect(store.state.pinnedIDs == ["c"])
@@ -1889,7 +1862,7 @@ struct SessionListFeatureTests {
     let requests = LockIsolated(0)
     let initial = SessionListFeature.State(
       connection: connection, sessions: [Session(id: "a", pinned: false)],
-      selectedProfileName: "work", profilesSupported: true, cronJobsSupported: false
+      profilesSupported: true, cronJobsSupported: false
     )
 
     // This regression isolates user writes after the initial migration is complete.
@@ -1903,7 +1876,7 @@ struct SessionListFeatureTests {
       }
       $0.hermesProfiles.sessions = { @Sendable _, profile, _, _, _, _, source in
         guard source == .interactive else { return [] }
-        #expect(profile == "work")
+        #expect(profile == "default")
         let number = requests.withValue { $0 += 1; return $0 }
         if number == 1 { try await Task.never() }
         try await clock.sleep(for: .seconds(1))
@@ -1913,7 +1886,7 @@ struct SessionListFeatureTests {
     if refreshBeforePin { await store.send(.pulledToRefresh) { $0.isLoading = true } }
     await store.send(.pinSession(id: "a")) {
       $0.pinnedIDs = ["a"]
-      $0.pinMutations["a"] = .init(pinned: true, previousIndex: nil, profileName: "work")
+      $0.pinMutations["a"] = .init(pinned: true, previousIndex: nil, profileName: "default")
     }
     if !refreshBeforePin { await store.send(.pulledToRefresh) { $0.isLoading = true } }
     #expect(store.state.isLoading)
@@ -1953,7 +1926,7 @@ struct SessionListFeatureTests {
     let requests = LockIsolated<[String]>([])
     let initial = SessionListFeature.State(
       connection: connection, sessions: [Session(id: "a", pinned: false)],
-      selectedProfileName: "work", profilesSupported: true, cronJobsSupported: false
+      profilesSupported: true, cronJobsSupported: false
     )
 
     // This regression isolates user writes after the initial migration is complete.
@@ -1975,7 +1948,7 @@ struct SessionListFeatureTests {
     }
     await store.send(.pinSession(id: "a")) {
       $0.pinnedIDs = ["a"]
-      $0.pinMutations["a"] = .init(pinned: true, previousIndex: nil, profileName: "work")
+      $0.pinMutations["a"] = .init(pinned: true, previousIndex: nil, profileName: "default")
     }
     await store.send(.binding(.set(\.searchQuery, "latest"))) { $0.searchQuery = "latest" }
     await clock.advance(by: .milliseconds(300))
@@ -2006,39 +1979,26 @@ struct SessionListFeatureTests {
     await store.finish()
   }
 
-  @Test func profileRoundTripAndSearchClearCancelEarlierRequests() async {
+  @Test func searchClearCancelsEarlierRequests() async {
     let clock = TestClock()
     let prefs = PreferencesClient.inMemory()
     let store = TestStore(initialState: SessionListFeature.State(
-      connection: connection, sessions: [Session(id: "work")], selectedProfileName: "work",
-      profilesSupported: true, cronJobsSupported: false
+      connection: connection, sessions: [Session(id: "work")], profilesSupported: true, cronJobsSupported: false
     )) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.continuousClock = clock
-      $0.hermesProfiles.sessions = { @Sendable _, name, _, _, _, _, source in
-        guard source == .interactive else { return [] }
-        if name == "other" { try await clock.sleep(for: .seconds(1)) }
-        return [Session(id: .test(name))]
+      $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, source in
+        source == .interactive ? [Session(id: "work")] : []
       }
       $0.hermesREST.search = { @Sendable _, _, _ in
         try await clock.sleep(for: .seconds(1))
         return [Session(id: "search", pinned: true)]
       }
     }
-    await store.send(.selectProfile(name: "other")) {
-      $0.selectedProfileName = "other"
-      $0.sessions = []
-      $0.isLoading = true
-    }
-    // The replacement fetch cancels the delayed other-profile request.
-    await store.send(.selectProfile(name: "work")) {
-      $0.selectedProfileName = "work"
-      $0.sessions = []
-    }
+    await store.send(.pulledToRefresh) { $0.isLoading = true }
     await store.receive(\.sessionsResponse.success) {
       $0.isLoading = false
-      $0.sessions = [Session(id: "work")]
       $0.seenCounts = ["work": 0]
       if !$0.isSearching { $0.statusSessions = $0.sessions }
     }
@@ -2067,11 +2027,11 @@ struct SessionListFeatureTests {
       searchQuery: legacy ? "" : "find", pinnedIDs: original,
       archivingIDs: guardContext == "archiving" ? ["a"] : [],
       deletingIDs: guardContext == "deleting" ? ["a"] : [],
-      selectedProfileName: legacy ? "default" : "work", profilesSupported: !legacy, cronJobsSupported: false
+      profilesSupported: !legacy, cronJobsSupported: false
     )
     if context == "pinning" {
       initial.pinMutations["a"] = .init(
-        pinned: !pinned, previousIndex: nil, profileName: "work"
+        pinned: !pinned, previousIndex: nil, profileName: "default"
       )
     }
     let writes = LockIsolated(0)
@@ -2093,60 +2053,38 @@ struct SessionListFeatureTests {
     #expect(!store.state.canChangePin(id: "a"))
   }
 
-  @Test func pinFailureAfterProfileRoundTripRestoresOnlyItsPriorMembership() async {
+  @Test func pinFailureWhileThePillsHideItsRowRestoresItsPriorMembership() async {
     let clock = TestClock()
     let prefs = PreferencesClient.inMemory()
     prefs.savePinnedIDs(["a"])
     let initial = SessionListFeature.State(
       connection: connection, sessions: [Session(id: "a", pinned: true)], pinnedIDs: ["a"],
-      selectedProfileName: "work", profilesSupported: true, cronJobsSupported: false
+      profiles: [Profile(name: "default", isDefault: true), Profile(name: "other")],
+      profilesSupported: true, cronJobsSupported: false
     )
     let store = TestStore(initialState: initial) { SessionListFeature() } withDependencies: {
       $0.preferences = prefs
-      $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, source in
-        guard source == .interactive else { return [] }
-        return [Session(id: "a", pinned: false)] }
       $0.hermesREST.setPinned = { @Sendable _, _, _, profile in
-        #expect(profile == "work")
+        #expect(profile == "default")
         try await clock.sleep(for: .seconds(1))
         throw RESTError.unreachable
       }
     }
     await store.send(.unpinSession(id: "a")) {
       $0.pinnedIDs = []
-      $0.pinMutations["a"] = .init(pinned: false, previousIndex: 0, profileName: "work")
+      $0.pinMutations["a"] = .init(pinned: false, previousIndex: 0, profileName: "default")
     }
-    await store.send(.selectProfile(name: "other")) {
-      $0.selectedProfileName = "other"
-      $0.sessions = []
-      $0.isLoading = true
-    }
-    await store.receive(\.sessionsResponse.success) {
-      $0.isLoading = false
-      $0.sessions = [Session(id: "a", pinned: false)]
-      $0.seenCounts = ["a": 0]
-      if !$0.isSearching { $0.statusSessions = $0.sessions }
+    await store.send(.profilePicked(SessionScope(serverID: .test, profileName: "other"))) {
+      $0.filter = SessionFilter(serverID: .test, profileName: "other")
     }
     #expect(store.state.pinnedIDs.isEmpty)
-    await store.send(.selectProfile(name: "work")) {
-      $0.selectedProfileName = "work"
-      $0.sessions = []
-      $0.isLoading = true
-      $0.statusSessions = nil
-    }
-    await store.receive(\.sessionsResponse.success) {
-      $0.isLoading = false
-      $0.sessions = [Session(id: "a", pinned: false)]
-      if !$0.isSearching { $0.statusSessions = $0.sessions }
-    }
     await clock.advance(by: .seconds(1))
     await store.receive(\.pinWriteFinished) {
       $0.pinMutations = [:]
       $0.pinnedIDs = ["a"]
       $0.loadError = RESTError.unreachable.message
     }
-    #expect(store.state.selectedProfileName == "work")
+    #expect(store.state.pinnedSessions.isEmpty) // the pills still hide it
     #expect(store.state.pinnedIDs == ["a"])
     #expect(prefs.loadPinnedIDs() == ["a"])
     #expect(store.state.pinMutations.isEmpty)
@@ -3002,7 +2940,7 @@ struct SessionListFeatureTests {
     await store.finish()
     #expect(store.state.loadError == nil)
     // With the capability off, a persisted `.delete` swipe pref clamps back to Archive.
-    #expect(store.state.effectiveSwipeAction == .archive)
+    #expect(store.state.effectiveSwipeAction(for: "a") == .archive)
   }
 
   @Test func successResponseDuringDeleteIsFilteredButGuardIsTransient() async {
@@ -3102,7 +3040,7 @@ struct SessionListFeatureTests {
 
     await store.send(.deleteFailed(
       id: "c", session: Session(id: "c", title: "Tail"), index: 2, pinIndex: 3,
-      seenCount: 7, profileName: nil, searchQuery: "", error: .unreachable
+      seenCount: 7, searchQuery: "", error: .unreachable
     )) {
       $0.deletingIDs = []
       // Saved index 2 > count 1 → row clamps to the end; pin index 3 > count 0 → front.
@@ -3116,9 +3054,10 @@ struct SessionListFeatureTests {
   @Test func staleLoadAfterDeleteDoesNotResurrectSession() async {
     // A list fetch already in flight (gated behind a continuation) when the user confirms
     // a delete must NOT land afterward and re-add the just-removed row — `confirmDelete`
-    // cancels it, and `deleteFailed` (which follows here) deliberately does not restart it.
+    // cancels it, and `deleteFailed` (which follows here) asks again: the poll waits for a load
+    // under way, so nothing else would.
     let prefs = PreferencesClient.inMemory()
-    let gate = AsyncStream.makeStream(of: Void.self)
+    let loads = LockIsolated(0)
     var initial = SessionListFeature.State(
       connection: connection,
       sessions: [Session(id: "a"), Session(id: "b")]
@@ -3138,11 +3077,11 @@ struct SessionListFeatureTests {
       // The cancelled load still runs its trailing cron fetch (the send is dropped) — stub
       // it so the unimplemented-dependency check doesn't trip; no response is received.
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
-      $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in
-        // Block until released, then return the OLD list (both sessions) — stale data.
-        var iterator = gate.stream.makeAsyncIterator()
-        await iterator.next()
-        return [Session(id: "a"), Session(id: "b")]
+      $0.hermesREST.sessions = { @Sendable _, _, _, _, source in
+        guard source == .interactive else { return [] }
+        // The first load parks until it is cancelled.
+        if loads.withValue({ $0 += 1; return $0 == 1 }) { try await Task.never() }
+        return [Session(id: "a"), Session(id: "b", title: "Fresh")]
       }
     }
 
@@ -3159,18 +3098,23 @@ struct SessionListFeatureTests {
       $0.deletingIDs = ["a"]
     }
     await store.receive(\.delegate.sessionDeleted)
-    // The DELETE fails and rolls the row back locally — but the parked fetch stays
-    // cancelled: releasing it below must deliver NO `.sessionsResponse`.
+    // The DELETE fails and rolls the row back locally; the only response is the new load's.
     await store.receive(\.deleteFailed) {
       $0.deletingIDs = []
       $0.sessions = [Session(id: "a"), Session(id: "b")]
       $0.loadError = "Couldn’t delete the session."
     }
-
-    gate.continuation.yield()
-    gate.continuation.finish()
+    await store.receive(\.sessionsResponse.success) {
+      $0.isLoading = false
+      $0.sessions = [Session(id: "a"), Session(id: "b", title: "Fresh")]
+      $0.statusSessions = $0.sessions
+      $0.seenCounts = ["a": 0, "b": 0]
+    }
+    await store.receive(\.cronJobsResponse.failure) {
+      $0.cronJobsSupported = false
+    }
     await store.finish()
-    #expect(store.state.sessions.map(\.id) == ["a", "b"])
+    #expect(loads.value == 2)
   }
 
   @Test func deleteSuccessRestartsAFetchStartedDuringTheWindow() async {
@@ -3252,21 +3196,18 @@ struct SessionListFeatureTests {
     #expect(searched.value == ["plan"]) // the ACTIVE query re-ran, not a plain list load
   }
 
-  @Test func deleteFailureAfterProfileSwitchDoesNotReinsertIntoTheNewProfilesList() async {
-    // The DELETE was issued under "work"; by the time it fails the user has switched to
-    // the default profile. Re-inserting the captured session would put a cross-profile
-    // row in the new list — opening it would resume under the wrong scope — so the ROW
-    // re-insert is dropped (the old profile's list re-fetches the still-existing row on
-    // return). The pin/seen metadata is device-GLOBAL (keyed by session id, not
-    // profile-scoped) though, so it IS restored and persisted — the server kept the
-    // session, and skipping it would lose the pin/unread baseline for good. The failure
+  @Test func deleteFailureOfAGoneProfileDoesNotReinsertItsRow() async {
+    // The DELETE was issued for a chat of "work"; by the time it fails that profile is gone.
+    // Nothing would ever replace the row, so its re-insert is dropped. The pin/seen metadata
+    // is kept for the whole server though, so it IS restored and persisted — the server kept
+    // the session, and skipping it would lose the pin/unread baseline for good. The failure
     // itself is still surfaced.
     let prefs = PreferencesClient.inMemory()
+    let a = ChatID.test("a", profile: "work")
     var initial = SessionListFeature.State(connection: connection)
     initial.profilesSupported = true
-    initial.selectedProfileName = SessionListFeature.State.defaultProfileName
     initial.sessions = [Session(id: "d1")] // the default profile's list
-    initial.deletingIDs = ["a"]
+    initial.deletingIDs = [a]
     let store = TestStore(initialState: initial) {
       SessionListFeature()
     } withDependencies: {
@@ -3274,28 +3215,28 @@ struct SessionListFeatureTests {
     }
 
     await store.send(.deleteFailed(
-      id: "a", session: Session(id: "a", title: "Work row"), index: 0, pinIndex: 0,
-      seenCount: 4, profileName: "work", searchQuery: "", error: .unreachable
+      id: a, session: Session(id: a, title: "Work row"), index: 0, pinIndex: 0,
+      seenCount: 4, searchQuery: "", error: .unreachable
     )) {
       $0.deletingIDs = []
       $0.loadError = "Couldn’t delete the session."
-      // No row re-insert — but the global pin/seen metadata comes back (and persists).
-      $0.pinnedIDs = ["a"]
-      $0.seenCounts = ["a": 4]
+      // No row re-insert — but the pin/seen metadata comes back (and persists).
+      $0.pinnedIDs = [a]
+      $0.seenCounts = [a: 4]
     }
     #expect(store.state.sessions.map(\.id) == ["d1"])
-    #expect(prefs.loadPinnedIDs() == ["a"])
-    #expect(prefs.loadSeenCounts() == ["a": 4])
+    #expect(prefs.loadPinnedIDs() == [a])
+    #expect(prefs.loadSeenCounts() == [a: 4])
   }
 
-  @Test func deleteVerdictAfterProfileSwitchStillFlipsCapability() async {
-    // Same mid-flight profile switch, but the failure is the 404/405 capability verdict:
-    // the flag is SERVER-wide, so it still flips (silently) even though the rollback is
-    // dropped for the changed context.
+  @Test func deleteVerdictForAGoneProfileStillFlipsCapability() async {
+    // Same gone profile, but the failure is the 404/405 capability verdict: the flag is
+    // SERVER-wide, so it still flips (silently) even though the rollback is dropped.
+    let a = ChatID.test("a", profile: "work")
     var initial = SessionListFeature.State(connection: connection)
     initial.profilesSupported = true
     initial.sessions = [Session(id: "d1")]
-    initial.deletingIDs = ["a"]
+    initial.deletingIDs = [a]
     let store = TestStore(initialState: initial) {
       SessionListFeature()
     } withDependencies: {
@@ -3303,8 +3244,8 @@ struct SessionListFeatureTests {
     }
 
     await store.send(.deleteFailed(
-      id: "a", session: Session(id: "a"), index: 0, pinIndex: nil,
-      seenCount: nil, profileName: "work", searchQuery: "", error: .notFound
+      id: a, session: Session(id: a), index: 0, pinIndex: nil,
+      seenCount: nil, searchQuery: "", error: .notFound
     )) {
       $0.deletingIDs = []
       $0.deleteSupported = false // verdict applies; no banner, no re-insert
@@ -3313,14 +3254,13 @@ struct SessionListFeatureTests {
     #expect(store.state.sessions.map(\.id) == ["d1"])
   }
 
-  @Test func archiveFailureAfterProfileSwitchDoesNotReinsertIntoTheNewProfilesList() async {
-    // The archive rollback mirrors the delete guard: a PATCH issued under "work" that
-    // fails after a switch to the default profile must not re-insert the old profile's
-    // row into the new list.
+  @Test func archiveFailureOfAGoneProfileDoesNotReinsertItsRow() async {
+    // The archive rollback mirrors the delete guard.
+    let a = ChatID.test("a", profile: "work")
     var initial = SessionListFeature.State(connection: connection)
     initial.profilesSupported = true
     initial.sessions = [Session(id: "d1")]
-    initial.archivingIDs = ["a"]
+    initial.archivingIDs = [a]
     let store = TestStore(initialState: initial) {
       SessionListFeature()
     } withDependencies: {
@@ -3328,8 +3268,8 @@ struct SessionListFeatureTests {
     }
 
     await store.send(.archiveFailed(
-      id: "a", session: Session(id: "a", title: "Work row"), index: 0, pinIndex: nil,
-      seenCount: nil, profileName: "work", searchQuery: "", error: .unreachable
+      id: a, session: Session(id: a, title: "Work row"), index: 0, pinIndex: nil,
+      seenCount: nil, searchQuery: "", error: .unreachable
     )) {
       $0.archivingIDs = []
       $0.loadError = "Couldn’t archive the session."
@@ -3355,7 +3295,7 @@ struct SessionListFeatureTests {
 
     await store.send(.deleteFailed(
       id: "a", session: Session(id: "a", title: "Old result"), index: 0, pinIndex: 0,
-      seenCount: 4, profileName: nil, searchQuery: "old", error: .unreachable
+      seenCount: 4, searchQuery: "old", error: .unreachable
     )) {
       $0.deletingIDs = []
       $0.loadError = "Couldn’t delete the session."
@@ -3380,7 +3320,7 @@ struct SessionListFeatureTests {
 
     await store.send(.archiveFailed(
       id: "a", session: Session(id: "a", title: "Old result"), index: 0, pinIndex: nil,
-      seenCount: nil, profileName: nil, searchQuery: "old", error: .unreachable
+      seenCount: nil, searchQuery: "old", error: .unreachable
     )) {
       $0.archivingIDs = []
       $0.loadError = "Couldn’t archive the session."
@@ -3469,10 +3409,10 @@ struct SessionListFeatureTests {
   @Test func effectiveSwipeActionClampsToArchiveWhenDeleteUnsupported() {
     var state = SessionListFeature.State(connection: connection)
     state.defaultSwipeAction = .delete
-    #expect(state.effectiveSwipeAction == .delete) // supported → the pref rules
+    #expect(state.effectiveSwipeAction(for: "a") == .delete) // supported → the pref rules
 
     state.deleteSupported = false
-    #expect(state.effectiveSwipeAction == .archive) // unsupported → clamped, pref untouched
+    #expect(state.effectiveSwipeAction(for: "a") == .archive) // unsupported → clamped, pref untouched
     #expect(state.defaultSwipeAction == .delete)
   }
 
@@ -4689,7 +4629,7 @@ struct SessionListFeatureTests {
 
     // The sheet's delete answered 404/405 → the list's own flag flips too, so its
     // Delete affordances (swipe default, context menu, settings row) hide as well.
-    await store.send(.archived(.presented(.delegate(.deleteUnsupported)))) {
+    await store.send(.archived(.presented(.delegate(.deleteUnsupported(.test))))) {
       $0.deleteSupported = false
     }
   }
@@ -4733,7 +4673,8 @@ struct SessionListFeatureTests {
     let profile = LockIsolated<String??>(nil)
     var initial = SessionListFeature.State(connection: connection)
     var sheet = ArchivedSessionsFeature.State(connection: connection, profileName: "work")
-    sheet.deletingIDs = ["a"]
+    let a = ChatID.test("a", profile: "work")
+    sheet.deletingIDs = [a]
     initial.archived = sheet
     let store = TestStore(initialState: initial) {
       SessionListFeature()
@@ -4742,7 +4683,7 @@ struct SessionListFeatureTests {
     }
 
     await store.send(.archived(.presented(.delegate(.deleted(
-      id: "a", session: Session(id: "a"), index: 0
+      id: a, session: Session(id: a), index: 0
     )))))
     await store.receive(\.delegate.sessionDeleted)
     await store.receive(\.archivedDeleteSucceeded)
@@ -4759,7 +4700,7 @@ struct SessionListFeatureTests {
     // the parent via the delegate, whose round-trip sends `profile: "default"`.
     let profile = LockIsolated<String??>(nil)
     var initial = SessionListFeature.State(connection: connection)
-    initial.profilesSupported = true // selectedProfileName defaults to "default"
+    initial.profilesSupported = true
     let store = TestStore(initialState: initial) {
       SessionListFeature()
     } withDependencies: {
@@ -4793,11 +4734,9 @@ struct SessionListFeatureTests {
   }
 
   @Test func archivedSheetWithoutProfilesAPISeedsNilProfile() async {
-    // No profiles API → the sheet stays unscoped even with "default" selected, keeping
-    // those agents' archived list/restore/delete requests byte-identical.
-    var initial = SessionListFeature.State(connection: connection)
-    initial.profilesSupported = false
-    initial.selectedProfileName = SessionListFeature.State.defaultProfileName
+    // No profiles API → the sheet stays unscoped, keeping those agents' archived
+    // list/restore/delete requests byte-identical.
+    let initial = SessionListFeature.State(connection: connection, profilesSupported: false)
     let store = TestStore(initialState: initial) { SessionListFeature() }
 
     await store.send(.archivedButtonTapped) {
@@ -4984,65 +4923,51 @@ struct SessionListFeatureTests {
   // MARK: - Profiles (Task 8)
 
   @Test func taskPopulatesProfilesAndScopedSessions() async {
-    let prefs = PreferencesClient.inMemory()
-    prefs.saveSelectedProfileID("work")
     let scopedFetch = LockIsolated<[String]>([])
     let store = TestStore(initialState: SessionListFeature.State(connection: connection)) {
       SessionListFeature()
     } withDependencies: {
       $0.date = .constant(now)
       $0.continuousClock = TestClock()
-      $0.preferences = prefs
+      $0.preferences = .inMemory()
       $0.hermesREST.pushPluginStatus = { @Sendable _ in .unknown }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.list = { @Sendable _ in
         [Profile(name: "default", isDefault: true), Profile(name: "work")]
       }
       $0.hermesProfiles.sessions = { @Sendable _, profile, _, _, _, _, source in
-        if source == .interactive { scopedFetch.withValue { $0.append(profile) } }
-        return [Session(id: "w1", title: "Work")]
+        guard source == .interactive else { return [] }
+        scopedFetch.withValue { $0.append(profile) }
+        return [Session(id: .test("s1", profile: profile))]
       }
     }
+    store.exhaustivity = .off
 
-    await store.send(.task) {
-      $0.now = self.now
-      $0.isLoading = true
-      $0.selectedProfileName = "work" // loaded from the persisted pref
-    }
-    await store.receive(\.setupPush)
-    await store.receive(\.pushPluginStatusLoaded)
+    await store.send(.task) { $0.isLoading = true }
     await store.receive(\.profilesResponse.success) {
       $0.profilesSupported = true
       $0.profiles = [Profile(name: "default", isDefault: true), Profile(name: "work")]
     }
-    await store.receive(\.sessionsResponse.success) {
-      $0.isLoading = false
-      $0.sessions = [Session(id: "w1", title: "Work")]
-      $0.statusSessions = [Session(id: "w1", title: "Work")]
-      $0.seenCounts = ["w1": 0]
-    }
-    await store.receive(\.cronJobsResponse.failure) {
-      $0.cronJobsSupported = false
-    }
-    #expect(scopedFetch.value == ["work"]) // scoped to the active profile
+    await store.receive(\.sessionsResponse.success)
+    await store.receive(\.sessionsResponse.success)
+    #expect(Set(scopedFetch.value) == ["default", "work"]) // every profile, each by itself
+    #expect(Set(store.state.sessions.ids) == [.test("s1"), .test("s1", profile: "work")])
     await store.send(.onDisappear)
   }
 
-  /// A slow `/api/profiles` must survive the list loads that land while it's in flight (here
-  /// the 10 s poll): they used to share its cancel id, so the probe died silently and the
-  /// seeded `profilesSupported` showed a profile menu with no profiles until the next `.task`.
+  /// A slow `/api/profiles` must survive the loads that land while it's in flight: they used to
+  /// share its cancel id, so the probe died silently and the other profiles' chats stayed missing
+  /// until the next `.task`.
   @Test func slowProfilesProbeSurvivesAPollTick() async {
-    let prefs = PreferencesClient.inMemory()
-    prefs.saveSelectedProfileID("work")
     let clock = TestClock()
-    var initial = SessionListFeature.State(connection: connection, selectedProfileName: "work")
+    var initial = SessionListFeature.State(connection: connection)
     initial.profilesSupported = true // seeded from the persisted verdict, as at launch
     let store = TestStore(initialState: initial) {
       SessionListFeature()
     } withDependencies: {
       $0.date = .constant(now)
       $0.continuousClock = clock
-      $0.preferences = prefs
+      $0.preferences = .inMemory()
       $0.hermesREST.pushPluginStatus = { @Sendable _ in .unknown }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.list = { @Sendable _ in
@@ -5055,15 +4980,15 @@ struct SessionListFeatureTests {
 
     await store.send(.task)
     await clock.advance(by: .seconds(10))
-    await store.receive(\.pollTick)
-    await store.receive(\.pulledToRefresh)
+    await store.receive(\.pollTick) // skipped: the server has not answered yet
+    await store.send(.pulledToRefresh)
+    await store.receive(\.sessionsResponse.success)
     #expect(store.state.profiles.isEmpty, "the probe is still in flight")
 
     await clock.advance(by: .seconds(5))
     await store.receive(\.profilesResponse.success) {
       $0.profiles = [Profile(name: "default", isDefault: true), Profile(name: "work")]
     }
-    #expect(store.state.selectedProfileName == "work")
     await store.send(.onDisappear)
   }
 
@@ -5104,53 +5029,35 @@ struct SessionListFeatureTests {
     await store.send(.onDisappear)
   }
 
-  @Test func selectProfilePersistsResetsAndRefetches() async {
+  @Test func pickingAProfileNarrowsOnThePhoneAndIsStored() async {
     let prefs = PreferencesClient.inMemory()
-    let scopedFetch = LockIsolated<[String]>([])
+    let work = Session(id: .test("w1", profile: "work"))
     let store = TestStore(
       initialState: SessionListFeature.State(
         connection: connection,
-        statusSessions: [Session(id: "d1", isActive: true)],
-        searchQuery: "stale",
+        sessions: [Session(id: "d1", isActive: true), work],
+        statusSessions: [Session(id: "d1", isActive: true), work],
         profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-        selectedProfileName: "default",
         profilesSupported: true
       )
     ) {
       SessionListFeature()
     } withDependencies: {
-      $0.date = .constant(now)
       $0.preferences = prefs
-      $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
-      $0.hermesProfiles.sessions = { @Sendable _, profile, _, _, _, _, source in
-        if source == .interactive { scopedFetch.withValue { $0.append(profile) } }
-        return [Session(id: "w1")]
-      }
     }
 
-    await store.send(.selectProfile(name: "work")) {
-      $0.selectedProfileName = "work"
-      // The old profile's rows never feed the widgets: "unknown" until the scoped refetch.
-      $0.statusSessions = nil
-      $0.searchQuery = "" // list UI reset on switch
-      $0.now = self.now
-      $0.isLoading = true
+    // No fetch (every client is unimplemented here), and the widgets keep every row.
+    let scope = SessionScope(serverID: .test, profileName: "work")
+    await store.send(.profilePicked(scope)) {
+      $0.filter = SessionFilter(serverID: .test, profileName: "work")
     }
-    await store.receive(\.sessionsResponse.success) {
-      $0.isLoading = false
-      $0.sessions = [Session(id: "w1")]
-      $0.statusSessions = [Session(id: "w1")]
-      $0.seenCounts = ["w1": 0]
-    }
-    await store.receive(\.cronJobsResponse.failure) {
-      $0.cronJobsSupported = false
-    }
-    #expect(prefs.loadSelectedProfileID() == "work") // persisted
-    #expect(scopedFetch.value == ["work"]) // refetched scoped to the new profile
+    #expect(store.state.visibleSessions.map(\.id) == [work.id])
+    #expect(store.state.statusSessions?.count == 2)
+    #expect(prefs.loadSessionFilter() == store.state.filter) // persisted
 
-    // Re-selecting the same profile is a no-op (no refetch).
-    await store.send(.selectProfile(name: "work"))
-    #expect(scopedFetch.value == ["work"])
+    // Picking the same profile again is a no-op.
+    await store.send(.profilePicked(scope))
+    await store.finish()
   }
 
   @Test func createdProfileDelegateRefreshesAndSelects() async {
@@ -5159,8 +5066,8 @@ struct SessionListFeatureTests {
       initialState: SessionListFeature.State(
         connection: connection,
         profiles: [Profile(name: "default", isDefault: true)],
-        selectedProfileName: "default",
         profilesSupported: true,
+        cronJobsSupported: false,
         addProfile: AddProfileFeature.State(connection: connection)
       )
     ) {
@@ -5168,135 +5075,98 @@ struct SessionListFeatureTests {
     } withDependencies: {
       $0.date = .constant(now)
       $0.preferences = prefs
-      $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.list = { @Sendable _ in
-        [Profile(name: "default", isDefault: true), Profile(name: "fresh")]
+        [Profile(name: "default", isDefault: true), Profile(name: "fresh", model: "m")]
       }
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
     }
+    store.exhaustivity = .off
 
-    await store.send(.addProfile(.presented(.delegate(.created(name: "fresh"))))) {
+    let choice = SessionFilter(serverID: .test, profileName: "fresh")
+    await store.send(
+      .addProfile(.presented(.delegate(.created(name: "fresh", connection: connection))))
+    ) {
       $0.addProfile = nil // sheet dismissed
+      $0.filter = choice // the pills switch to it at once
     }
-    // Refresh the profile list (no fetch yet)…
-    await store.receive(\.profilesRefreshed) {
-      $0.profiles = [Profile(name: "default", isDefault: true), Profile(name: "fresh")]
+    // The server's own entry replaces the placeholder, and every profile is loaded.
+    await store.receive(\.profilesResponse.success) {
+      $0.profiles = [Profile(name: "default", isDefault: true), Profile(name: "fresh", model: "m")]
     }
-    // …then switch to the freshly-created profile and fetch its (scoped) sessions.
-    await store.receive(\.selectProfile) {
-      $0.selectedProfileName = "fresh"
-      $0.now = self.now
-      $0.isLoading = true
-    }
-    await store.receive(\.sessionsResponse.success) {
-      $0.statusSessions = []
-    }
-    await store.receive(\.cronJobsResponse.failure) {
-      $0.isLoading = false
-      $0.cronJobsSupported = false
-    }
-    #expect(prefs.loadSelectedProfileID() == "fresh")
+    await store.receive(\.sessionsResponse.success)
+    await store.receive(\.sessionsResponse.success)
+    #expect(store.state.filter == choice)
+    #expect(prefs.loadSessionFilter() == choice)
+    #expect(prefs.loadLastUsedProfile() == nil) // only a sent new chat writes it
   }
 
-  @Test func deleteConfirmationDeletesAndReHomesToDefault() async {
+  @Test func deletedProfileLeavesThePillsAndItsRowsGo() async {
     let prefs = PreferencesClient.inMemory()
+    prefs.saveLastUsedProfile("work")
     let deleted = LockIsolated<[String]>([])
+    let work = Session(id: .test("w1", profile: "work"))
     let store = TestStore(
       initialState: SessionListFeature.State(
         connection: connection,
-        statusSessions: [Session(id: "w1")],
+        filter: SessionFilter(serverID: .test, profileName: "work"),
+        sessions: [Session(id: "d1"), work],
+        statusSessions: [Session(id: "d1"), work],
         profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-        selectedProfileName: "work",
-        profilesSupported: true
+        profilesSupported: true,
+        settings: SettingsFeature.State(connection: connection)
       )
     ) {
       SessionListFeature()
     } withDependencies: {
-      $0.date = .constant(now)
       $0.preferences = prefs
-      $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.delete = { @Sendable _, name in deleted.withValue { $0.append(name) } }
-      $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
     }
+    store.exhaustivity = .off
 
-    // Tapping delete presents the confirmation dialog.
-    await store.send(.deleteProfileButtonTapped(name: "work")) {
-      $0.confirmationDialog = ConfirmationDialogState {
-        TextState("Delete profile?")
-      } actions: {
-        ButtonState(role: .destructive, action: .confirmDeleteProfile(name: "work")) {
-          TextState("Delete")
-        }
-        ButtonState(role: .cancel) {
-          TextState("Cancel")
-        }
-      } message: {
-        TextState("This permanently deletes the profile and its sessions on the server.")
-      }
-    }
-
-    // Confirming deletes on the server.
-    await store.send(.confirmationDialog(.presented(.confirmDeleteProfile(name: "work")))) {
-      $0.confirmationDialog = nil
-    }
-    // Success removes the profile and, since it was active, re-homes to default + refetches.
+    // The page asked for the confirmation; the list runs the request.
+    await store.send(onServerPage(.deleteProfile(name: "work")))
     await store.receive(\.deleteProfileSucceeded) {
       $0.profiles = [Profile(name: "default", isDefault: true)]
-      $0.selectedProfileName = "default"
-      $0.statusSessions = nil  // the deleted profile's rows are gone with it
-      $0.now = self.now
-      $0.isLoading = true
+      $0.filter = SessionFilter(serverID: .test)
+      $0.sessions = [Session(id: "d1")]
+      $0.statusSessions = [Session(id: "d1")]
     }
-    await store.receive(\.sessionsResponse.success) {
-      $0.statusSessions = []
-    }
-    await store.receive(\.cronJobsResponse.failure) {
-      $0.isLoading = false
-      $0.cronJobsSupported = false
-    }
+    await store.finish()
     #expect(deleted.value == ["work"])
-    #expect(prefs.loadSelectedProfileID() == "default")
-  }
-
-  @Test func defaultProfileCannotBeRenamedOrDeleted() async {
-    let store = TestStore(
-      initialState: SessionListFeature.State(
-        connection: connection,
-        profiles: [Profile(name: "default", isDefault: true)],
-        selectedProfileName: "default",
-        profilesSupported: true
-      )
-    ) {
-      SessionListFeature()
-    }
-
-    // Both actions are guarded in the reducer — no state change, no effects.
-    await store.send(.renameProfileButtonTapped(name: "default", newName: "renamed"))
-    await store.send(.deleteProfileButtonTapped(name: "default"))
-    #expect(store.state.confirmationDialog == nil)
-    #expect(store.state.profiles.map(\.name) == ["default"])
+    #expect(prefs.loadSessionFilter() == SessionFilter(serverID: .test))
+    #expect(prefs.loadLastUsedProfile() == "default")
   }
 
   private static let pendingWork = SessionListFeature.PendingProfileRename(
     profile: Profile(name: "work", skillCount: 3), index: 1
   )
 
-  /// A list on "work" (next to "home") whose rename request waits for `answer`: `nil` confirms
-  /// it, an error refuses it.
+  /// What the server's page in Settings asks the list for.
+  private func onServerPage(
+    _ delegate: ServerPageFeature.Action.Delegate
+  ) -> SessionListFeature.Action {
+    .settings(.presented(.delegate(.server(connection, delegate))))
+  }
+
+  /// A list whose pills chose "work" (next to "home"), whose rename request waits for `answer`:
+  /// `nil` confirms it, an error refuses it.
   private func heldRenameStore(_ prefs: PreferencesClient) -> (
     store: TestStoreOf<SessionListFeature>, answer: AsyncStream<RESTError?>.Continuation
   ) {
-    prefs.saveSelectedProfileID("work")
+    let choice = SessionFilter(serverID: .test, profileName: "work")
+    prefs.saveSessionFilter(choice)
+    prefs.saveLastUsedProfile("work")
     let (reply, answer) = AsyncStream<RESTError?>.makeStream()
     let store = TestStore(
       initialState: SessionListFeature.State(
         connection: connection,
+        filter: choice,
         profiles: [
           Profile(name: "default", isDefault: true), Profile(name: "work", skillCount: 3),
           Profile(name: "home"),
         ],
-        selectedProfileName: "work",
-        profilesSupported: true
+        profilesSupported: true,
+        settings: SettingsFeature.State(connection: connection)
       )
     ) {
       SessionListFeature()
@@ -5318,12 +5188,14 @@ struct SessionListFeatureTests {
   @Test func renameCustomProfileChangesNothingUntilConfirmed() async {
     let prefs = PreferencesClient.inMemory()
     let (store, answer) = heldRenameStore(prefs)
+    store.exhaustivity = .off
 
-    // The list and the selection keep the old name.
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "office")) {
+    // The list and the pills' choice keep the old name.
+    await store.send(onServerPage(.renameProfile(name: "work", newName: "office"))) {
       $0.pendingProfileRenames = [Self.pendingWork]
     }
-    #expect(prefs.loadSelectedProfileID() == "work")
+    #expect(store.state.profiles.map(\.name) == ["default", "work", "home"])
+    #expect(prefs.loadSessionFilter().profileName == "work")
 
     answer.yield(nil)
     await store.receive(\.renameProfileSucceeded) {
@@ -5332,16 +5204,19 @@ struct SessionListFeatureTests {
         Profile(name: "home"),
       ]
       $0.pendingProfileRenames = []
-      $0.selectedProfileName = "office"
+      $0.filter = SessionFilter(serverID: .test, profileName: "office")
     }
-    #expect(prefs.loadSelectedProfileID() == "office")
+    #expect(prefs.loadSessionFilter().profileName == "office")
+    #expect(prefs.loadLastUsedProfile() == "office")
   }
 
   @Test func failedProfileRenameOnlyShowsTheError() async {
     let prefs = PreferencesClient.inMemory()
     let (store, answer) = heldRenameStore(prefs)
+    store.exhaustivity = .off
+    let before = store.state.profiles
 
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "office")) {
+    await store.send(onServerPage(.renameProfile(name: "work", newName: "office"))) {
       $0.pendingProfileRenames = [Self.pendingWork]
     }
     answer.yield(.server(status: 400))
@@ -5349,7 +5224,9 @@ struct SessionListFeatureTests {
       $0.pendingProfileRenames = []
       $0.loadError = "Couldn’t rename the profile."
     }
-    #expect(prefs.loadSelectedProfileID() == "work")
+    #expect(store.state.profiles == before)
+    #expect(prefs.loadSessionFilter().profileName == "work")
+    #expect(prefs.loadLastUsedProfile() == "work")
   }
 
   @Test(arguments: [nil, RESTError.server(status: 400)], [false, true])
@@ -5358,8 +5235,8 @@ struct SessionListFeatureTests {
     let (store, answer) = heldRenameStore(prefs)
     store.exhaustivity = .off
 
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "office"))
-    await store.send(.selectProfile(name: "home"))
+    await store.send(onServerPage(.renameProfile(name: "work", newName: "office")))
+    await store.send(.profilePicked(SessionScope(serverID: .test, profileName: "home")))
     if reloads {
       await store.send(.profilesResponse(.success([
         Profile(name: "default", isDefault: true), Profile(name: "home"),
@@ -5371,8 +5248,8 @@ struct SessionListFeatureTests {
     } else {
       await store.receive(\.renameProfileFailed)
     }
-    #expect(store.state.selectedProfileName == "home")
-    #expect(prefs.loadSelectedProfileID() == "home")
+    #expect(store.state.filter.profileName == "home")
+    #expect(prefs.loadSessionFilter().profileName == "home")
     #expect(
       store.state.profiles.map(\.name) == ["default", error == nil ? "office" : "work", "home"]
     )
@@ -5386,15 +5263,16 @@ struct SessionListFeatureTests {
     let (store, answer) = heldRenameStore(prefs)
     store.exhaustivity = .off
 
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "office"))
-    await store.send(.profilesRefreshed(
+    await store.send(onServerPage(.renameProfile(name: "work", newName: "office")))
+    await store.send(.profilesResponse(.success(
       refreshed.map { Profile(name: $0, isDefault: $0 == "default") }
-    ))
+    )))
     answer.yield(nil)
     await store.receive(\.renameProfileSucceeded)
     #expect(store.state.profiles.map(\.name) == ["default", "office"])
-    #expect(store.state.selectedProfileName == "office")
-    #expect(prefs.loadSelectedProfileID() == "office")
+    #expect(store.state.filter.profileName == "office")
+    #expect(prefs.loadSessionFilter().profileName == "office")
+    await store.finish()
   }
 
   /// The server can leave the old name out of a list it answers during the rename. The selection
@@ -5412,47 +5290,46 @@ struct SessionListFeatureTests {
     store.exhaustivity = .off
     let reload = reloaded.map { Profile(name: $0, isDefault: $0 == "default") }
 
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "office"))
+    await store.send(onServerPage(.renameProfile(name: "work", newName: "office")))
     await store.send(.profilesResponse(.success(reload)))
-    #expect(store.state.selectedProfileName == "work")
-    #expect(prefs.loadSelectedProfileID() == "work")
+    #expect(store.state.filter.profileName == "work")
+    #expect(prefs.loadSessionFilter().profileName == "work")
     #expect(store.state.profiles.map(\.name) == ["default", "work"] + reloaded.dropFirst())
     #expect(store.state.profiles[id: "work"]?.skillCount == 3)
 
     answer.yield(error)
     if error == nil {
       await store.receive(\.renameProfileSucceeded)
-      #expect(store.state.selectedProfileName == "office")
-      #expect(prefs.loadSelectedProfileID() == "office")
+      #expect(store.state.filter.profileName == "office")
+      #expect(prefs.loadSessionFilter().profileName == "office")
       #expect(store.state.profiles.map(\.name) == ["default", "office", "home"])
     } else {
       await store.receive(\.renameProfileFailed)
       #expect(store.state.loadError == "Couldn’t rename the profile.")
-      #expect(store.state.selectedProfileName == "work")
-      #expect(prefs.loadSelectedProfileID() == "work")
+      #expect(store.state.filter.profileName == "work")
+      #expect(prefs.loadSessionFilter().profileName == "work")
       #expect(store.state.profiles.map(\.name) == ["default", "work"] + reloaded.dropFirst())
 
       // The rename is over, so a profile that is missing now is really gone.
       await store.send(.profilesResponse(.success(reload)))
-      #expect(store.state.selectedProfileName == "default")
-      #expect(prefs.loadSelectedProfileID() == "default")
+      #expect(store.state.filter == SessionFilter(serverID: .test))
+      #expect(prefs.loadSessionFilter() == SessionFilter(serverID: .test))
       #expect(store.state.profiles.map(\.name) == reloaded)
     }
     await store.finish()
   }
 
-  /// A failed reload empties the list; the next one still finds the pending entry.
+  /// A failed reload says nothing about the profiles; the next one still finds the pending entry.
   @Test func failedReloadDuringARenameKeepsThePendingEntry() async {
     let prefs = PreferencesClient.inMemory()
     let (store, answer) = heldRenameStore(prefs)
     store.exhaustivity = .off
-    store.dependencies.hermesREST.sessions = { @Sendable _, _, _, _, _ in [] }
 
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "office"))
+    await store.send(onServerPage(.renameProfile(name: "work", newName: "office")))
     await store.send(.profilesResponse(.failure(.unreachable)))
-    #expect(store.state.profiles.isEmpty)
+    #expect(store.state.profiles.map(\.name) == ["default", "work", "home"])
     await store.send(.profilesResponse(.success([Profile(name: "default", isDefault: true)])))
-    #expect(store.state.selectedProfileName == "work")
+    #expect(store.state.filter.profileName == "work")
     #expect(store.state.profiles.map(\.name) == ["default", "work"])
 
     answer.yield(nil)
@@ -5466,11 +5343,11 @@ struct SessionListFeatureTests {
     let (store, answer) = heldRenameStore(.inMemory())
     store.exhaustivity = .off
 
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "office"))
+    await store.send(onServerPage(.renameProfile(name: "work", newName: "office")))
     await store.send(.deleteProfileSucceeded(name: "work"))
-    await store.send(.profilesRefreshed([Profile(name: "default", isDefault: true)]))
+    await store.send(.profilesResponse(.success([Profile(name: "default", isDefault: true)])))
     #expect(store.state.profiles.map(\.name) == ["default"])
-    #expect(store.state.selectedProfileName == "default")
+    #expect(store.state.filter == SessionFilter(serverID: .test))
 
     answer.yield(.notFound)
     await store.receive(\.renameProfileFailed)
@@ -5487,10 +5364,11 @@ struct SessionListFeatureTests {
       restoredWith.withValue { $0.append(profile) }
     }
 
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "office"))
+    await store.send(onServerPage(.renameProfile(name: "work", newName: "office")))
     await store.send(.archivedButtonTapped)
-    #expect(store.state.archived?.profileName == "work")
-    await store.send(.archived(.presented(.archivedResponse(.success([Session(id: "a1")])))))
+    #expect(store.state.archived?.sources.map(\.scope.profileName) == ["work"])
+    let row = Session(id: .test("a1", profile: "work"))
+    await store.send(.archived(.presented(.archivedResponse(.success([row])))))
 
     answer.yield(error)
     if error == nil {
@@ -5499,8 +5377,10 @@ struct SessionListFeatureTests {
       await store.receive(\.renameProfileFailed)
     }
     let expected = error == nil ? "office" : "work"
-    #expect(store.state.archived?.profileName == expected)
-    await store.send(.archived(.presented(.restoreButtonTapped(id: "a1"))))
+    #expect(store.state.archived?.sources.map(\.scope.profileName) == [expected])
+    await store.send(
+      .archived(.presented(.restoreButtonTapped(id: .test("a1", profile: expected))))
+    )
     await store.receive(\.archived.presented.restoreSucceeded)
     #expect(restoredWith.value == [expected])
     await store.finish()
@@ -5510,22 +5390,22 @@ struct SessionListFeatureTests {
     let (store, answer) = heldRenameStore(.inMemory())
     store.exhaustivity = .off
 
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "office"))
-    await store.send(.selectProfile(name: "home"))
+    await store.send(onServerPage(.renameProfile(name: "work", newName: "office")))
+    await store.send(.profilePicked(SessionScope(serverID: .test, profileName: "home")))
     await store.send(.archivedButtonTapped)
     answer.yield(nil)
     await store.receive(\.renameProfileSucceeded)
-    #expect(store.state.archived?.profileName == "home")
+    #expect(store.state.archived?.sources.map(\.scope.profileName) == ["home"])
     await store.finish()
   }
 
-  // (a) The persisted profile no longer exists on the server → re-home to default and fetch
-  // the default's (scoped) sessions unscoped-by-default-name.
-  @Test func taskReHomesWhenPersistedProfileMissing() async {
+  // (a) The stored choice names a profile the server no longer has → its server stays chosen.
+  @Test func taskClearsAChosenProfileThatIsGone() async {
     let prefs = PreferencesClient.inMemory()
-    prefs.saveSelectedProfileID("gone")
-    let scopedFetch = LockIsolated<[String]>([])
-    let store = TestStore(initialState: SessionListFeature.State(connection: connection)) {
+    prefs.saveSessionFilter(SessionFilter(serverID: .test, profileName: "gone"))
+    let store = TestStore(initialState: SessionListFeature.State(
+      connection: connection, profilesSupported: true
+    )) {
       SessionListFeature()
     } withDependencies: {
       $0.date = .constant(now)
@@ -5536,115 +5416,72 @@ struct SessionListFeatureTests {
       $0.hermesProfiles.list = { @Sendable _ in
         [Profile(name: "default", isDefault: true), Profile(name: "work")]
       }
-      $0.hermesProfiles.sessions = { @Sendable _, profile, _, _, _, _, source in
-        if source == .interactive { scopedFetch.withValue { $0.append(profile) } }
-        return [Session(id: "d1")]
-      }
+      $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
     }
+    store.exhaustivity = .off
 
     await store.send(.task) {
-      $0.now = self.now
-      $0.isLoading = true
-      $0.selectedProfileName = "gone" // loaded from the (now-stale) persisted pref
+      // Not judged before the server's profiles are known.
+      $0.filter = SessionFilter(serverID: .test, profileName: "gone")
     }
-    await store.receive(\.setupPush)
-    await store.receive(\.pushPluginStatusLoaded)
     await store.receive(\.profilesResponse.success) {
-      $0.profilesSupported = true
-      $0.profiles = [Profile(name: "default", isDefault: true), Profile(name: "work")]
-      $0.selectedProfileName = "default" // re-homed because "gone" is absent
+      $0.filter = SessionFilter(serverID: .test)
     }
-    await store.receive(\.sessionsResponse.success) {
-      $0.isLoading = false
-      $0.sessions = [Session(id: "d1")]
-      $0.statusSessions = [Session(id: "d1")]
-      $0.seenCounts = ["d1": 0]
-    }
-    await store.receive(\.cronJobsResponse.failure) {
-      $0.cronJobsSupported = false
-    }
-    #expect(prefs.loadSelectedProfileID() == "default") // persisted re-home
-    #expect(scopedFetch.value == ["default"]) // scoped to default
+    #expect(prefs.loadSessionFilter() == SessionFilter(serverID: .test))
     await store.send(.onDisappear)
   }
 
-  // (b) Deleting a NON-active profile removes it without touching the selection or refetching.
-  @Test func deleteNonActiveProfileLeavesSelectionAndDoesNotRefetch() async {
+  // (b) Deleting a profile the pills don't show removes it without touching their choice or
+  // refetching.
+  @Test func deleteOfAnotherProfileLeavesTheChoiceAndDoesNotRefetch() async {
     let prefs = PreferencesClient.inMemory()
     let deleted = LockIsolated<[String]>([])
+    let choice = SessionFilter(serverID: .test, profileName: "default")
     let store = TestStore(
       initialState: SessionListFeature.State(
         connection: connection,
+        filter: choice,
+        sessions: [Session(id: "d1"), Session(id: .test("w1", profile: "work"))],
         profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-        selectedProfileName: "default",
-        profilesSupported: true
+        profilesSupported: true,
+        settings: SettingsFeature.State(connection: connection)
       )
     ) {
       SessionListFeature()
     } withDependencies: {
-      $0.date = .constant(now)
       $0.preferences = prefs
       $0.hermesProfiles.delete = { @Sendable _, name in deleted.withValue { $0.append(name) } }
     }
+    store.exhaustivity = .off
 
-    await store.send(.deleteProfileButtonTapped(name: "work")) {
-      $0.confirmationDialog = ConfirmationDialogState {
-        TextState("Delete profile?")
-      } actions: {
-        ButtonState(role: .destructive, action: .confirmDeleteProfile(name: "work")) {
-          TextState("Delete")
-        }
-        ButtonState(role: .cancel) {
-          TextState("Cancel")
-        }
-      } message: {
-        TextState("This permanently deletes the profile and its sessions on the server.")
-      }
-    }
-    await store.send(.confirmationDialog(.presented(.confirmDeleteProfile(name: "work")))) {
-      $0.confirmationDialog = nil
-    }
-    // Non-active deletion: profile removed, selection untouched, no re-home/refetch.
+    await store.send(onServerPage(.deleteProfile(name: "work")))
     await store.receive(\.deleteProfileSucceeded) {
       $0.profiles = [Profile(name: "default", isDefault: true)]
+      $0.sessions = [Session(id: "d1")] // its rows go with it
     }
+    await store.finish()
     #expect(deleted.value == ["work"])
-    #expect(store.state.selectedProfileName == "default")
+    #expect(store.state.filter == choice)
+    #expect(!store.state.isLoading)
   }
 
-  // (c) Delete RPC throws → surface the error and leave the list intact.
+  // (c) Delete RPC throws after the page was left → the list shows the error and stays intact.
   @Test func deleteProfileFailureSetsErrorAndRestoresList() async {
     let store = TestStore(
       initialState: SessionListFeature.State(
         connection: connection,
         profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-        selectedProfileName: "default",
-        profilesSupported: true
+        profilesSupported: true,
+        settings: SettingsFeature.State(connection: connection)
       )
     ) {
       SessionListFeature()
     } withDependencies: {
-      $0.date = .constant(now)
       $0.hermesProfiles.delete = { @Sendable _, _ in throw RESTError.server(status: 500) }
     }
+    store.exhaustivity = .off
 
-    await store.send(.deleteProfileButtonTapped(name: "work")) {
-      $0.confirmationDialog = ConfirmationDialogState {
-        TextState("Delete profile?")
-      } actions: {
-        ButtonState(role: .destructive, action: .confirmDeleteProfile(name: "work")) {
-          TextState("Delete")
-        }
-        ButtonState(role: .cancel) {
-          TextState("Cancel")
-        }
-      } message: {
-        TextState("This permanently deletes the profile and its sessions on the server.")
-      }
-    }
-    await store.send(.confirmationDialog(.presented(.confirmDeleteProfile(name: "work")))) {
-      $0.confirmationDialog = nil
-    }
+    await store.send(onServerPage(.deleteProfile(name: "work")))
     await store.receive(\.deleteProfileFailed) {
       $0.loadError = "Couldn’t delete the profile."
     }
@@ -5652,17 +5489,16 @@ struct SessionListFeatureTests {
     #expect(store.state.profiles.map(\.name) == ["default", "work"])
   }
 
-  // (d) A real differing rename succeeds: the RPC is called with (name, newName).
+  // (d) A rename asked on the server's page: the RPC is called with (name, newName).
   @Test func renameCustomProfileSucceeds() async {
     let prefs = PreferencesClient.inMemory()
-    prefs.saveSelectedProfileID("work")
     let renamed = LockIsolated<[(String, String)]>([])
     let store = TestStore(
       initialState: SessionListFeature.State(
         connection: connection,
         profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-        selectedProfileName: "work",
-        profilesSupported: true
+        profilesSupported: true,
+        settings: SettingsFeature.State(connection: connection)
       )
     ) {
       SessionListFeature()
@@ -5672,8 +5508,9 @@ struct SessionListFeatureTests {
         renamed.withValue { $0.append((name, newName)) }
       }
     }
+    store.exhaustivity = .off
 
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "work-renamed")) {
+    await store.send(onServerPage(.renameProfile(name: "work", newName: "work-renamed"))) {
       $0.pendingProfileRenames = [
         SessionListFeature.PendingProfileRename(profile: Profile(name: "work"), index: 1)
       ]
@@ -5681,107 +5518,10 @@ struct SessionListFeatureTests {
     await store.receive(\.renameProfileSucceeded) {
       $0.profiles = [Profile(name: "default", isDefault: true), Profile(name: "work-renamed")]
       $0.pendingProfileRenames = []
-      $0.selectedProfileName = "work-renamed"
     }
     #expect(renamed.value.count == 1)
     #expect(renamed.value.first?.0 == "work")
     #expect(renamed.value.first?.1 == "work-renamed")
-    #expect(prefs.loadSelectedProfileID() == "work-renamed")
-  }
-
-  /// The header's Edit menu (Rename / Delete) shows only for a KNOWN custom profile: never
-  /// the default one, never before the profiles list holds the selection, and never on an
-  /// agent without the profiles API.
-  @Test func canEditSelectedProfileOnlyForAKnownCustomProfile() {
-    var state = SessionListFeature.State(
-      connection: connection,
-      profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-      selectedProfileName: "work",
-      profilesSupported: true
-    )
-    #expect(state.canEditSelectedProfile)
-
-    state.selectedProfileName = "default"
-    #expect(!state.canEditSelectedProfile, "the default profile is never editable")
-
-    state.selectedProfileName = "personal"
-    #expect(!state.canEditSelectedProfile, "a selection the list hasn't loaded yet")
-
-    state.selectedProfileName = "work"
-    state.profilesSupported = false
-    #expect(!state.canEditSelectedProfile, "no profiles API")
-  }
-
-  // The rename ALERT flow: open seeds the draft, confirm forwards the entered name.
-  @Test func renameProfileAlertOpensAndConfirms() async {
-    let prefs = PreferencesClient.inMemory()
-    prefs.saveSelectedProfileID("work")
-    let renamed = LockIsolated<[(String, String)]>([])
-    let store = TestStore(
-      initialState: SessionListFeature.State(
-        connection: connection,
-        profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-        selectedProfileName: "work",
-        profilesSupported: true
-      )
-    ) {
-      SessionListFeature()
-    } withDependencies: {
-      $0.preferences = prefs
-      $0.hermesProfiles.rename = { @Sendable _, name, newName in
-        renamed.withValue { $0.append((name, newName)) }
-      }
-    }
-
-    // Opening the alert seeds the draft with the current name.
-    await store.send(.renameProfileTapped(name: "work")) {
-      $0.renamingProfileName = "work"
-      $0.profileRenameDraft = "work"
-    }
-    // User edits the draft.
-    await store.send(.binding(.set(\.profileRenameDraft, "work-2"))) {
-      $0.profileRenameDraft = "work-2"
-    }
-    // Confirm clears the alert and forwards the entered name to the rename action.
-    await store.send(.confirmRenameProfile) {
-      $0.renamingProfileName = nil
-      $0.profileRenameDraft = ""
-    }
-    await store.receive(\.renameProfileButtonTapped) {
-      $0.pendingProfileRenames = [
-        SessionListFeature.PendingProfileRename(profile: Profile(name: "work"), index: 1)
-      ]
-    }
-    await store.receive(\.renameProfileSucceeded) {
-      $0.profiles = [Profile(name: "default", isDefault: true), Profile(name: "work-2")]
-      $0.pendingProfileRenames = []
-      $0.selectedProfileName = "work-2"
-    }
-    #expect(renamed.value.first?.1 == "work-2")
-  }
-
-  // Cancelling the rename alert dismisses it without renaming.
-  @Test func renameProfileAlertCancelDismisses() async {
-    let store = TestStore(
-      initialState: SessionListFeature.State(
-        connection: connection,
-        profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-        selectedProfileName: "work",
-        profilesSupported: true
-      )
-    ) {
-      SessionListFeature()
-    }
-
-    await store.send(.renameProfileTapped(name: "work")) {
-      $0.renamingProfileName = "work"
-      $0.profileRenameDraft = "work"
-    }
-    await store.send(.cancelRenameProfile) {
-      $0.renamingProfileName = nil
-      $0.profileRenameDraft = ""
-    }
-    #expect(store.state.profiles.map(\.name) == ["default", "work"])
   }
 
   // MARK: Event-driven working glow (Task 7)
@@ -5912,14 +5652,14 @@ struct SessionListFeatureTests {
   }
 
   @Test func renamingTheSelectedProfileKeepsStatusSessions() async {
-    // Same sessions under a new name: no reset (only a scope change to OTHER rows resets).
+    // Same sessions under a new name: the rows stay and carry it.
     let store = TestStore(
       initialState: SessionListFeature.State(
         connection: connection,
-        statusSessions: [Session(id: "w1")],
+        statusSessions: [Session(id: .test("w1", profile: "work"))],
         profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-        selectedProfileName: "work",
-        profilesSupported: true
+        profilesSupported: true,
+        settings: SettingsFeature.State(connection: connection)
       )
     ) {
       SessionListFeature()
@@ -5927,18 +5667,13 @@ struct SessionListFeatureTests {
       $0.preferences = .inMemory()
       $0.hermesProfiles.rename = { @Sendable _, _, _ in }
     }
+    store.exhaustivity = .off
 
-    await store.send(.renameProfileButtonTapped(name: "work", newName: "job")) {
-      $0.pendingProfileRenames = [
-        SessionListFeature.PendingProfileRename(profile: Profile(name: "work"), index: 1)
-      ]
-    }
+    await store.send(onServerPage(.renameProfile(name: "work", newName: "job")))
     await store.receive(\.renameProfileSucceeded) {
       $0.profiles = [Profile(name: "default", isDefault: true), Profile(name: "job")]
-      $0.pendingProfileRenames = []
-      $0.selectedProfileName = "job"
+      $0.statusSessions = [Session(id: .test("w1", profile: "job"))]
     }
-    #expect(store.state.statusSessions == [Session(id: "w1")])
   }
 
   // Poll backstop: a session that started working ELSEWHERE (no open chat, so no delegate)
@@ -5995,44 +5730,45 @@ struct SessionListFeatureTests {
 
   // MARK: Literal default profile on the wire (#114)
 
-  /// One wire-profile scenario: the selected profile, whether the agent has the profiles
-  /// API, and the `profile` every session-scoped mutation must carry.
+  /// One wire-profile scenario: the row's profile, whether the agent has the profiles API, and
+  /// the `profile` every session-scoped mutation must carry.
   struct WireProfileCase: Sendable, CustomTestStringConvertible {
-    let selected: String
+    let profile: String
     let profilesSupported: Bool
     let expected: String?
     var testDescription: String {
-      "\(selected), profilesSupported=\(profilesSupported) → \(expected ?? "nil")"
+      "\(profile), profilesSupported=\(profilesSupported) → \(expected ?? "nil")"
     }
   }
 
   nonisolated static let wireProfileCases: [WireProfileCase] = [
     // An omitted profile is the server's LAUNCH profile, not "default" — send it literally.
-    WireProfileCase(selected: "default", profilesSupported: true, expected: "default"),
-    WireProfileCase(selected: "work", profilesSupported: true, expected: "work"),
+    WireProfileCase(profile: "default", profilesSupported: true, expected: "default"),
+    WireProfileCase(profile: "work", profilesSupported: true, expected: "work"),
     // No profiles API → byte-identical legacy requests (no `profile` at all).
-    WireProfileCase(selected: "default", profilesSupported: false, expected: nil),
-    WireProfileCase(selected: "work", profilesSupported: false, expected: nil),
+    WireProfileCase(profile: "default", profilesSupported: false, expected: nil),
+    WireProfileCase(profile: "work", profilesSupported: false, expected: nil),
   ]
 
   @Test(arguments: wireProfileCases)
-  func scopedProfileNameIsTheLiteralSelectionWhenProfilesAreSupported(_ c: WireProfileCase) {
-    var state = SessionListFeature.State(connection: connection, selectedProfileName: c.selected)
+  func wireProfileIsTheLiteralNameWhenProfilesAreSupported(_ c: WireProfileCase) {
+    var state = SessionListFeature.State(connection: connection)
     state.profilesSupported = c.profilesSupported
-    #expect(state.scopedProfileName == c.expected)
+    #expect(
+      state.wireProfile(SessionScope(serverID: .test, profileName: c.profile)) == c.expected
+    )
   }
 
   @Test(arguments: wireProfileCases)
   func archiveSendsTheWireProfile(_ c: WireProfileCase) async {
     let captured = LockIsolated<[String?]>([])
-    var initial = SessionListFeature.State(
-      connection: connection, sessions: [Session(id: "a")], selectedProfileName: c.selected
-    )
+    let a = ChatID.test("a", profile: c.profile)
+    var initial = SessionListFeature.State(connection: connection, sessions: [Session(id: a)])
     initial.profilesSupported = c.profilesSupported
     initial.confirmationDialog = ConfirmationDialogState {
       TextState("Archive session?")
     } actions: {
-      ButtonState(role: .destructive, action: .confirmArchive(id: "a")) { TextState("Archive") }
+      ButtonState(role: .destructive, action: .confirmArchive(id: a)) { TextState("Archive") }
     }
     let store = TestStore(initialState: initial) {
       SessionListFeature()
@@ -6043,10 +5779,10 @@ struct SessionListFeatureTests {
       }
     }
 
-    await store.send(.confirmationDialog(.presented(.confirmArchive(id: "a")))) {
+    await store.send(.confirmationDialog(.presented(.confirmArchive(id: a)))) {
       $0.confirmationDialog = nil
       $0.sessions = []
-      $0.archivingIDs = ["a"]
+      $0.archivingIDs = [a]
     }
     await store.receive(\.delegate.sessionArchived)
     await store.receive(\.archiveSucceeded) {
@@ -6059,9 +5795,9 @@ struct SessionListFeatureTests {
   @Test(arguments: wireProfileCases)
   func renameSendsTheWireProfile(_ c: WireProfileCase) async {
     let captured = LockIsolated<[String?]>([])
+    let a = ChatID.test("a", profile: c.profile)
     var initial = SessionListFeature.State(
-      connection: connection, sessions: [Session(id: "a", title: "Old")],
-      selectedProfileName: c.selected
+      connection: connection, sessions: [Session(id: a, title: "Old")]
     )
     initial.profilesSupported = c.profilesSupported
     let store = TestStore(initialState: initial) {
@@ -6072,18 +5808,18 @@ struct SessionListFeatureTests {
       }
     }
 
-    await store.send(.renameButtonTapped(id: "a")) {
-      $0.renamingID = "a"
+    await store.send(.renameButtonTapped(id: a)) {
+      $0.renamingID = a
       $0.renameDraft = "Old"
     }
     await store.send(\.binding.renameDraft, "New") {
       $0.renameDraft = "New"
     }
     await store.send(.confirmRename) {
-      $0.sessions[id: "a"]?.title = "New"
+      $0.sessions[id: a]?.title = "New"
       $0.renamingID = nil
       $0.renameDraft = ""
-      $0.renamingInFlightIDs = ["a"]
+      $0.renamingInFlightIDs = [a]
     }
     await store.receive(\.renameSucceeded) {
       $0.renamingInFlightIDs = []
@@ -6095,14 +5831,13 @@ struct SessionListFeatureTests {
   @Test(arguments: wireProfileCases)
   func deleteSendsTheWireProfile(_ c: WireProfileCase) async {
     let captured = LockIsolated<[String?]>([])
-    var initial = SessionListFeature.State(
-      connection: connection, sessions: [Session(id: "a")], selectedProfileName: c.selected
-    )
+    let a = ChatID.test("a", profile: c.profile)
+    var initial = SessionListFeature.State(connection: connection, sessions: [Session(id: a)])
     initial.profilesSupported = c.profilesSupported
     initial.confirmationDialog = ConfirmationDialogState {
       TextState("Delete session?")
     } actions: {
-      ButtonState(role: .destructive, action: .confirmDelete(id: "a")) { TextState("Delete") }
+      ButtonState(role: .destructive, action: .confirmDelete(id: a)) { TextState("Delete") }
     }
     let store = TestStore(initialState: initial) {
       SessionListFeature()
@@ -6113,10 +5848,10 @@ struct SessionListFeatureTests {
       }
     }
 
-    await store.send(.confirmationDialog(.presented(.confirmDelete(id: "a")))) {
+    await store.send(.confirmationDialog(.presented(.confirmDelete(id: a)))) {
       $0.confirmationDialog = nil
       $0.sessions = []
-      $0.deletingIDs = ["a"]
+      $0.deletingIDs = [a]
     }
     await store.receive(\.delegate.sessionDeleted)
     await store.receive(\.deleteSucceeded) {
@@ -6127,15 +5862,17 @@ struct SessionListFeatureTests {
     #expect(captured.value == [c.expected])
   }
 
-  // Search hits are opened and mutated under `scopedProfileName`, so the search must come
-  // from that same profile (an unscoped search hits the server's launch profile).
+  // Search hits are opened and mutated in the profile they came from, so the search names it
+  // literally (an unscoped search hits the server's launch profile).
   @Test(arguments: wireProfileCases)
   func searchSendsTheWireProfile(_ c: WireProfileCase) async {
     let clock = TestClock()
     let captured = LockIsolated<[String?]>([])
-    var initial = SessionListFeature.State(connection: connection, selectedProfileName: c.selected)
-    initial.profilesSupported = c.profilesSupported
-    let store = TestStore(initialState: initial) {
+    let store = TestStore(initialState: SessionListFeature.State(
+      connection: connection,
+      profiles: c.profilesSupported ? [Profile(name: c.profile)] : [],
+      profilesSupported: c.profilesSupported
+    )) {
       SessionListFeature()
     } withDependencies: {
       $0.continuousClock = clock
@@ -6151,9 +5888,9 @@ struct SessionListFeatureTests {
     #expect(captured.value == [c.expected])
   }
 
-  // A successful probe persists the selection — "default" included — which is what
-  // `AppFeature.makeHomeState` reads as "this agent has the profiles API" next launch.
-  @Test func profilesProbeSuccessPersistsTheSelectionIncludingDefault() async {
+  // A successful probe persists that the agent has the profiles API, which is what
+  // `AppFeature.makeHomeState` reads next launch.
+  @Test func profilesProbeSuccessPersistsTheVerdict() async {
     let prefs = PreferencesClient.inMemory()
     let store = TestStore(initialState: SessionListFeature.State(connection: connection)) {
       SessionListFeature()
@@ -6164,14 +5901,14 @@ struct SessionListFeatureTests {
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
     }
 
-    #expect(prefs.loadSelectedProfileID() == nil)
+    #expect(!prefs.knowsProfiles(of: .test))
     await store.send(.profilesResponse(.success([Profile(name: "default")]))) {
       $0.profilesSupported = true
       $0.profiles = [Profile(name: "default")]
       $0.isLoading = true
       $0.now = self.now
     }
-    #expect(prefs.loadSelectedProfileID() == "default")
+    #expect(prefs.knowsProfiles(of: .test))
     await store.receive(\.sessionsResponse.success) {
       $0.statusSessions = []
     }
@@ -6181,94 +5918,43 @@ struct SessionListFeatureTests {
     }
   }
 
-  // Only the probe's 404 verdict withdraws the persisted capability; a transient failure
-  // keeps it for the next launch.
-  @Test(arguments: [(RESTError.notFound, nil), (RESTError.unreachable, "work")] as [(RESTError, String?)])
+  // Only the probe's 404 verdict withdraws the persisted capability, and the rows of the other
+  // profiles with it; a transient failure keeps both, and the next load asks again.
+  @Test(arguments: [(RESTError.notFound, false), (RESTError.unreachable, true)])
   func profilesProbeFailureWithdrawsThePersistedVerdictOnlyOnNotFound(
-    error: RESTError, persisted: String?
+    error: RESTError, keeps: Bool
   ) async {
     let prefs = PreferencesClient.inMemory()
-    prefs.saveSelectedProfileID("work")
-    var initial = SessionListFeature.State(connection: connection, selectedProfileName: "work")
-    initial.profilesSupported = true
-    initial.statusSessions = [Session(id: "w1")]
-    let store = TestStore(initialState: initial) {
+    prefs.saveProfilesSupported(.test, true)
+    let work = Session(id: .test("w1", profile: "work"))
+    let store = TestStore(
+      initialState: SessionListFeature.State(
+        connection: connection, sessions: [work], statusSessions: [work],
+        profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
+        profilesSupported: true, cronJobsSupported: false
+      )
+    ) {
       SessionListFeature()
     } withDependencies: {
       $0.date = .constant(now)
       $0.preferences = prefs
       $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in [] }
-      $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
+      $0.hermesProfiles.sessions = { @Sendable _, profile, _, _, _, _, source in
+        profile == "work" && source == .interactive ? [work] : []
+      }
     }
+    store.exhaustivity = .off
 
-    await store.send(.profilesResponse(.failure(error))) {
-      $0.profilesSupported = false
-      // The scope moved from "work" to the unscoped launch profile: different rows.
-      $0.statusSessions = nil
-      $0.isLoading = true
-      $0.now = self.now
-    }
-    #expect(prefs.loadSelectedProfileID() == persisted)
-    await store.receive(\.sessionsResponse.success) {
-      $0.statusSessions = []
-    }
-    await store.receive(\.cronJobsResponse.failure) {
-      $0.isLoading = false
-      $0.cronJobsSupported = false
-    }
-  }
-
-  /// `(captured, selected)`: a failed removal captured under one wire scope while the list
-  /// now shows another — including a pre-probe `nil` capture (the server's launch profile)
-  /// against the literal "default" list.
-  nonisolated static let otherWireScopeCases: [(String?, String)] = [
-    (nil, "default"), (nil, "work"), ("default", "work"),
-  ]
-
-  // A failed archive/delete captured under a DIFFERENT wire scope than the list now shows
-  // is not re-inserted.
-  @Test(arguments: otherWireScopeCases)
-  func archiveFailureFromAnotherWireScopeDoesNotReinsert(captured: String?, selected: String) async {
-    var initial = SessionListFeature.State(
-      connection: connection, sessions: [Session(id: "b")], selectedProfileName: selected
-    )
-    initial.profilesSupported = true
-    initial.archivingIDs = ["a"]
-    let store = TestStore(initialState: initial) {
-      SessionListFeature()
-    } withDependencies: {
-      $0.preferences = .inMemory()
-    }
-
-    await store.send(.archiveFailed(
-      id: "a", session: Session(id: "a"), index: 0, pinIndex: nil,
-      seenCount: nil, profileName: captured, searchQuery: "", error: .unreachable
-    )) {
-      $0.archivingIDs = []
-      $0.loadError = "Couldn’t archive the session."
-    }
-  }
-
-  @Test(arguments: otherWireScopeCases)
-  func deleteFailureFromAnotherWireScopeDoesNotReinsert(captured: String?, selected: String) async {
-    var initial = SessionListFeature.State(
-      connection: connection, sessions: [Session(id: "b")], selectedProfileName: selected
-    )
-    initial.profilesSupported = true
-    initial.deletingIDs = ["a"]
-    let store = TestStore(initialState: initial) {
-      SessionListFeature()
-    } withDependencies: {
-      $0.preferences = .inMemory()
-    }
-
-    await store.send(.deleteFailed(
-      id: "a", session: Session(id: "a"), index: 0, pinIndex: nil,
-      seenCount: nil, profileName: captured, searchQuery: "", error: .unreachable
-    )) {
-      $0.deletingIDs = []
-      $0.loadError = "Couldn’t delete the session."
-    }
+    await store.send(.profilesResponse(.failure(error)))
+    await store.receive(\.sessionsResponse.success)
+    if keeps { await store.receive(\.sessionsResponse.success) }
+    #expect(store.state.profilesSupported == keeps)
+    #expect(store.state.profiles.count == (keeps ? 2 : 0))
+    #expect(store.state.sessions.map(\.id) == (keeps ? [work.id] : []))
+    #expect(store.state.statusSessions == store.state.sessions)
+    #expect(store.state.servers[id: .test]?.needsProfilesProbe == keeps)
+    #expect(prefs.knowsProfiles(of: .test) == keeps)
+    await store.finish()
   }
 
   @Test func archiveFailureUnderLiteralDefaultStillReinsertsUnderDefault() async {
@@ -6285,7 +5971,7 @@ struct SessionListFeatureTests {
 
     await store.send(.archiveFailed(
       id: "a", session: session, index: 1, pinIndex: nil,
-      seenCount: nil, profileName: "default", searchQuery: "", error: .unreachable
+      seenCount: nil, searchQuery: "", error: .unreachable
     )) {
       $0.archivingIDs = []
       $0.sessions = [Session(id: "b"), session]

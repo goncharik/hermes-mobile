@@ -33,17 +33,18 @@ public struct AgentStatusProjection: Equatable, Sendable {
   /// no unfiltered list yet — is decided before this, by `AppFeature.State.agentStatusInputs`.
   ///
   /// - Parameters:
-  ///   - sessions: the list's unfiltered rows (`SessionListFeature.State.statusSessions`).
+  ///   - sessions: the list's rows of every server and profile, whatever the pills show
+  ///     (`SessionListFeature.State.statusSessions`).
   ///   - needsInput: `AppFeature.State.needsInputSessionIDs`.
   ///   - slotRunning: the live slot's session id and running flag; it overrides that row's
   ///     polled `isActive` (the slot's events are authoritative). `nil` when there is no slot,
-  ///     its id hasn't resolved, or it is on another server than the list.
+  ///     its id hasn't resolved, or its server is not listed.
   ///   - slotSession: the live slot as a row, used only when `sessions` doesn't carry its id
-  ///     (a new chat the list hasn't fetched since it was created, or a chat in another profile
-  ///     than the list shows) and the slot is running or needs input — so the first turn of a new
-  ///     chat counts at once.
+  ///     yet (a new chat the list hasn't fetched since it was created) and the slot is running
+  ///     or needs input — so the first turn of a new chat counts at once.
   ///   - showsTitles: the "Show session titles" pref.
-  ///   - profile: the wire profile of a row, stamped on it for the `openSession` link.
+  ///   - profile: a chat's wire profile (`nil` on a server without the profiles API), stamped on
+  ///     its row for the `openSession` link.
   ///   - finishedByPush: sessions a turn-complete / error push reported over while the app was
   ///     backgrounded (`AppFeature.State.pushFinishedSessionIDs`). Overrides the live slot's
   ///     running flag and its needs-input card, both stale with its socket down; the list row

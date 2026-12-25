@@ -103,7 +103,7 @@ struct OnboardingTipsView: View {
     private var detail: String {
       switch tip {
       case .profiles:
-        "Tap the pill at the top to move between your agent’s profiles."
+        "Tap the pill above your sessions to see one profile at a time."
       case .swipeActions:
         switch swipeAction {
         case .archive: "Swipe a session left to archive or rename it."

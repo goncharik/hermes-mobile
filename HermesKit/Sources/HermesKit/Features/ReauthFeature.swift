@@ -40,6 +40,11 @@ public struct ReauthFeature {
     public var password: String
     public var token: String
     public var status: Status
+    /// The app has other servers too, so this sign-in can wait: "Quit to start" is "Not now".
+    public var canWait = false
+
+    /// The button that leaves the sheet without signing in.
+    public var quitTitle: String { canWait ? "Not now" : "Quit to start" }
 
     public init(
       serverID: ServerID,
@@ -164,6 +169,8 @@ public struct ReauthFeature {
       case reauthenticated(connection: ServerConnection, sameUser: Bool)
       /// "Quit to start" — `AppFeature` performs a full logout back to onboarding.
       case quit
+      /// "Not now" — `AppFeature` closes the sheet; nothing else changes.
+      case notNow
     }
   }
 
@@ -182,7 +189,7 @@ public struct ReauthFeature {
         return .none
 
       case .quitTapped:
-        return .send(.delegate(.quit))
+        return .send(.delegate(state.canWait ? .notNow : .quit))
 
       case .signInTapped:
         state.status = .validating

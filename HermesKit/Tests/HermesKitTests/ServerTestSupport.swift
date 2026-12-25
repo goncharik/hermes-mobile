@@ -87,9 +87,6 @@ extension PreferencesClient {
   func savePinnedIDs(_ ids: [ChatID]) { savePinnedIDs(.test, ids) }
   func loadSeenCounts() -> [ChatID: Int] { loadSeenCounts(.test) }
   func saveSeenCounts(_ counts: [ChatID: Int]) { saveSeenCounts(.test, counts) }
-  func loadSelectedProfileID() -> String? { loadSelectedProfileID(.test) }
-  func saveSelectedProfileID(_ name: String) { saveSelectedProfileID(.test, name) }
-  func clearSelectedProfileID() { clearSelectedProfileID(.test) }
   func loadLastUsedProfile() -> String? { loadLastUsedProfile(.test) }
   func saveLastUsedProfile(_ name: String) { saveLastUsedProfile(.test, name) }
 
@@ -112,6 +109,134 @@ extension ChatSnapshotClient {
 
   func deleteDraft(_ sessionID: String, _ profile: String?) {
     deleteDraft(.test(sessionID, profile: profile))
+  }
+}
+
+// MARK: - Session list
+
+// The list with one server: its facts read straight off the state, and its answers without the
+// server and profile they are for (that of the rows, else `default`).
+
+extension SessionListFeature.State {
+  var profiles: IdentifiedArrayOf<Profile> {
+    get { servers[id: runningServerID]?.profiles ?? [] }
+    set { servers[id: runningServerID]?.profiles = newValue }
+  }
+
+  var profilesSupported: Bool {
+    get { servers[id: runningServerID]?.profilesSupported ?? false }
+    set { servers[id: runningServerID]?.profilesSupported = newValue }
+  }
+
+  var deleteSupported: Bool {
+    get { servers[id: runningServerID]?.deleteSupported ?? false }
+    set { servers[id: runningServerID]?.deleteSupported = newValue }
+  }
+
+  var cronJobsSupported: Bool {
+    get { servers[id: runningServerID]?.cronJobsSupported ?? false }
+    set { servers[id: runningServerID]?.cronJobsSupported = newValue }
+  }
+
+  var pendingProfileRenames: IdentifiedArrayOf<SessionListFeature.PendingProfileRename> {
+    get { servers[id: runningServerID]?.pendingProfileRenames ?? [] }
+    set { servers[id: runningServerID]?.pendingProfileRenames = newValue }
+  }
+
+  /// What the failed load of its one profile left above the list.
+  var loadProblem: ServerProblem? {
+    get { servers[id: runningServerID]?.loadProblems.values.first }
+    set { servers[id: runningServerID]?.loadProblems = newValue.map { ["default": $0] } ?? [:] }
+  }
+
+  /// The list right after a sign-in on `connection` while `old`, without a stored sign-in, is
+  /// listed too.
+  static func landing(
+    on connection: ServerConnection, besides old: Server
+  ) -> SessionListFeature.State {
+    var state = SessionListFeature.State(connection: connection, servers: [old])
+    state.servers[id: old.id]?.signInProblem = .needsSignIn
+    return state
+  }
+}
+
+extension SessionListFeature.Action {
+  static func sessionsResponse(_ result: Result<[Session], RESTError>) -> Self {
+    let scope = (try? result.get())?.first?.id.scope ?? SessionScope(serverID: .test)
+    return .chatsLoaded(scope, result, replacesAll: true)
+  }
+
+  static func cronJobsResponse(_ result: Result<[CronJob], RESTError>) -> Self {
+    let scope = (try? result.get())?.first?.id.scope ?? SessionScope(serverID: .test)
+    return .cronJobsLoaded(scope, result)
+  }
+
+  static func profilesResponse(_ result: Result<[Profile], RESTError>) -> Self {
+    .profilesLoaded(.test, result)
+  }
+}
+
+extension SessionListFeature.Action.AllCasePaths {
+  var sessionsResponse: AnyCasePath<SessionListFeature.Action, Result<[Session], RESTError>> {
+    AnyCasePath(embed: { .sessionsResponse($0) }) {
+      if case let .chatsLoaded(_, result, _) = $0 { result } else { nil }
+    }
+  }
+
+  var cronJobsResponse: AnyCasePath<SessionListFeature.Action, Result<[CronJob], RESTError>> {
+    AnyCasePath(embed: { .cronJobsResponse($0) }) {
+      if case let .cronJobsLoaded(_, result) = $0 { result } else { nil }
+    }
+  }
+
+  var profilesResponse: AnyCasePath<SessionListFeature.Action, Result<[Profile], RESTError>> {
+    AnyCasePath(embed: { .profilesResponse($0) }) {
+      if case let .profilesLoaded(_, result) = $0 { result } else { nil }
+    }
+  }
+}
+
+extension ArchivedSessionsFeature.State {
+  init(
+    connection: ServerConnection, profileName: String? = nil,
+    sessions: IdentifiedArrayOf<Session> = [], isLoading: Bool = false, loadError: String? = nil,
+    now: Date = Date(timeIntervalSince1970: 0), restoringIDs: Set<ChatID> = [],
+    deletingIDs: Set<ChatID> = [], deleteSupported: Bool = true, copiedIDToastToken: Int? = nil
+  ) {
+    let source = ArchivedSessionsFeature.Source(
+      scope: SessionScope(serverID: connection.serverID, profileName: profileName),
+      connection: connection, hasProfiles: profileName != nil, deleteSupported: deleteSupported
+    )
+    self.init(
+      sources: [source], sessions: sessions, loadError: loadError, now: now,
+      restoringIDs: restoringIDs, deletingIDs: deletingIDs, copiedIDToastToken: copiedIDToastToken
+    )
+    self.isLoading = isLoading
+  }
+
+  var isLoading: Bool {
+    get { !pendingScopes.isEmpty }
+    set { pendingScopes = newValue ? Set(sources.map(\.scope)) : [] }
+  }
+
+  var deleteSupported: Bool {
+    get { sources[0].deleteSupported }
+    set { sources[0].deleteSupported = newValue }
+  }
+}
+
+extension ArchivedSessionsFeature.Action {
+  static func archivedResponse(_ result: Result<[Session], RESTError>) -> Self {
+    let scope = (try? result.get())?.first?.id.scope ?? SessionScope(serverID: .test)
+    return .archivedLoaded(scope, result)
+  }
+}
+
+extension ArchivedSessionsFeature.Action.AllCasePaths {
+  var archivedResponse: AnyCasePath<ArchivedSessionsFeature.Action, Result<[Session], RESTError>> {
+    AnyCasePath(embed: { .archivedResponse($0) }) {
+      if case let .archivedLoaded(_, result) = $0 { result } else { nil }
+    }
   }
 }
 
