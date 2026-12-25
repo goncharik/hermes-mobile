@@ -2,12 +2,10 @@ format = 1
 name = "task-045bd59c3258a92e515412ec81b16415"
 author = "anonymous"
 created = "2026-12-25T03:39:17Z"
-base = "c3eede3ee886f30f2d501d7d76f1081105a456d7"
+base = "3ec781598988f3e712b83b298f37c73a4b488eac"
 status = "open"
 head = "c3eede3ee886f30f2d501d7d76f1081105a456d7"
 ready_head = "032cbb39d69ac51ceb238006a5113bd28fccadf5"
-parent = "task-da6ef04cb70d7331afeb5acd9022d653"
-parent_head = "c3eede3ee886f30f2d501d7d76f1081105a456d7"
 
 [[revisions]]
 n = 1
