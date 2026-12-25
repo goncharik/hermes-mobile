@@ -30,6 +30,11 @@ public struct AppFeature {
     /// focus (`docs/features/ipad-layout.md`). Compact never bumps: there a fill pushes a new
     /// marker, whose destination is a new view.
     public internal(set) var slotGeneration: Int = 0
+    /// Bumped in regular width whenever the list has something to say that the user must see
+    /// (`showChatNotFound`): the app shell opens the list column, which the user may have hidden.
+    /// A counter, because the same message twice in a row is no state change. Compact never bumps:
+    /// there the list is reached by emptying the path.
+    public internal(set) var showListRequests: Int = 0
     /// True during the launch auto-connect probe — `AppView` shows a brief placeholder
     /// instead of flashing the onboarding screen.
     public var autoConnecting: Bool
@@ -1908,11 +1913,12 @@ public struct AppFeature {
   }
 
   /// Leave whatever covers the list and say it there. In compact an open chat is popped (a running
-  /// one goes on detached, as after a Back tap); in regular the list is on screen already.
+  /// one goes on detached, as after a Back tap); in regular the shell opens the list column.
   private func showChatNotFound(_ state: inout State, _ message: String) -> Effect<Action> {
     state.home?.dismissPresentations()
     state.home?.chatLookup = .notFound(message)
     state.path.removeAll()
+    if state.layout == .regular { state.showListRequests &+= 1 }
     let leavesSettings: Effect<Action> = state.home?.selectedTab == .settings
       ? .send(.home(.selectTab(.sessions))) : .none
     return .merge(setBadge(state), leavesSettings)

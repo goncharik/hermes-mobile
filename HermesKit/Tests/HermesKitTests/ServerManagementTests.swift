@@ -326,6 +326,60 @@ struct ServerManagementTests {
     #expect(store.home?.settings?.servers.ids == [.test] || store.home?.settings == nil)
   }
 
+  /// Work has the push plugin and the permission was never asked, so the list shows the Turn on
+  /// card.
+  private func appWithTurnOnCard(
+    _ phone: TwoServerPhone, homeHasPlugin: Bool
+  ) async -> StoreOf<AppFeature> {
+    let store = await phone.launchedApp {
+      $0.hermesREST.pushPluginStatus = { @Sendable connection in
+        connection.serverID == .other || homeHasPlugin ? .ready : .notReady
+      }
+      $0.push.authorizationStatus = { .notDetermined }
+    }
+    await waitUntil {
+      store.home?.pushCard == .enableNotifications
+        && store.home?.servers[id: .test]?.pushAvailable == homeHasPlugin
+    }
+    #expect(store.home?.pushCard == .enableNotifications)
+    return store
+  }
+
+  /// With the last server that can send a push gone, "Turn on" would ask for the permission for
+  /// nothing. The list shows what the next launch would.
+  @Test(arguments: [false, true])
+  func removingTheOnlyServerWithThePluginDropsTheTurnOnCard(isSnoozed: Bool) async throws {
+    let phone = try TwoServerPhone()
+    let store = await appWithTurnOnCard(phone, homeHasPlugin: false)
+    if isSnoozed {
+      phone.preferences.savePushPromptSnooze(1, Phone.now.addingTimeInterval(86_400))
+    }
+
+    try remove(.other, store)
+    #expect(store.home?.servers.ids == [.test])
+    #expect(store.home?.pushCard == (isSnoozed ? nil : .installPlugin))
+  }
+
+  @Test func theTurnOnCardStaysForAServerWithThePlugin() async throws {
+    let phone = try TwoServerPhone()
+    let store = await appWithTurnOnCard(phone, homeHasPlugin: true)
+    try remove(.other, store)
+    #expect(store.home?.servers.ids == [.test])
+    #expect(store.home?.pushCard == .enableNotifications)
+  }
+
+  /// The permission was read for Work, and the answer comes after Work is gone.
+  @Test(arguments: [PushAuthorizationStatus.notDetermined, .denied])
+  func aLatePermissionAnswerDoesNotChangeTheCard(status: PushAuthorizationStatus) async throws {
+    let phone = try TwoServerPhone()
+    let store = await appWithTurnOnCard(phone, homeHasPlugin: false)
+    try remove(.other, store)
+    #expect(store.home?.pushCard == .installPlugin)
+
+    store.send(.home(.pushAuthorizationStatusLoaded(status)))
+    #expect(store.home?.pushCard == .installPlugin)
+  }
+
   /// While no server has answered, the widgets still show the rows of an earlier run.
   @Test func removingAServerBeforeAnyAnswerEmptiesTheWidgets() async throws {
     let phone = try TwoServerPhone()

@@ -225,7 +225,7 @@ public struct SessionListFeature {
     }
 
     /// A server was removed: forget everything of it. What is stored is the caller's
-    /// (`ServerDataCleaner`), and so are the requests under way (`Action.serverRemoved`).
+    /// (`ServerDataCleaner`); the requests under way and the push card are `Action.serverRemoved`'s.
     mutating func removeServer(_ id: ServerID) {
       guard servers.count > 1, servers.remove(id: id) != nil else { return }
       if runningServerID == id, let first = servers.first { runningServerID = first.id }
@@ -239,7 +239,6 @@ public struct SessionListFeature {
         renamingID = nil
         renameDraft = ""
       }
-      if pushCard == .installPlugin, pushInstallServer == nil { pushCard = nil }
       settings?.removeServer(id)
     }
 
@@ -256,6 +255,9 @@ public struct SessionListFeature {
       seenCounts = seenCounts.filter { $0.key.serverID != id }
       pinMutations = pinMutations.filter { $0.key.serverID != id }
     }
+
+    /// Whether a push can come from any server. One that never said it has no plugin counts.
+    var isPushAvailable: Bool { servers.contains(where: \.pushAvailable) }
 
     /// The server the install card is about: the first one without a ready push plugin.
     public var pushInstallServer: ListServer? { servers.first { !$0.pushAvailable } }
@@ -1032,7 +1034,8 @@ public struct SessionListFeature {
     // MARK: Adding and removing servers
     /// A server was added in Settings (signed in and stored): load its chats and set up push.
     case serverAdded(ServerConnection)
-    /// `AppFeature` removed a server; the state is changed already. Its requests end here.
+    /// `AppFeature` removed a server; the state is changed already. Its requests end here, and the
+    /// push card becomes the one for the servers that are left.
     case serverRemoved(ServerID, scopes: [SessionScope])
     /// The "Chat not found" message was closed.
     case chatLookupDismissed
@@ -1277,8 +1280,17 @@ public struct SessionListFeature {
         )
 
       case let .serverRemoved(id, scopes):
-        // The state is changed already, so only what still runs is left. A running search is one
-        // effect over all servers: it asks the others again.
+        // The card may have been about the removed server: show what the next launch would.
+        switch state.pushCard {
+        case .installPlugin where state.pushInstallServer == nil:
+          state.pushCard = nil
+        case .enableNotifications where !state.isPushAvailable:
+          state.pushCard = isPushPromptSnoozed() ? nil : .installPlugin
+        case .installPlugin, .enableNotifications, nil:
+          break
+        }
+        // Then what still runs. A running search is one effect over all servers: it asks the
+        // others again.
         return .merge(
           cancelRequests(to: id),
           .merge(scopes.map { .cancel(id: CancelID.fetch($0)) }),
@@ -1495,7 +1507,7 @@ public struct SessionListFeature {
           // the prompt is currently snoozed (Fibonacci backoff from prior "Later" taps). The Turn
           // on card of another server goes first: its push needs only a tap.
           state.servers[id: id]?.pushAvailable = false
-          if state.pushCard == .enableNotifications, state.servers.contains(where: \.pushAvailable) {
+          if state.pushCard == .enableNotifications, state.isPushAvailable {
             return .none
           }
           state.pushCard = isPushPromptSnoozed() ? nil : .installPlugin
@@ -1506,6 +1518,9 @@ public struct SessionListFeature {
         }
 
       case let .pushAuthorizationStatusLoaded(status):
+        // The server it was read for was removed meanwhile, and no other one can send a push: the
+        // permission decides nothing, and the card stays what the plugin checks made it.
+        guard state.isPushAvailable else { return .none }
         switch status {
         case .authorized, .provisional:
           // Already granted → register silently (no prompt: `requestAuthorization` resolves

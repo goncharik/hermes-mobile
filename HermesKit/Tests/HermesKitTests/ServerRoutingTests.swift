@@ -196,6 +196,44 @@ struct ServerRoutingTests {
     #expect(store.home?.chatLookup == nil)
   }
 
+  /// On iPad the user may have hidden the list, where the message is: each not-found result asks
+  /// for it, also the same one twice in a row. In compact the emptied path shows the list.
+  @Test(arguments: [AppFeature.Layout.regular, .compact])
+  func aChatNotFoundAsksForTheList(layout: AppFeature.Layout) async throws {
+    phone.agents.unlisted.setValue([
+      Phone.workCoder: [Phone.chat("far", Phone.workCoder, minutesAgo: 500)],
+    ])
+    let store = await phone.launchedApp()
+    store.send(.layoutChanged(layout))
+    let perMessage = layout == .regular ? 1 : 0
+
+    // A chat that is found, loaded or looked up, needs no list.
+    store.send(.pushTapped(PushTap(sessionID: "c", type: "complete")))
+    await waitUntil { store.liveChat?.chatID == Phone.id("c", Phone.workCoder) }
+    store.send(.pushTapped(PushTap(sessionID: "far", type: "complete")))
+    #expect(store.home?.chatLookup == .looking)
+    #expect(store.showListRequests == 0)
+    await waitUntil { store.liveChat?.chatID == Phone.id("far", Phone.workCoder) }
+    #expect(store.showListRequests == 0)
+
+    store.send(.pushTapped(PushTap(sessionID: "gone", type: "complete")))
+    #expect(store.home?.chatLookup == .looking)
+    #expect(store.showListRequests == 0) // it may still be found
+    await waitForAnswer(store)
+    #expect(store.home?.chatLookup == Self.deleted)
+    #expect(store.showListRequests == perMessage)
+
+    // No server to ask, so the second message replaces an equal one.
+    for count in 2...3 {
+      try open("hermesmobile://session/a?server=server-9", store)
+      #expect(
+        store.home?.chatLookup
+          == .notFound("Chat not found. Its server is no longer in the app.")
+      )
+      #expect(store.showListRequests == count * perMessage)
+    }
+  }
+
   /// A server that fails or never answers is named. The approval stays on the badge, and opening
   /// the chat from the list later clears it and still looks for the missed approval.
   @Test(arguments: [true, false])

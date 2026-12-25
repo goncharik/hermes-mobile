@@ -43,6 +43,9 @@ Push notifications span THREE artifacts but only the iOS app lives in this repo:
   "Turn on" card; plugin missing → the "Ask my agent to install it" card; denied → nothing.
   With several servers the "Turn on" card goes first, and the install card names the first server
   that lacks the plugin.
+  Removing a server leaves the card the next launch would show (`Action.serverRemoved`): when no
+  server that is left has the plugin, "Turn on" gives way to the install card, or to nothing while
+  snoozed. A permission read that ends after that changes nothing.
   Both cards share the one Fibonacci snooze. `PushSetupGuideView` is now reached only from
   Settings. Full matrix: `docs/features/onboarding.md` → "After sign-in: the push card".
 - **`PushClient` is iOS-only-guarded** like `AudioRecorderClient` (`#if canImport(UIKit)`;

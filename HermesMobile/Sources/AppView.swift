@@ -13,6 +13,9 @@ struct AppView: View {
   // layout for the whole window.
   @Environment(\.horizontalSizeClass) private var horizontalSizeClass
   @Environment(\.verticalSizeClass) private var verticalSizeClass
+  // The user's own: the system's sidebar button writes it. The app only ever opens the list, when
+  // the reducer asks for it (`showListRequests`).
+  @State private var columnVisibility = NavigationSplitViewVisibility.automatic
 
   private var layout: AppFeature.Layout {
     appLayout(horizontal: horizontalSizeClass, vertical: verticalSizeClass)
@@ -37,6 +40,9 @@ struct AppView: View {
       // branch) rather than the split view for the same reason.
       .onChange(of: layout, initial: true) { _, layout in
         store.send(.layoutChanged(layout))
+      }
+      .onChange(of: store.showListRequests) {
+        columnVisibility = .all
       }
   }
 
@@ -66,7 +72,7 @@ struct AppView: View {
           // to the pre-#80 root. In regular the sidebar shows the list and the detail column
           // shows the live-chat slot directly: the path holds no marker there
           // (`AppFeature.isChatDetached`), so the chat is never rendered twice.
-          NavigationSplitView {
+          NavigationSplitView(columnVisibility: $columnVisibility) {
             NavigationStack(path: $store.scope(state: \.path, action: \.path)) {
               // Which row is highlighted is `AppFeature.State.highlightedSessionID` (nil in
               // compact — unit-tested there). A plain optional, deliberately NOT

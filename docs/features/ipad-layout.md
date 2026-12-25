@@ -174,8 +174,13 @@ nil, which the reducer prevents in regular), keyed `.id(store.slotGeneration)` a
 collapsed split view from pushing a second copy of the chat over the marker's destination. In
 compact the split collapses to its sidebar column, so the stack is the whole screen — the
 pre-#80 iPhone root inside a collapsed container. The default style gives side-by-side columns
-in landscape and an overlay sidebar in portrait; column visibility is left entirely to the
-system's own toggle (no binding — nothing in the app reads or sets it).
+in landscape and an overlay sidebar in portrait. Column visibility belongs to the user and the
+system's own toggle, with ONE exception: "Chat not found…" is drawn in the list, so a not-found
+push, widget or link opens the list column when it is hidden. `showChatNotFound` bumps
+`AppFeature.State.showListRequests` (regular only; a counter, because the same message twice in a
+row is no state change), and `AppView` answers by setting its local `columnVisibility`, which
+starts at `.automatic`, to `.all`. "Looking for the chat…" does not open the list: the chat may
+still be found. Nothing in the app reads the visibility or hides the list.
 
 **Selected-row highlight, no `List(selection:)`.** `AppFeature.State.highlightedSessionID`
 (`layout == .regular ? currentViewingSessionID : nil`, unit-tested for both layouts) is passed
@@ -259,7 +264,7 @@ the compact layout. Deployment target stays iOS 18.
 
 - **The portrait overlay sidebar does not auto-dismiss after a row tap** — the detail updates
   behind it; the user taps outside to close it. Dismissing needs the view to observe the slot
-  change and drive a `columnVisibility` binding, which is not a one-line reduce-motion-safe
+  change and hide the list through `columnVisibility`, which is not a one-line reduce-motion-safe
   change and re-introduces exactly the view-side selection tracking `List(selection:)` was
   rejected for. Left as system behaviour.
 - **iPad LANDSCAPE side-by-side columns and rotate-keeps-chat were never verified on a
