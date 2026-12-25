@@ -1,5 +1,5 @@
 {
-  "originHash" : "96ee26c5d4c1998d33ff3ee7e10ba5c3ad4f0326e57d88f010b9b5c871b21fd3",
+  "originHash" : "2bee2498339a978ff964922de06fa9be415ec7be9f0bbcd181c8df312e52a92a",
   "pins" : [
     {
       "identity" : "combine-schedulers",
@@ -116,6 +116,15 @@
       "state" : {
         "revision" : "c525e53936c878c102421eee241d82711eb38104",
         "version" : "2.8.1"
+      }
+    },
+    {
+      "identity" : "swift-snapshot-testing",
+      "kind" : "remoteSourceControl",
+      "location" : "https://github.com/pointfreeco/swift-snapshot-testing",
+      "state" : {
+        "revision" : "59a99c458de4d2dee580529b61b4f78dca7b7fa6",
+        "version" : "1.19.4"
       }
     },
     {

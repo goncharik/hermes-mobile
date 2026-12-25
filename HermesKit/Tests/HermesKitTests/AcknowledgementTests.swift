@@ -20,6 +20,8 @@ struct AcknowledgementTests {
     let pins = try #require(json["pins"] as? [[String: Any]])
     let resolved = Set(pins.compactMap { $0["identity"] as? String })
     #expect(!resolved.isEmpty)
+    // SwiftPM drops the snapshot library's entry when Package.swift stops declaring it.
+    #expect(resolved.isSuperset(of: Self.buildOrTestOnly))
     #expect(Set(Acknowledgement.all.map(\.id)) == resolved.subtracting(Self.buildOrTestOnly))
   }
 

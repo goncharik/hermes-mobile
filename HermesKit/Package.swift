@@ -20,6 +20,10 @@ let package = Package(
     // GRDB directly (a private `DatabaseQueue` behind `ChatSnapshotClient`) — no SQLiteData
     // / reactive `@FetchAll`, so depend on the actual API surface. See the plan.
     .package(url: "https://github.com/groue/GRDB.swift", from: "7.6.0"),
+    // Used by no target here (SwiftPM warns about that): only the app's snapshot tests link it,
+    // through Project.swift, at the same exact version. Without this line every `swift build` /
+    // `swift test` drops its entry from Package.resolved.
+    .package(url: "https://github.com/pointfreeco/swift-snapshot-testing", exact: "1.19.4"),
   ],
   targets: [
     // No package dependencies, ever: the widget extension links only this target.
