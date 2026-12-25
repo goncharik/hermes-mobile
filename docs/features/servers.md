@@ -184,8 +184,9 @@ a chat renamed to another profile is still found. An old link names no server, a
 the chat in a profile of that name: the date and the fixed order decide there too, not the first answer.
 
 - **Time.** The lookup waits 10 seconds at most, and 2 more for the others once one server has the
-  chat. The list shows "Looking for the chat…" above the rows (`State.chatLookup`), and what is on
-  screen stays until the answer. Another tap or opening a chat ends the lookup.
+  chat. The list shows "Looking for the chat…" fixed above the rows, wherever it is scrolled to
+  (`State.chatLookup`), and what is on screen stays until the answer. Another tap or opening a chat
+  ends the lookup.
 - **Found**: the chat opens under the server and profile that have it. An unsent draft kept under a
   profile name the server no longer has, the stored one or the one the link names, comes along
   (`adoptDraft`).

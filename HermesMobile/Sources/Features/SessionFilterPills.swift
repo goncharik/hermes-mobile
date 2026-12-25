@@ -147,7 +147,6 @@ struct ChatLookupRow: View {
           .accessibilityHidden(true)
       }
       Text(status.text)
-        .foregroundStyle(.secondary)
         .fixedSize(horizontal: false, vertical: true)
       Spacer(minLength: 8)
       if status != .looking {

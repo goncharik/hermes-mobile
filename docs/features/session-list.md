@@ -27,9 +27,14 @@ The merge, the filter and the grouping are pure (`Models/SessionScope.swift`); t
   sign-in is asked by the first load that has one; a token saved on its page loads it at once.
 - Every row action takes its connection and wire profile from the row's own id. There is no
   "selected profile" to thread.
-- `State.chatLookup` is the first line of the list while the app looks for a chat that a push or a
-  widget asked for, and says so when none has it (`docs/features/servers.md`, "Finding the chat a push
-  names").
+- `State.chatLookup` is the message for a chat that a push, a widget or a link asked for: the app is
+  looking for it, or no server has it (`docs/features/servers.md`, "Finding the chat a push names").
+  It is fixed above the rows (a top `safeAreaInset`, under the search field while search is open), on
+  both tabs. It is not a row: it answers a tap, and in a scrolled list a first row is out of sight, so
+  the tap looked ignored. The rows move down by its height and back when it goes; the list is never
+  scrolled to the top for it. Its text stops growing at `.accessibility1`: it can't be scrolled, and a
+  message naming several servers would fill the narrow iPad column and push Dismiss off the screen
+  (`ChatLookupLayoutTests`).
 
 **The pills** (`SessionFilterPills`, `State.filter`: `SessionFilter`)
 - Under the tab's title, on Sessions and Cron Jobs, and above the search results. A pill is muted

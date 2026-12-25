@@ -175,7 +175,7 @@ collapsed split view from pushing a second copy of the chat over the marker's de
 compact the split collapses to its sidebar column, so the stack is the whole screen — the
 pre-#80 iPhone root inside a collapsed container. The default style gives side-by-side columns
 in landscape and an overlay sidebar in portrait. Column visibility belongs to the user and the
-system's own toggle, with ONE exception: "Chat not found…" is drawn in the list, so a not-found
+system's own toggle, with ONE exception: "Chat not found…" is drawn in the list column, so a not-found
 push, widget or link opens the list column when it is hidden. `showChatNotFound` bumps
 `AppFeature.State.showListRequests` (regular only; a counter, because the same message twice in a
 row is no state change), and `HomeSplitView` (in `AppView.swift`) answers by setting its local

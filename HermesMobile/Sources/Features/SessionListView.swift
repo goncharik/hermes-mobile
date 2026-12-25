@@ -22,12 +22,6 @@ struct SessionListView: View {
 
   var body: some View {
     List {
-      if let lookup = store.chatLookup {
-        ChatLookupRow(status: lookup) { store.send(.chatLookupDismissed) }
-          .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
-          .listRowSeparator(.hidden)
-          .listRowBackground(Color.clear)
-      }
       if let error = store.loadError {
         Label(error, systemImage: "exclamationmark.triangle")
           .foregroundStyle(.red)
@@ -73,6 +67,14 @@ struct SessionListView: View {
     // stays empty.
     .navigationTitle("")
     .navigationBarTitleDisplayMode(.inline)
+    // Fixed above the rows, not a row: it answers a tap on a push, a widget or a link, so it has
+    // to be on screen wherever the list is scrolled to. Applied BEFORE the search bar's inset, so
+    // it sits below the open search field.
+    .safeAreaInset(edge: .top) {
+      if let lookup = store.chatLookup {
+        chatLookupMessage(lookup)
+      }
+    }
     // Search is opened from the toolbar's search button (Sessions tab only): the field then
     // replaces the nav bar row, so the bottom stays the tab bar + New chat.
     .toolbar(store.isSearchPresented ? .hidden : .visible, for: .navigationBar)
@@ -393,6 +395,19 @@ struct SessionListView: View {
       .listRowSeparator(.hidden)
       .listRowBackground(Color.clear)
     }
+  }
+
+  /// "Looking for the chat…" / "Chat not found…" on a surface of its own: the rows scroll under it.
+  /// It can't be scrolled itself, so its text stops growing before a long message fills the narrow
+  /// iPad column and pushes Dismiss off the screen.
+  private func chatLookupMessage(_ status: ChatLookupStatus) -> some View {
+    ChatLookupRow(status: status) { store.send(.chatLookupDismissed) }
+      .dynamicTypeSize(...DynamicTypeSize.accessibility1)
+      .padding(.horizontal, 16)
+      .padding(.vertical, 12)
+      .modifier(GlassBackground(shape: RoundedRectangle(cornerRadius: 20, style: .continuous)))
+      .padding(.horizontal, 16)
+      .padding(.vertical, 4)
   }
 
   /// The open search field in place of the nav bar row: a glass capsule field (focused on

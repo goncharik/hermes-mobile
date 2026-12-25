@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 
@@ -23,6 +24,19 @@ struct AcknowledgementTests {
     // SwiftPM drops the snapshot library's entry when Package.swift stops declaring it.
     #expect(resolved.isSuperset(of: Self.buildOrTestOnly))
     #expect(Set(Acknowledgement.all.map(\.id)) == resolved.subtracting(Self.buildOrTestOnly))
+  }
+
+  /// SwiftPM holds to the pins only while `originHash` is the hash of `Package.swift`. With an old
+  /// one, a `.build` left half resolved makes it drop pins and take newer versions, which can fail
+  /// `swift test` before any test runs. It writes a new hash only when a pin changes, so an edit of
+  /// the manifest's text alone needs it by hand.
+  @Test func lockFileBelongsToTheManifest() throws {
+    let manifest = try Data(contentsOf: Self.packageRoot.appendingPathComponent("Package.swift"))
+    let hash = SHA256.hash(data: manifest).map { String(format: "%02x", $0) }.joined()
+    let lock = try String(
+      contentsOf: Self.packageRoot.appendingPathComponent("Package.resolved"), encoding: .utf8
+    )
+    #expect(lock.contains(hash), "Set originHash in HermesKit/Package.resolved to \(hash)")
   }
 
   @Test func listIsAlphabeticalWithUniqueIDs() {

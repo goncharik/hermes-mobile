@@ -1179,6 +1179,31 @@ final class SessionSnapshotTests: SnapshotTestCase {
     assertSnapshot(of: chatLookupView, as: componentImage(appearance: .light))
   }
 
+  /// The message in the list: on its own surface between the nav bar and the "Sessions" title.
+  func testSessionList_chatNotFound() {
+    let now = self.now
+    let sessions = (0..<8).map { i in
+      Session(id: "m\(i)", title: "Chat \(i + 1)",
+              updatedAt: now.addingTimeInterval(-Double(i) * 3_600),
+              cwd: "/Users/me/dev/hermes-mobile", startedAt: now, messageCount: 10)
+    }
+    var state = SessionListFeature.State(
+      connection: connection,
+      sessions: IdentifiedArray(uniqueElements: sessions),
+      now: now,
+      calendar: listCalendar,
+      seenCounts: Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, 10) }),
+      showsOnboardingTips: false
+    )
+    state.chatLookup = .notFound("Chat not found. Work didn’t answer, so it may be there.")
+    let view = NavigationStack {
+      SessionListView(
+        store: Store(initialState: state) { SessionListFeature().ignoring(\.task) }
+      )
+    }
+    assertSnapshot(of: view, as: deviceImage())
+  }
+
   /// With two servers the install card names the one it is about.
   func testPushCard_installOnServer() {
     let card = PushCardView(

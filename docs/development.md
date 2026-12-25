@@ -56,7 +56,9 @@ make snapshot-record  # re-record SwiftUI snapshot baselines
   generate time. See **Signing & contributor setup** below for running on your own
   device with your own Apple Developer account.
 - **Tests** (`scripts/test.sh`) wrap `swift test` in a pseudo-TTY so output streams
-  live (a bare pipe buffers until exit).
+  live (a bare pipe buffers until exit). After an edit of `HermesKit/Package.swift` put its new
+  hash in `originHash` of `Package.resolved` (`AcknowledgementTests` prints it): with an old one
+  SwiftPM can take newer versions than the pins, and the build then fails or drifts.
 - **Snapshots** (`scripts/snapshot.sh`) render the SwiftUI views via SnapshotTesting
   (iOS XCTest target `HermesMobileTests`, separate from the SPM suite). Baselines live
   in `HermesMobileTests/__Snapshots__/`. Row timestamps are pinned to a fixed reference
