@@ -3,11 +3,10 @@ name = "task-0b21a32ee2482e59e1d514f0f682da19"
 author = "anonymous"
 created = "2026-12-24T23:18:02Z"
 base = "a586a4a4c7b151943c0fe25e0b583d28063267ff"
-status = "open"
-head = "a586a4a4c7b151943c0fe25e0b583d28063267ff"
+status = "merged"
+head = "56a5d685514367538e75d4d5ffac8a66ffbe7b37"
 ready_head = "56a5d685514367538e75d4d5ffac8a66ffbe7b37"
-parent = "task-8bef35f22cf053c1c78ffb842419be2e"
-parent_head = "a586a4a4c7b151943c0fe25e0b583d28063267ff"
+merged_as = "61a171d0636261b510fc99e47f8c7bfa6229cd55"
 
 [[revisions]]
 n = 1
