@@ -4,7 +4,7 @@ The short rule lives in `CLAUDE.md` → "Push notifications" (next to the push-t
 mirrors); this doc is the full contract. Design history: `docs/plans/completed/`
 (`20261106-app-intents-new-chat.md`).
 
-Two App Intents open the app on a fresh chat under the selected profile, from Shortcuts, Siri
+Two App Intents open the app on a fresh chat on the last used server and profile (#63), from Shortcuts, Siri
 and Spotlight, and from the Action button (iPhone 15 Pro and later) once the user assigns one
 there. The same two entry points are Home Screen quick actions (below). The app is a thin
 client here too:
@@ -114,8 +114,9 @@ Every other case runs `reduceCreateSession(_:composerText:launchAction:)`, the
 body the list's "New session" button (`.home(.delegate(.createSession))`) also calls, so the
 two can never drift. That gives, unchanged:
 
-- selected-profile scoping (`newChat(for: home)`, #114);
-- the reusable-seat shortcut (`isReusableNewChat`): a slot the list would rebuild identically
+- the last used server and profile (`newChatTarget`, #63; `docs/features/servers.md`), never the
+  list's selection;
+- the reusable-seat shortcut (`isReusableNewChat`): a slot that would be rebuilt identically
   is reset in place (draft text and staged attachments cleared) instead of being torn down and
   redialed, and a detached compact seat gets its marker back;
 - compact vs regular (#80): a single new `ChatScreen` marker in compact; the detail fill (with

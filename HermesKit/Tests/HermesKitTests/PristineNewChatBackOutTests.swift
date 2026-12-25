@@ -24,6 +24,7 @@ struct PristineNewChatBackOutTests {
       $0.continuousClock = TestClock()
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.hermesProfiles.list = { @Sendable _ in throw RESTError.notFound }
       $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesGateway.send = { @Sendable _, _ in .object([:]) }
     }
@@ -37,6 +38,7 @@ struct PristineNewChatBackOutTests {
     ))))
     #expect(store.state.liveChat?.storedSessionID == "20260610_new")
     #expect(store.state.home?.sessions.isEmpty == true)
+    await store.receive(\.newChatProfilesLoaded)
     await store.skipReceivedActions(strict: false)
 
     // From the pop on: exhaustive.

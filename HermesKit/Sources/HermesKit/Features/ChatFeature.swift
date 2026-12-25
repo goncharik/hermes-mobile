@@ -607,22 +607,70 @@ public struct ChatFeature {
     }
 
     /// Composer input still resolving outside the draft itself: a clipboard load whose batch
-    /// lands later (#54, paired by `pendingPasteCount`) or voice input mid
-    /// permission/recording/transcription. Clearing `composerText`/`attachments` under either
-    /// is not a reset — the in-flight result appends into the supposedly fresh composer, and
-    /// the mic keeps running; tearing the chat down loses the result outright (the paste's
-    /// pairing token is per-`State`, and `.teardown` releases the mic).
+    /// lands later (#54, paired by `pendingPasteCount`), a photo / camera / file pick that is
+    /// still open or loading, or voice input mid permission/recording/transcription. Clearing
+    /// `composerText`/`attachments` under any of them is not a reset — the in-flight result
+    /// appends into the supposedly fresh composer, and the mic keeps running; tearing the chat
+    /// down loses the result outright (the paste's pairing token is per-`State`, the slot's
+    /// nil-out cancels a pick, and `.teardown` releases the mic).
     public var hasInFlightComposerInput: Bool {
-      pendingPasteCount > 0 || recording.isBusy
+      pendingPasteCount > 0 || pendingPickCount > 0 || recording.isBusy
     }
+
+    /// Picks whose effect has not finished: the picker is open, or its files are loading.
+    var pendingPickCount = 0
 
     /// The seat holds nothing the user would lose: an `isUnpromptedNewChat` whose composer
     /// input has all landed. This is the single predicate every app-level "this seat can be
-    /// reused, dropped, or reseated" decision is built on (`isPristineNewChat` here; the
-    /// "New session" reuse shortcut and the regular-width profile reseat in `AppFeature`),
-    /// so the three cannot judge the same seat differently.
+    /// reused, dropped, or replaced" decision is built on (`isPristineNewChat` and
+    /// `canSwitchNewChat` here; the "New session" reuse shortcut in `AppFeature`), so they
+    /// cannot judge the same seat differently.
     public var isDiscardableNewChat: Bool {
       isUnpromptedNewChat && !hasInFlightComposerInput
+    }
+
+    // MARK: Where a new chat goes (#63)
+
+    /// The server (and profile) this new chat was given, by a menu or by where it was opened
+    /// from; `nil` follows the last used pair. `AppFeature` resolves it (`newChatTarget`).
+    var newChatChoice: NewChatChoice?
+    /// The added servers, for the server menu. Empty with one server: nothing to choose.
+    /// `AppFeature` keeps this and `newChatProfiles` up to date.
+    var newChatServers: [Server] = []
+    /// The profiles of this chat's server, for the profile menu. Empty until they are loaded.
+    var newChatProfiles: [Profile] = []
+
+    /// A chat opened as a new one that the server has nothing of yet. A first message that
+    /// landed (`awaitsFirstPersist` went off) ends it for good: an emptied chat (`/undo`) is an
+    /// existing one.
+    var isUnsentNewChat: Bool {
+      isNewChatWithoutRows && (sessionKey == nil || awaitsFirstPersist)
+    }
+
+    /// Whether the server and profile can change now. Fixed while composer input is loading (the
+    /// switch would lose it), while the first send runs, under the open model picker, and after
+    /// the first message. A first send that FAILED leaves them open: the server that does not
+    /// answer may be the reason to pick another.
+    var canSwitchNewChat: Bool {
+      isUnsentNewChat && isDiscardableNewChat && firstSendPhase == nil
+        && modelPicker == nil && !isCreatingPickerSession
+    }
+
+    /// What the empty hero asks in a new chat; `nil` in an existing chat without messages, which
+    /// keeps the tagline.
+    public var newChatPrompt: NewChatPrompt? {
+      guard isUnsentNewChat else { return nil }
+      var profiles = newChatProfiles
+      if let profileName, !profiles.contains(where: { $0.name == profileName }) {
+        profiles.append(Profile(
+          name: profileName, isDefault: profileName == ProfileKey.defaultName
+        ))
+      }
+      return NewChatPrompt(
+        profileName: profileName, profiles: profiles,
+        server: newChatServers.first { $0.id == connection.serverID }, servers: newChatServers,
+        isEnabled: canSwitchNewChat
+      )
     }
 
     /// Whether the transcript REGION renders the empty-chat hero (#80) instead of the
@@ -1373,6 +1421,9 @@ public struct ChatFeature {
   public enum Action: BindableAction {
     case binding(BindingAction<State>)
     case delegate(Delegate)
+    /// The empty hero's menus in a new chat (#63): another profile, another server.
+    case newChatProfileTapped(name: String)
+    case newChatServerTapped(ServerID)
     case task
     /// The chat VIEW left the screen (forwarded by `AppFeature.chatViewDisappeared`, which
     /// guards a nil slot — the view never sends into this scope directly). Releases
@@ -1663,6 +1714,8 @@ public struct ChatFeature {
     /// never sends this — `PickedBatch.droppedCount` is what separates the two — so the
     /// banner only ever fires on something the user actually asked for and lost.
     case attachmentsDropped(count: Int)
+    /// A picker closed and everything it returned is staged (`pendingPickCount`).
+    case attachmentPickFinished
     case removeAttachment(id: ComposerAttachment.ID)
     /// `fromQueue` marks a drained entry's upload+submit (#66): the echo row still lands,
     /// but the live composer must NOT be cleared (it belongs to whatever the user typed
@@ -1731,6 +1784,10 @@ public struct ChatFeature {
       /// just cleared, but there may be no session id for `runningChanged`, so the parent gets
       /// this id-less signal instead and applies the same detached-slot teardown policy.
       case firstSendStopped
+      /// A menu of the empty hero picked another server or profile for this unsent chat
+      /// (`canSwitchNewChat`). The parent replaces the slot; a nil profile is the one last used
+      /// on that server.
+      case newChatSwitched(server: ServerID, profileName: String?)
       /// A branch `session.create` resolved (#34) — the parent replaces the slot with a
       /// chat PRIMED from the create response (the full `SessionHandle`: stored id for
       /// list/marker identity + live id for `session.activate` attach). The new session
@@ -1861,6 +1918,19 @@ public struct ChatFeature {
           return .none
         }
       }
+      .onChange(of: \.awaitsFirstPersist) { awaited, awaits in
+        // A new chat's first message landed: the server has the session now. The ONE place the
+        // last used server and profile are written, so a menu choice alone, or a first send that
+        // failed, never moves them.
+        Reduce { state, _ in
+          if awaited, !awaits, !state.resumesStoredSession {
+            preferences.rememberNewChat(
+              on: state.connection.serverID, profileName: state.profileName
+            )
+          }
+          return .none
+        }
+      }
   }
 
   @ReducerBuilder<State, Action>
@@ -1874,6 +1944,16 @@ public struct ChatFeature {
       case .delegate:
         // Bubbled to the parent (AppFeature) — no local state change.
         return .none
+
+      case let .newChatProfileTapped(name):
+        guard state.canSwitchNewChat, name != state.profileName else { return .none }
+        return .send(.delegate(.newChatSwitched(
+          server: state.connection.serverID, profileName: name
+        )))
+
+      case let .newChatServerTapped(id):
+        guard state.canSwitchNewChat, id != state.connection.serverID else { return .none }
+        return .send(.delegate(.newChatSwitched(server: id, profileName: nil)))
 
       case .task:
         // History is now hydrated server-authoritatively from the `session.resume`
@@ -3033,15 +3113,17 @@ public struct ChatFeature {
       // MARK: Attachments (#8)
 
       case .attachPhotosTapped:
-        return pickPhotos()
+        return pick(&state) { [attachmentPicker] in await attachmentPicker.pickPhotos() }
 
       case .attachCameraTapped:
-        return capturePhoto()
+        return pick(&state) { [attachmentPicker] in await attachmentPicker.capturePhoto() }
 
       case .attachFilesTapped:
-        return .run { [attachmentPicker, uuid] send in
-          await stagePicked(await attachmentPicker.pickFiles(), uuid: uuid, send: send)
-        }
+        return pick(&state) { [attachmentPicker] in await attachmentPicker.pickFiles() }
+
+      case .attachmentPickFinished:
+        state.pendingPickCount = max(0, state.pendingPickCount - 1)
+        return .none
 
       case let .attachmentAdded(attachment):
         // A pick that worked takes the stale banner down with it, exactly as a successful
@@ -4798,23 +4880,22 @@ public struct ChatFeature {
     case .dictation:
       return state.recording == .idle ? startVoiceRecording(&state) : .none
     case .camera:
-      return capturePhoto()
+      return pick(&state) { [attachmentPicker] in await attachmentPicker.capturePhoto() }
     case .photos:
-      return pickPhotos()
+      return pick(&state) { [attachmentPicker] in await attachmentPicker.pickPhotos() }
     }
   }
 
-  /// The photo-library picker, shared by the composer button and the photos launch action.
-  private func pickPhotos() -> Effect<Action> {
-    .run { [attachmentPicker, uuid] send in
-      await stagePicked(await attachmentPicker.pickPhotos(), uuid: uuid, send: send)
-    }
-  }
-
-  /// The camera capture, shared by the composer button and the camera launch action.
-  private func capturePhoto() -> Effect<Action> {
-    .run { [attachmentPicker, uuid] send in
-      await stagePicked(await attachmentPicker.capturePhoto(), uuid: uuid, send: send)
+  /// Open a picker and stage what it returns, shared by the composer's three buttons and the
+  /// launch actions. Counted as input in flight until everything is staged: a new chat's switch
+  /// replaces the slot, which would cancel the pick.
+  private func pick(
+    _ state: inout State, _ present: @escaping @Sendable () async -> PickedBatch
+  ) -> Effect<Action> {
+    state.pendingPickCount += 1
+    return .run { [uuid] send in
+      await stagePicked(await present(), uuid: uuid, send: send)
+      await send(.attachmentPickFinished)
     }
   }
 

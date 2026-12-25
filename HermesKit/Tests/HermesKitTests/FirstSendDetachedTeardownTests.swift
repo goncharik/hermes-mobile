@@ -43,6 +43,7 @@ struct FirstSendDetachedTeardownTests {
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.uuid = .incrementing
+      $0.hermesProfiles.list = { @Sendable _ in throw RESTError.notFound }
       $0.hermesGateway.connect = { @Sendable _ in AsyncStream { $0.yield(GatewayFrame(.ready)) } }
       $0.hermesGateway.send = { @Sendable method, params in
         if failing(method, params) {
@@ -133,6 +134,7 @@ struct FirstSendDetachedTeardownTests {
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.uuid = .incrementing
+      $0.hermesProfiles.list = { @Sendable _ in throw RESTError.notFound }
       $0.hermesGateway.connect = { @Sendable _ in AsyncStream { $0.yield(GatewayFrame(.ready)) } }
       $0.hermesGateway.send = { @Sendable method, params in
         if method == "config.set", params["key"]?.stringValue == "model" {

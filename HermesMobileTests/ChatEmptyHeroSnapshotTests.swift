@@ -6,8 +6,9 @@ import XCTest
 
 @testable import HermesMobile
 
-/// Snapshots for the empty-chat hero (#80) — the wordmark + tagline that replaces the
-/// transcript region while `ChatFeature.State.showsEmptyHero` is true.
+/// Snapshots for the empty-chat hero (#80) that replaces the transcript region while
+/// `ChatFeature.State.showsEmptyHero` is true: the wordmark over the new chat's question (#63) or,
+/// in an existing chat, over the tagline.
 ///
 /// Every component render pins BOTH width and height: the hero fills the greedy slot the
 /// transcript (a scrollable region) would occupy, and `componentImage()` renders at
@@ -25,21 +26,69 @@ final class ChatEmptyHeroSnapshotTests: SnapshotTestCase {
   /// fallback when the runtime doesn't report one.
   private var phoneWidth: CGFloat { device.size?.width ?? 390 }
 
-  private func host(width: CGFloat, dynamicType: DynamicTypeSize = .large) -> some View {
-    ChatEmptyHeroView()
-      .frame(width: width, height: regionHeight)
+  private func host(
+    _ prompt: NewChatPrompt? = nil, width: CGFloat? = nil, dynamicType: DynamicTypeSize = .large
+  ) -> some View {
+    ChatEmptyHeroView(prompt: prompt)
+      .frame(width: width ?? phoneWidth, height: regionHeight)
       .background(Color(uiColor: .systemBackground))
       .dynamicTypeSize(dynamicType)
   }
 
-  // MARK: Phone width (the column below the cap)
+  // MARK: A new chat (#63)
 
-  func testHero_phoneWidth_dark() {
-    assertSnapshot(of: host(width: phoneWidth), as: componentImage())
+  private static let profiles = [Profile(name: "default", isDefault: true), Profile(name: "work")]
+  private static let servers = [
+    Server(id: ServerID(rawValue: "server-1"), name: "Studio Mac", address: "http://studio:9119"),
+    Server(id: ServerID(rawValue: "server-2"), address: "http://home.example:9119"),
+  ]
+
+  private let oneServer = NewChatPrompt(profileName: "default", profiles: profiles)
+  private let twoServers = NewChatPrompt(
+    profileName: "default", profiles: profiles, server: servers[0], servers: servers
+  )
+  private let noProfiles = NewChatPrompt(profileName: nil)
+
+  /// One server: the question with the profile, no server line.
+  func testNewChat_oneServer_dark() {
+    assertSnapshot(of: host(oneServer), as: componentImage())
   }
 
-  func testHero_phoneWidth_light() {
-    assertSnapshot(of: host(width: phoneWidth), as: componentImage(appearance: .light))
+  func testNewChat_oneServer_light() {
+    assertSnapshot(of: host(oneServer), as: componentImage(appearance: .light))
+  }
+
+  /// Several servers: the server line under the question.
+  func testNewChat_twoServers_dark() {
+    assertSnapshot(of: host(twoServers), as: componentImage())
+  }
+
+  func testNewChat_twoServers_light() {
+    assertSnapshot(of: host(twoServers), as: componentImage(appearance: .light))
+  }
+
+  /// A server without profiles: the question alone.
+  func testNewChat_noProfiles_dark() {
+    assertSnapshot(of: host(noProfiles), as: componentImage())
+  }
+
+  func testNewChat_noProfiles_light() {
+    assertSnapshot(of: host(noProfiles), as: componentImage(appearance: .light))
+  }
+
+  /// Everything wraps and nothing is cut off at a large accessibility size.
+  func testNewChat_twoServers_accessibility3() {
+    assertSnapshot(of: host(twoServers, dynamicType: .accessibility3), as: componentImage())
+  }
+
+  // MARK: An existing chat without messages
+
+  func testExistingEmptyChat_tagline_dark() {
+    assertSnapshot(of: host(), as: componentImage())
+  }
+
+  func testExistingEmptyChat_tagline_light() {
+    assertSnapshot(of: host(), as: componentImage(appearance: .light))
   }
 
   // MARK: 760pt column (the readable-width cap on iPad)

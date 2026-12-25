@@ -209,7 +209,11 @@ struct ChatView: View {
   @ViewBuilder
   private var transcript: some View {
     if store.showsEmptyHero {
-      ChatEmptyHeroView()
+      ChatEmptyHeroView(
+        prompt: store.newChatPrompt,
+        onProfile: { store.send(.newChatProfileTapped(name: $0)) },
+        onServer: { store.send(.newChatServerTapped($0)) }
+      )
     } else {
       let items = store.transcriptItems
       let rowIDs = store.windowRowIDs

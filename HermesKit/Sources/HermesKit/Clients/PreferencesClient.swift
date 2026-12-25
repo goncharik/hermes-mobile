@@ -66,12 +66,18 @@ public struct PreferencesClient: Sendable {
   public var loadPinMigration: @Sendable (_ server: ServerID) -> PinMigration? = { _ in nil }
   public var savePinMigration: @Sendable (_ server: ServerID, _ migration: PinMigration) -> Void
   public var clearPinMigration: @Sendable (_ server: ServerID) -> Void
-  /// The profile last used on a server. Device-local — we never change the server's sticky
-  /// active profile. Also carries the profiles capability verdict — read it through
+  /// The session list's own profile selection on a server (its pill), started once from the last
+  /// used profile. Device-local — we never change the server's sticky active profile. New chats
+  /// don't read it. Also carries the profiles capability verdict — read both through
   /// `SessionListFeature.State.persistedProfileName` / `persistedProfilesSupported`.
   public var loadSelectedProfileID: @Sendable (_ server: ServerID) -> String? = { _ in nil }
   public var saveSelectedProfileID: @Sendable (_ server: ServerID, _ id: String) -> Void
   public var clearSelectedProfileID: @Sendable (_ server: ServerID) -> Void
+  /// The profile of the last new chat that was SENT on a server: where the next one starts.
+  /// Written by `rememberNewChat` only, besides a profile rename or delete.
+  public var loadLastUsedProfile: @Sendable (_ server: ServerID) -> String? = { _ in nil }
+  public var saveLastUsedProfile: @Sendable (_ server: ServerID, _ name: String) -> Void
+  public var clearLastUsedProfile: @Sendable (_ server: ServerID) -> Void
   /// The agent update THIS phone started (`OwnedAgentUpdate`: action id + POST time, no
   /// secret), so reopening Settings or relaunching re-observes it instead of losing it. One
   /// slot per server: loading it under a different `scope` (server + account) drops it.
@@ -95,6 +101,10 @@ public struct PreferencesClient: Sendable {
 
   // Device-wide.
 
+  /// The server of the last new chat that was SENT. It can name a server that is gone.
+  public var loadLastUsedServer: @Sendable () -> ServerID? = { nil }
+  public var saveLastUsedServer: @Sendable (_ server: ServerID) -> Void
+  public var clearLastUsedServer: @Sendable () -> Void
   /// Which destructive action the session list's trailing swipe defaults to
   /// (archive vs permanent delete). Device-local UI pref; reset on logout.
   public var loadDefaultSessionSwipeAction: @Sendable () -> SessionSwipeAction = { .default }
@@ -185,15 +195,30 @@ public extension PreferencesClient {
 
   func removeServer(_ id: ServerID) {
     saveServers(loadServers().filter { $0.id != id })
+    if loadLastUsedServer() == id { clearLastUsedServer() }
   }
 
-  /// Drop every pref of one server: pins, unread counts, the last used profile and the owned
+  /// A new chat was sent: the next one starts from its server and profile. `profileName` is nil
+  /// on a server without profiles.
+  func rememberNewChat(on server: ServerID, profileName: String?) {
+    saveLastUsedServer(server)
+    if let profileName { saveLastUsedProfile(server, profileName) }
+  }
+
+  /// A server answered that it has no profiles: drop both stored names, and with them the
+  /// verdict that it has.
+  func forgetProfiles(of server: ServerID) {
+    clearSelectedProfileID(server)
+    clearLastUsedProfile(server)
+  }
+
+  /// Drop every pref of one server: pins, unread counts, both profile names and the owned
   /// update. Its list entry and the device-wide prefs stay. Part of `ServerDataCleaner`.
   func clearServerPrefs(_ server: ServerID) {
     savePinnedIDs(server, [])
     clearPinMigration(server)
     saveSeenCounts(server, [:])
-    clearSelectedProfileID(server)
+    forgetProfiles(of: server)
     clearOwnedAgentUpdate(server, nil)
   }
 }
@@ -269,6 +294,7 @@ public extension PreferencesClient {
     let legacyMigrationKey = "hermes.pin-migrations-v1"
     let legacyProfileKey = "hermes.selected-profile-id"
     let legacyOwnedUpdateKey = "hermes.agent-update-owned"
+    let lastServerKey = "hermes.last-used-server"
     let swipeActionKey = "hermes.default-session-swipe-action"
     let pushTokenKey = "hermes.push-device-token"
     let pushSnoozeCountKey = "hermes.push-prompt-snooze-count"
@@ -289,7 +315,8 @@ public extension PreferencesClient {
     @Sendable func seenKey(_ server: ServerID) -> String { key(server, "seen-message-counts") }
     @Sendable func pinnedKey(_ server: ServerID) -> String { key(server, "pinned-chats") }
     @Sendable func migrationKey(_ server: ServerID) -> String { key(server, "pin-migration") }
-    @Sendable func profileKey(_ server: ServerID) -> String { key(server, "last-profile") }
+    @Sendable func listProfileKey(_ server: ServerID) -> String { key(server, "list-profile") }
+    @Sendable func lastProfileKey(_ server: ServerID) -> String { key(server, "last-profile") }
     @Sendable func ownedUpdateKey(_ server: ServerID) -> String { key(server, "agent-update-owned") }
 
     // Retired prefs, dropped once when the client is built so an upgrade leaves no orphaned
@@ -348,9 +375,12 @@ public extension PreferencesClient {
         store.setJSON(migration.pendingIDs.map { StoredChat($0) }, migrationKey(server))
       },
       clearPinMigration: { store.removeObject(forKey: migrationKey($0)) },
-      loadSelectedProfileID: { store.string(forKey: profileKey($0)) },
-      saveSelectedProfileID: { store.set($1, forKey: profileKey($0)) },
-      clearSelectedProfileID: { store.removeObject(forKey: profileKey($0)) },
+      loadSelectedProfileID: { store.string(forKey: listProfileKey($0)) },
+      saveSelectedProfileID: { store.set($1, forKey: listProfileKey($0)) },
+      clearSelectedProfileID: { store.removeObject(forKey: listProfileKey($0)) },
+      loadLastUsedProfile: { store.string(forKey: lastProfileKey($0)) },
+      saveLastUsedProfile: { store.set($1, forKey: lastProfileKey($0)) },
+      clearLastUsedProfile: { store.removeObject(forKey: lastProfileKey($0)) },
       loadOwnedAgentUpdate: { server, scope in
         ownedUpdateLock.withLock {
           guard let owned = store.json(OwnedAgentUpdate.self, ownedUpdateKey(server)),
@@ -398,6 +428,9 @@ public extension PreferencesClient {
         }
       },
       clearLegacyServerAddress: { store.removeObject(forKey: legacyAddressKey) },
+      loadLastUsedServer: { store.string(forKey: lastServerKey).map(ServerID.init(rawValue:)) },
+      saveLastUsedServer: { store.set($0.rawValue, forKey: lastServerKey) },
+      clearLastUsedServer: { store.removeObject(forKey: lastServerKey) },
       loadDefaultSessionSwipeAction: {
         store.string(forKey: swipeActionKey).flatMap(SessionSwipeAction.init(rawValue:)) ?? .default
       },
@@ -469,6 +502,8 @@ public extension PreferencesClient {
     let migrations = LockIsolated<[ServerID: PinMigration]>([:])
     let swipeAction = LockIsolated<SessionSwipeAction>(.default)
     let selectedProfile = LockIsolated<[ServerID: String]>([:])
+    let lastUsedProfile = LockIsolated<[ServerID: String]>([:])
+    let lastUsedServer = LockIsolated<ServerID?>(nil)
     let pushToken = LockIsolated<String?>(nil)
     let pushSnooze = LockIsolated<(count: Int, until: Date)?>(nil)
     let autoSpeak = LockIsolated(false)
@@ -501,6 +536,9 @@ public extension PreferencesClient {
       loadSelectedProfileID: { selectedProfile.value[$0] },
       saveSelectedProfileID: { server, name in selectedProfile.withValue { $0[server] = name } },
       clearSelectedProfileID: { server in selectedProfile.withValue { $0[server] = nil } },
+      loadLastUsedProfile: { lastUsedProfile.value[$0] },
+      saveLastUsedProfile: { server, name in lastUsedProfile.withValue { $0[server] = name } },
+      clearLastUsedProfile: { server in lastUsedProfile.withValue { $0[server] = nil } },
       loadOwnedAgentUpdate: { server, scope in
         ownedUpdate.withValue { slots in
           guard slots[server]?.scope == scope else { slots[server] = nil; return nil }
@@ -516,6 +554,9 @@ public extension PreferencesClient {
       loadLegacyServer: { nil },
       clearLegacyServerData: {},
       clearLegacyServerAddress: {},
+      loadLastUsedServer: { lastUsedServer.value },
+      saveLastUsedServer: { lastUsedServer.setValue($0) },
+      clearLastUsedServer: { lastUsedServer.setValue(nil) },
       loadDefaultSessionSwipeAction: { swipeAction.value },
       saveDefaultSessionSwipeAction: { swipeAction.setValue($0) },
       loadPushDeviceToken: { pushToken.value },

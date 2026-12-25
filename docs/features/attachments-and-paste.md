@@ -76,7 +76,8 @@ deliberate new, empty chat asks for it: `AppFeature.reduceCreateSession(focusesC
 from the list's **New session** and from a plain new-chat App Intent (no launch action, no
 re-auth modal) sets the per-slot, unpersisted `ChatFeature.State.composerFocusRequest` from a
 never-reset counter (a reused seat gets a fresh value). Opening a session, a push tap, a widget
-row, every regular-width detail seat, a profile reseat and a launch-action intent never set it;
+row, every regular-width detail seat and a launch-action intent never set it; a switch of a new chat's
+server or profile (#63) carries it over unchanged, so the same composer does not focus twice;
 a launch-action intent that reuses the seat withdraws a pending request (`nil`), since clearing
 a prefilled "Ask agent" draft would otherwise turn it pristine and surface the stale token.
 The view reads only `composerFocusToken`, which is the request while the chat

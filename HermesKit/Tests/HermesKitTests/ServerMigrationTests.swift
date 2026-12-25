@@ -343,7 +343,7 @@ private final class OldInstall: Sendable {
     expect(prefs.loadPinnedIDs(.migrated) == [unknown("p1"), unknown("p2")], "pins")
     expect(prefs.loadSeenCounts(.migrated) == [unknown("p1"): 4, unknown("s1"): 7], "seen counts")
     expect(prefs.loadPinMigration(.migrated)?.pendingIDs == [unknown("p2")], "pin migration")
-    expect(prefs.loadSelectedProfileID(.migrated) == "work", "last profile")
+    expect(prefs.loadLastUsedProfile(.migrated) == "work", "last profile")
     expect(prefs.loadOwnedAgentUpdate(.migrated, owned.scope) == owned, "owned update")
     expect(prefs.loadDefaultSessionSwipeAction() == .delete, "device-wide prefs")
 

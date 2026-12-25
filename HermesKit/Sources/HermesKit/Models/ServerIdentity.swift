@@ -36,6 +36,12 @@ public struct Server: Codable, Equatable, Identifiable, Sendable {
     return trimmed.isEmpty ? address : trimmed
   }
 
+  /// What the app calls the server where the full address is too long: its name, or its host.
+  public var shortName: String {
+    let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+    return trimmed.isEmpty ? URLComponents(string: address)?.host ?? address : trimmed
+  }
+
   /// Whether two addresses name the same server: scheme and host compare case-insensitively,
   /// the port and the path literally (a trailing slash does not count).
   public static func isSameAddress(_ lhs: String, _ rhs: String) -> Bool {

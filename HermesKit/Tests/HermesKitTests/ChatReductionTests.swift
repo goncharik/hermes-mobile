@@ -2405,6 +2405,7 @@ struct ChatReductionTests {
       $0.isOnScreen = true
       $0.hasStarted = true
       $0.pendingLaunchAction = nil
+      $0.pendingPickCount = 1
     }
     await store.receive(\.attachmentAdded) {
       $0.attachments = [
@@ -2412,6 +2413,7 @@ struct ChatReductionTests {
           .attachment(id: self.uuid(0))
       ]
     }
+    await store.receive(\.attachmentPickFinished) { $0.pendingPickCount = 0 }
     #expect(dialed.value, "the picker never replaces the first-start connect")
     #expect(opened.value == [action == .camera ? "camera" : "photos"])
     #expect(store.state.recording == .idle, "a picker action never starts the mic")
@@ -2447,9 +2449,10 @@ struct ChatReductionTests {
       $0.isOnScreen = true
       $0.hasStarted = true
       $0.pendingLaunchAction = nil
+      $0.pendingPickCount = 1
     }
     // The picker really ran (and was cancelled) before the store settles: nothing staged.
-    await waitUntil { !opened.value.isEmpty }
+    await store.receive(\.attachmentPickFinished) { $0.pendingPickCount = 0 }
     #expect(opened.value == [action == .camera ? "camera" : "photos"])
     await store.send(.teardown)
   }
@@ -2472,8 +2475,8 @@ struct ChatReductionTests {
       }
     }
 
-    await store.send(.startLaunchAction(action))
-    await store.finish()
+    await store.send(.startLaunchAction(action)) { $0.pendingPickCount = 1 }
+    await store.receive(\.attachmentPickFinished) { $0.pendingPickCount = 0 }
     #expect(opened.value == [action == .camera ? "camera" : "photos"])
   }
 
@@ -2536,13 +2539,14 @@ struct ChatReductionTests {
       $0.attachmentPicker.pickFiles = { @Sendable in PickedBatch(items: picked) }
     }
 
-    await store.send(.attachFilesTapped)
+    await store.send(.attachFilesTapped) { $0.pendingPickCount = 1 }
     await store.receive(\.attachmentAdded) {
       $0.attachments = [picked[0].attachment(id: self.uuid(0))]
     }
     await store.receive(\.attachmentAdded) {
       $0.attachments = [picked[0].attachment(id: self.uuid(0)), picked[1].attachment(id: self.uuid(1))]
     }
+    await store.receive(\.attachmentPickFinished) { $0.pendingPickCount = 0 }
   }
 
   /// A picked photo that never loaded (an iCloud original that wouldn't download in time, a
@@ -2555,10 +2559,11 @@ struct ChatReductionTests {
       $0.attachmentPicker.pickPhotos = { @Sendable in PickedBatch(droppedCount: 1) }
     }
 
-    await store.send(.attachPhotosTapped)
+    await store.send(.attachPhotosTapped) { $0.pendingPickCount = 1 }
     await store.receive(\.attachmentsDropped) {
       $0.errorBanner = "Couldn’t add the selected item."
     }
+    await store.receive(\.attachmentPickFinished) { $0.pendingPickCount = 0 }
   }
 
   /// A partial loss is reported too — the chips that made it are staged first, so the banner
@@ -2570,13 +2575,14 @@ struct ChatReductionTests {
       $0.attachmentPicker.pickPhotos = { @Sendable in PickedBatch(items: picked, droppedCount: 2) }
     }
 
-    await store.send(.attachPhotosTapped)
+    await store.send(.attachPhotosTapped) { $0.pendingPickCount = 1 }
     await store.receive(\.attachmentAdded) {
       $0.attachments = [picked[0].attachment(id: self.uuid(0))]
     }
     await store.receive(\.attachmentsDropped) {
       $0.errorBanner = "Couldn’t add 2 of the selected items."
     }
+    await store.receive(\.attachmentPickFinished) { $0.pendingPickCount = 0 }
   }
 
   /// A re-pick that *works* takes the previous failure's banner down with it — the same rule a
@@ -2591,11 +2597,12 @@ struct ChatReductionTests {
       $0.attachmentPicker.pickPhotos = { @Sendable in PickedBatch(items: picked) }
     }
 
-    await store.send(.attachPhotosTapped)
+    await store.send(.attachPhotosTapped) { $0.pendingPickCount = 1 }
     await store.receive(\.attachmentAdded) {
       $0.errorBanner = nil
       $0.attachments = [picked[0].attachment(id: self.uuid(0))]
     }
+    await store.receive(\.attachmentPickFinished) { $0.pendingPickCount = 0 }
   }
 
   // MARK: Pasted images (#54)
@@ -2882,7 +2889,9 @@ struct ChatReductionTests {
       $0.uuid = .incrementing // captured by the effect even though no item needs an id
       $0.attachmentPicker.pickPhotos = { @Sendable in PickedBatch() }
     }
-    await store.send(.attachPhotosTapped) // empty selection → no attachmentAdded, no banner
+    await store.send(.attachPhotosTapped) { $0.pendingPickCount = 1 }
+    // Empty selection → no attachmentAdded, no banner.
+    await store.receive(\.attachmentPickFinished) { $0.pendingPickCount = 0 }
   }
 
   // MARK: Attachment upload + submit (#8)
@@ -3442,6 +3451,10 @@ struct ChatReductionTests {
     var pasting = ChatFeature.State(connection: conn)
     pasting.pendingPasteCount = 1
     #expect(pasting.hasInFlightComposerInput)
+
+    var picking = ChatFeature.State(connection: conn)
+    picking.pendingPickCount = 1
+    #expect(picking.hasInFlightComposerInput)
 
     for phase in [ChatFeature.State.RecordingState.requestingPermission, .recording, .transcribing] {
       var voice = ChatFeature.State(connection: conn)

@@ -6,7 +6,7 @@ import Foundation
 /// it hands one of these to `LaunchIntentBridge.shared`, and `AppFeature` turns it into the
 /// same "New session" handling the list's button runs, or the push-tap open of a session.
 public enum LaunchIntent: Equatable, Sendable {
-  /// Open a fresh chat under the selected profile.
+  /// Open a fresh chat on the last used server and profile (#63), as the next three do.
   case newChat
   /// Open a fresh chat and start the mic as soon as it opens (one-shot, only from idle).
   case newChatWithDictation

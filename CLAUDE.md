@@ -45,8 +45,15 @@ bullets below are the compressed rules.
 
 - **Storage and transport are per server (#63)**: `PreferencesClient` keeps an ordered `[Server]`,
   the app runs the FIRST entry, `ServerConnection` carries its `serverID`. Keychain item, cookie
-  jar + `URLSession` (`ServerTransports`), `BearerTokenStore`, pins, seen counts, last profile,
-  owned update, snapshots and drafts belong to one server; the other prefs are device-wide.
+  jar + `URLSession` (`ServerTransports`), `BearerTokenStore`, pins, seen counts, last used profile,
+  the list's profile selection, owned update, snapshots and drafts belong to one server; the other
+  prefs (last used server included) are device-wide.
+- **A new chat starts on the server + profile of the last new chat SENT**, resolved only by
+  `AppFeature.newChatTarget` and written only by `rememberNewChat` (first message landed) — never by
+  a menu choice or the list. The hero's menus replace the unsent chat (`switchNewChat` →
+  `teardownSlot` → `.switchLiveChat`: text + attachments kept, picked model dropped, same view),
+  off unless `canSwitchNewChat`. The open chat can be on ANOTHER server than the list: act on the
+  slot with the chat's own connection + profile.
 - **A chat is a `ChatID` (server + profile + session id), a cron job a `CronJobID`** — never key
   state or storage by a bare session id; that is for the wire only. Omitted profile = `default`;
   `.unknown` (migrated data, a push) matches by server + session until the exact key replaces it,
@@ -106,9 +113,8 @@ bullets below are the compressed rules.
   `ChatScreen` marker is COMPACT-ONLY: in regular the slot IS the `NavigationSplitView`
   detail, the path stays empty, and the chat is never detached (no pop/turn-end teardown).
   Regular never shows a blank detail — every seat comes from `detailRefill`; narrowing drops
-  an `isPristineNewChat` seat instead of pushing it, and the seat follows the list's profile
-  (`profileReseatSignal` — deferred, never dropped, while composer input is in flight or the
-  window is narrow). A regular fill dials its chat from the reducer AND
+  an `isPristineNewChat` seat instead of pushing it. The seat is on the last used server + profile
+  and never follows the list's selection (#63). A regular fill dials its chat from the reducer AND
   bumps `slotGeneration`, which the detail view is `.id`-keyed on so nothing leaks between
   sessions. Sidebar highlight is a plain optional (`highlightedSessionID`), never
   `List(selection:)`. Details: `docs/features/ipad-layout.md`.
@@ -205,13 +211,16 @@ bullets below are the compressed rules.
   (#80) — a HermesKit predicate (`transcript.isEmpty && !isSending && streamingRowID == nil
   && (storedSessionID == nil || hasHydrated)`), never view-derived. `hasHydrated` is set on
   `applyActivate` AND the `session.create` handshake so a resumed chat waiting on history
-  never flashes the hero; `ChatEmptyHeroView` is display-only with ONE tagline constant.
+  never flashes the hero. `ChatEmptyHeroView` only draws `newChatPrompt`: an unsent new chat asks
+  "What do you want to make with <profile>?" with the profile and server menus (#63); nil (an
+  existing chat without messages) shows the ONE tagline constant.
 - **A new plain chat creates its server session on the FIRST SEND, never on open (r11)**:
   `.ready` sends only the session-less `commands.catalog`; `needsFirstCreate` (`status == .ready
   && liveSessionID == nil && isUnpromptedNewChat`) is the ONE exception to `canSend`'s live-id
   gate (branches and resumed chats never qualify). The send runs `session.create` → (catalog for a
   command-shaped draft) → pending model / effort picks through the normal pick routing, each
-  awaited → `submitDraft`; any failure stops it with the draft kept. Session-less params come
+  awaited → `submitDraft`; any failure stops it with the draft kept. The first message landing
+  fixes the chat's server and profile and makes them the last used ones. Session-less params come
   from `GatewayParams.sessionless`. Details: `docs/features/model-picker.md`.
 - **The chat column is capped at `ChatLayout.readableMaxWidth` (760) on the OUTER
   container only** — `.frame(maxWidth:)` + `.frame(maxWidth: .infinity)` on `ChatView`'s
@@ -421,8 +430,8 @@ bullets below are the compressed rules.
 
 ## Multi-profile
 
-- Device-local with per-call scoping: the selected profile *name* persists per
-  server in `PreferencesClient`; never `POST /api/profiles/active` (mutates the server default
+- Device-local with per-call scoping: the list's selected profile *name* persists per
+  server in `PreferencesClient` (new chats use the last used one instead, "Servers"); never `POST /api/profiles/active` (mutates the server default
   for all clients). Thread the literal name (incl. `"default"`) into `session.create`, every
   session-scoped gateway RPC and session-scoped REST when the profiles API exists, else omit
   it — omitted = the server's LAUNCH profile, not `"default"` (#114). Every session-scoped RPC

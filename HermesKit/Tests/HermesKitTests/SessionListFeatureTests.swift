@@ -4005,7 +4005,11 @@ struct SessionListFeatureTests {
       $0.pushCard = nil
     }
     // The create delegate carries the install prompt, pre-filled but not sent.
-    await store.receive(\.delegate.createSession, PushSetup.installPrompt)
+    // It stays on the list's server, whatever server was used last (#63).
+    await store.receive {
+      guard case let .delegate(.createSession(text, server)) = $0 else { return false }
+      return text == PushSetup.installPrompt && server == .test
+    }
     #expect(prefs.loadPushPromptSnooze() == nil) // asking the agent is not a snooze
   }
 

@@ -88,6 +88,7 @@ struct ComposerFocusTests {
   @Test func newSessionOnAReusableRegularSeatFocusesWithAFreshValueEachTap() async {
     var seat = ChatFeature.State(connection: connection, profileName: nil)
     seat.liveSessionID = "live-new"
+    seat.awaitsFirstPersist = true
     seat.status = .ready
     let store = TestStore(
       initialState: AppFeature.State(
@@ -287,11 +288,12 @@ struct ComposerFocusTests {
     await store.finish()
   }
 
-  /// A profile reseat rebuilds the seat — even one that still held an unhandled request —
-  /// without one: switching the sidebar's profile is not "start a new chat".
-  @Test func profileReseatDoesNotFocus() async {
+  /// A switch of the profile (#63) replaces the chat under the same composer view: the request
+  /// that view has already handled stays the same value, so the keyboard does not rise again.
+  @Test func switchingTheProfileDoesNotFocusAgain() async {
     var seat = ChatFeature.State(connection: connection, profileName: nil)
     seat.liveSessionID = "live-new"
+    seat.awaitsFirstPersist = true
     seat.storedSessionID = "20260610_seat"
     seat.status = .ready
     seat.hasHydrated = true
@@ -321,11 +323,13 @@ struct ComposerFocusTests {
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
-    await store.send(.home(.selectProfile(name: "work")))
-    await store.receive(\.fillLiveChat)
+    let handled = store.state.liveChat?.composerFocusToken
+    #expect(handled == 1)
+    await store.send(.liveChat(.newChatProfileTapped(name: "work")))
+    await store.receive(\.switchLiveChat)
     await store.receive(\.liveChat.task)
     #expect(store.state.liveChat?.profileName == "work")
-    #expect(store.state.liveChat?.composerFocusRequest == nil)
+    #expect(store.state.liveChat?.composerFocusToken == handled)
     await store.send(.liveChat(.teardown))
   }
 
@@ -381,6 +385,7 @@ struct ComposerFocusTests {
       connection: connection, profileName: nil, composerText: PushSetup.installPrompt
     ).requestingComposerFocus()
     seat.liveSessionID = "live-new"
+    seat.awaitsFirstPersist = true
     seat.status = .ready
     let store = TestStore(
       initialState: AppFeature.State(

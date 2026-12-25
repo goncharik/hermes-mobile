@@ -243,26 +243,52 @@ public struct AppFeature {
       return inputs
     }
 
-    /// What the regular-width seat reseat (`reduceProfileReseat`) is watching: the list's
-    /// scoped profile, whether the seat's composer input is still resolving, and the layout.
-    /// The second member DEFERS rather than skips a reseat that would land mid-paste or
-    /// mid-recording — the teardown would drop the batch and cut the mic — because the signal
-    /// changes again the moment that input lands, and the reseat then carries the resolved
-    /// draft across. The third defers the same way across a resize: the reseat is regular-only,
-    /// so a mismatch that falls due in compact (a narrowed window, a server-side rename) would
-    /// otherwise be dropped for good — widening re-fires it instead.
-    var profileReseatSignal: ProfileReseatSignal {
-      ProfileReseatSignal(
-        profileName: home?.scopedProfileName,
-        composerInputInFlight: liveChat?.hasInFlightComposerInput ?? false,
-        layout: layout
+    /// Profiles read for the unsent new chat in the slot (#63), by server. The list knows only
+    /// its own server's, and in compact its probe stops while a chat covers it.
+    var newChatProfiles: [ServerID: ServerProfiles] = [:]
+
+    /// What this process learned about a server's profiles; `nil` = nothing yet, so the stored
+    /// verdict counts (`AppFeature.serverProfiles`).
+    func loadedProfiles(of server: ServerID) -> ServerProfiles? {
+      let list = home.flatMap { $0.connection.serverID == server ? $0 : nil }
+      if let list, !list.profiles.isEmpty {
+        return ServerProfiles(isSupported: true, profiles: Array(list.profiles))
+      }
+      if let read = newChatProfiles[server] { return read }
+      return list?.profilesSupported == true ? ServerProfiles(isSupported: true) : nil
+    }
+
+    /// What `updateNewChat` is watching: the unsent new chat, whether it may be replaced now, and
+    /// everything that decides where it goes and what its menus offer. `canSwitch` DEFERS rather
+    /// than skips a replacement that would land mid-paste, mid-recording or mid-send: the signal
+    /// changes again the moment that ends. `nil` for any other chat.
+    var newChatSignal: NewChatSignal? {
+      guard let home, let chat = liveChat, chat.isUnsentNewChat else { return nil }
+      return NewChatSignal(
+        server: chat.connection.serverID, profileName: chat.profileName,
+        isProfileDeleted: chat.isProfileDeleted, canSwitch: chat.canSwitchNewChat,
+        isDetached: isChatDetached, profiles: loadedProfiles(of: chat.connection.serverID),
+        settingsServers: home.settings?.servers.map(\.server)
       )
     }
 
-    struct ProfileReseatSignal: Equatable, Sendable {
+    struct NewChatSignal: Equatable, Sendable {
+      var server: ServerID
       var profileName: String?
-      var composerInputInFlight: Bool
-      var layout: Layout
+      var isProfileDeleted: Bool
+      var canSwitch: Bool
+      var isDetached: Bool
+      var profiles: ServerProfiles?
+      /// The open Settings tab edits the stored server list.
+      var settingsServers: [Server]?
+    }
+
+    /// The server to read the profiles of: the unsent new chat's, once it is connected and while
+    /// they are not known. `nil` = nothing to read.
+    var newChatProfilesRead: ServerConnection? {
+      guard let chat = liveChat, chat.isUnsentNewChat, chat.status == .ready else { return nil }
+      let known = loadedProfiles(of: chat.connection.serverID)
+      return known == nil || known == ServerProfiles(isSupported: true) ? chat.connection : nil
     }
 
     /// Which root branch the app shell renders. The precedence is **logic, not layout**, so it
@@ -415,6 +441,13 @@ public struct AppFeature {
     /// width the replacement is also STARTED here (`.liveChat(.task)`) — the one half of the
     /// dial `swift test` can assert.
     case fillLiveChat(ChatFeature.State)
+    /// Internal: the unsent new chat again, on another server or profile (#63) — the last step of
+    /// `switchNewChat`. Unlike `fillLiveChat` the view stays (no new marker, no
+    /// new `slotGeneration`): the chat is still the same empty composer, and a new view would
+    /// drop the keyboard. So the socket is dialled from here in both layouts.
+    case switchLiveChat(ChatFeature.State)
+    /// Internal: the profiles of the unsent new chat's server (`newChatProfilesRead`).
+    case newChatProfilesLoaded(ServerID, Result<[Profile], RESTError>)
     /// Internal: clear the slot after its `.teardown` ran (`teardownSlot`). Nil-ing the
     /// slot makes `ifLet` cancel every remaining child effect — including one-shot RPCs
     /// that carry no cancel ID. Does not touch the path (a replacement resets it in the
@@ -442,7 +475,7 @@ public struct AppFeature {
   /// the Live Activity's debounced update / end (both debounced, last-wins).
   private enum CancelID {
     case backgroundGrace, launchIntents, pushTaps, pushDeliveries, sessionRemovals, mirrorSync
-    case liveActivitySync
+    case liveActivitySync, newChatProfiles
   }
 
   /// How `syncLiveActivity` applies the projection to the activity.
@@ -481,6 +514,7 @@ public struct AppFeature {
   @Dependency(\.keychain) var keychain
   @Dependency(\.preferences) var preferences
   @Dependency(\.hermesREST) var rest
+  @Dependency(\.hermesProfiles) var profiles
   @Dependency(\.push) var push
   @Dependency(\.launchIntents) var launchIntents
   @Dependency(\.quickActions) var quickActions
@@ -856,11 +890,48 @@ public struct AppFeature {
         // Carry the active profile so resume/history scope to the right `state.db`.
         return reduceOpenSession(&state, session: session, profileName: home.scopedProfileName)
 
-      case let .home(.delegate(.createSession(initialComposerText))):
+      case let .home(.delegate(.createSession(initialComposerText, server))):
         // A prefilled chat (push "Ask agent") is not pristine, so its focus token stays nil.
         return reduceCreateSession(
-          &state, composerText: initialComposerText, launchAction: nil, focusesComposer: true
+          &state, composerText: initialComposerText, launchAction: nil, focusesComposer: true,
+          choice: server.map { NewChatChoice(server: $0) }
         )
+
+      case let .liveChat(.delegate(.newChatSwitched(server, profileName))):
+        return switchNewChat(&state, to: NewChatChoice(server: server, profileName: profileName))
+
+      case let .switchLiveChat(chat):
+        state.liveChat = seated(chat, in: state)
+        return .send(.liveChat(.task))
+
+      case let .newChatProfilesLoaded(server, .success(profiles)):
+        state.newChatProfiles[server] = ServerProfiles(isSupported: true, profiles: profiles)
+        // A stored selection is the verdict that the server has profiles (as after the list's own
+        // probe), so the next new chat there starts with its profile.
+        if preferences.loadSelectedProfileID(server) == nil {
+          preferences.saveSelectedProfileID(
+            server, SessionListFeature.State.persistedProfileName(preferences, server: server)
+          )
+        }
+        return .none
+
+      case let .newChatProfilesLoaded(server, .failure(error)):
+        // Only a 404 is a verdict. Anything else is asked again on the next connect.
+        guard error == .notFound else { return .none }
+        state.newChatProfiles[server] = ServerProfiles(isSupported: false)
+        preferences.forgetProfiles(of: server)
+        return .none
+
+      case .home(.profilesResponse(.success)):
+        // The list's own answer is newer than one read for a chat.
+        if let server = state.home?.connection.serverID { state.newChatProfiles[server] = nil }
+        return .none
+
+      case .home(.profilesResponse(.failure(.notFound))):
+        if let server = state.home?.connection.serverID {
+          state.newChatProfiles[server] = ServerProfiles(isSupported: false)
+        }
+        return .none
 
       case let .fillLiveChat(chat):
         seatLiveChat(chat, into: &state)
@@ -962,6 +1033,7 @@ public struct AppFeature {
         // drafts (#183). A live slot of that profile stops saving its own.
         guard let server = server ?? state.home?.connection.serverID else { return .none }
         chatSnapshot.deleteDrafts(server, name)
+        state.newChatProfiles[server]?.profiles.removeAll { $0.name == name }
         if let chat = state.liveChat, chat.connection.serverID == server,
            Self.isSameProfile(chat.profileName, name) {
           state.liveChat?.isProfileDeleted = true
@@ -1063,16 +1135,13 @@ public struct AppFeature {
         // under its parent) once its DB row exists server-side — an abandoned branch
         // simply never appears (documented v1 behavior, no optimistic insert).
         guard let home = state.home else { return .none }
-        // A seedless (session-authority, #159) child lives in the SOURCE chat's profile, which
-        // can differ from the sidebar's after a profile switch kept that chat open: resuming it
-        // under the sidebar's profile would miss its state.db and start an unrelated session.
-        let profile = creation.seed == nil
-          ? (state.liveChat?.profileName ?? home.scopedProfileName)
-          : home.scopedProfileName
+        // The branch lives on the SOURCE chat's server, in its profile. Both can differ from the
+        // list's (a chat started on another server, a profile switch that kept the chat open):
+        // opened under the list's it would miss its state.db and start an unrelated session.
         var chat = ChatFeature.State(
-          connection: home.connection,
+          connection: state.liveChat?.connection ?? home.connection,
           resumeStoredID: creation.handle.storedSessionID,
-          profileName: profile
+          profileName: state.liveChat.map(\.profileName) ?? home.scopedProfileName
         )
         // A session-authority branch (#159, no seed) is already a persisted copy: it opens by
         // stored id like any list row.
@@ -1205,7 +1274,8 @@ public struct AppFeature {
         guard isCurrentServer(removal.connection, state) else { return .none }
         let isDelete = removal.kind == .delete
         let verdict = isDelete && error.isMissingEndpointVerdict
-        if verdict {
+        // Another server's verdict stays with the chat that asked (`deleteFailed`).
+        if verdict, state.home?.connection.serverID == removal.connection.serverID {
           state.home?.deleteSupported = false
         }
         // Routed on the chat's own in-flight id, not `chatID`: a #17 heal may have
@@ -1309,19 +1379,25 @@ public struct AppFeature {
         .run { [push] _ in push.setCurrentSession(newValue?.sessionID) }
       }
     }
-    // The regular-width seat follows the list's selected profile (#80): the seated unprompted
-    // chat exists only as "the next new chat", so when the sidebar's profile changes under
-    // it — `selectProfile`, a server verdict re-homing to default, a rename/delete of the
-    // selected profile, or the profiles capability flipping — it is reseated under the NEW
-    // profile through the standard teardown chain (its socket may already be dialled), so
-    // the first prompt lands in the right `state.db`. A chat with anything in it (a resumed
-    // session, a running or prompted new chat) is left alone exactly as in compact — the
-    // profile is the LIST's scope, not the open chat's. Compact never has a seat (a popped
-    // unprompted chat is torn down), so the rule is regular-only and the iPhone path is untouched.
-    // Evaluated AFTER the list reducer so it reads the new selection; landing on a fresh
-    // `home` also trips it, but the seat `landOnHome` just filled already matches → no-op.
-    .onChange(of: \.profileReseatSignal) { _, _ in
-      Reduce { state, _ in reduceProfileReseat(&state) }
+    // An unsent new chat follows its target (#63), in both layouts: the last used server and
+    // profile, or its own choice. What moves it is news about the server's profiles — the
+    // capability verdict, a deleted profile — never the list's selection. Evaluated AFTER the
+    // child reducers; a seat that already matches is a no-op.
+    .onChange(of: \.newChatSignal) { _, _ in
+      Reduce { state, _ in updateNewChat(&state) }
+    }
+    .onChange(of: \.newChatProfilesRead) { _, server in
+      Reduce { _, _ in
+        guard let server else { return .cancel(id: CancelID.newChatProfiles) }
+        return .run { [profiles] send in
+          do {
+            await send(.newChatProfilesLoaded(server.serverID, .success(try await profiles.list(server))))
+          } catch {
+            await send(.newChatProfilesLoaded(server.serverID, .failure(asRESTError(error))))
+          }
+        }
+        .cancellable(id: CancelID.newChatProfiles, cancelInFlight: true)
+      }
     }
     // Home Screen quick actions only while signed in (#93): every sign-in lands on a
     // non-onboarding root and every logout or credentials verdict lands on onboarding, so this
@@ -1339,7 +1415,8 @@ public struct AppFeature {
     // flag up in `seatLiveChat`.
     .onChange(of: \.home?.deleteSupported) { _, supported in
       Reduce { state, _ in
-        if let supported, state.liveChat != nil {
+        if let supported, let chat = state.liveChat,
+          chat.connection.serverID == state.home?.connection.serverID {
           state.liveChat?.deleteSupported = supported
         }
         return .none
@@ -1605,20 +1682,23 @@ public struct AppFeature {
   /// `.task` — or `.startLaunchAction` on the reused-seat path, whose slot has already started.
   /// `focusesComposer` (#187) marks a deliberate new chat: the seat gets a one-shot
   /// `composerFocusRequest` (a fresh value on a reused seat) so the keyboard rises.
+  /// Every one of them starts on the last used server and profile; `choice` is only for the
+  /// "Ask my agent" chat, which stays on the server it was opened from.
   private func reduceCreateSession(
     _ state: inout State, composerText: String?, launchAction: LaunchAction?,
-    focusesComposer: Bool
+    focusesComposer: Bool, choice: NewChatChoice? = nil
   ) -> Effect<Action> {
-    guard let home = state.home else { return .none }
-    // "New session" over a slot the list would rebuild identically (`isReusableNewChat`
+    guard let target = newChatTarget(state, choice: choice) else { return .none }
+    // "New session" over a slot that would be rebuilt identically (`isReusableNewChat`
     // — regular width keeps one such seat in the detail column at all times): tearing it
     // down to fill an identical fresh one would redial its socket for nothing. Reset the
     // composer draft (text + staged attachments) instead — the only visible difference a
     // fresh chat would have; `composerText` still seeds it. Anything the shortcut
-    // can't reproduce (a stale profile, in-flight composer input, a failed handshake)
+    // can't reproduce (another server or profile, in-flight composer input, a failed handshake)
     // falls through to the real refill. The marker guard is the compact safety net: a
     // detached seat re-attaches rather than leaving the tap without a screen.
-    if let chat = state.liveChat, Self.isReusableNewChat(chat, for: home) {
+    if let chat = state.liveChat, Self.isReusableNewChat(chat, for: target) {
+      state.liveChat?.newChatChoice = target.choice
       state.liveChat?.composerText = composerText ?? ""
       state.liveChat?.attachments = []
       if focusesComposer {
@@ -1634,9 +1714,8 @@ public struct AppFeature {
       }
       return launchAction.map { .send(.liveChat(.startLaunchAction($0))) } ?? .none
     }
-    // New chats are created under the currently-selected profile. `composerText` (push "Ask
-    // agent to install") seeds the composer draft but is NOT auto-sent.
-    var chat = newChat(for: home, composerText: composerText ?? "")
+    // `composerText` (push "Ask agent to install") seeds the composer draft but is NOT auto-sent.
+    var chat = newChat(for: target, composerText: composerText ?? "")
     chat.pendingLaunchAction = launchAction
     if focusesComposer {
       chat.requestComposerFocus()
@@ -1866,27 +1945,104 @@ public struct AppFeature {
     return .merge(badge, read, teardownSlot(thenFill: chat))
   }
 
-  /// Body of the `profileReseatSignal` `onChange` above (see it for when and why): reseat a
-  /// discardable regular-width seat that is no longer scoped to the profile the list would
-  /// build it under. `isDiscardableNewChat` is the same seat predicate the "New session"
-  /// shortcut and the narrowing drop read, so a seat with a paste or a recording still in
-  /// flight is not reseated out from under the user — the signal re-fires when that input
-  /// lands and the reseat carries it across then.
-  private func reduceProfileReseat(_ state: inout State) -> Effect<Action> {
-    guard state.layout == .regular, let home = state.home, let chat = state.liveChat,
-          chat.isDiscardableNewChat, chat.profileName != home.scopedProfileName
-    else { return .none }
-    // The seat is RE-CREATED under the new profile, not emptied: a typed draft and staged
-    // attachments belong to the user, not to the profile, and unlike "New session" the
-    // switch is not a request to clear them.
-    var replacement = newChat(for: home, composerText: chat.composerText)
-    replacement.attachments = chat.attachments
-    return teardownSlot(thenFill: replacement)
+  // MARK: - Where a new chat goes (#63)
+
+  /// The server and profile a new chat starts on, resolved.
+  private struct NewChatTarget {
+    var connection: ServerConnection
+    var profileName: String?
+    /// What the chat keeps to stay there; `nil` = it follows the last used pair.
+    var choice: NewChatChoice?
   }
 
-  /// Whether the slot's chat is ALREADY the fresh, WORKING new chat the list would seat right
+  /// Resolve a choice, or without one the server and profile of the last new chat that was SENT.
+  /// A server that is gone falls back to the one the app runs, a deleted profile to the server's
+  /// default. `nil` only without a list.
+  private func newChatTarget(_ state: State, choice: NewChatChoice?) -> NewChatTarget? {
+    guard let home = state.home else { return nil }
+    let own = home.connection.serverID
+    let server = (choice?.server ?? preferences.loadLastUsedServer()).flatMap { id in
+      id == own ? nil : preferences.loadServers().first { $0.id == id }
+    }
+    guard let server else {
+      let choice = choice.flatMap { $0.server == own ? $0 : nil }
+      return NewChatTarget(
+        connection: home.connection,
+        profileName: newChatProfile(state, on: own, name: choice?.profileName), choice: choice
+      )
+    }
+    let profileName = newChatProfile(state, on: server.id, name: choice?.profileName)
+    // The open chat's connection, unless it was dialled without a sign-in (see below).
+    if let connection = state.liveChat?.connection, connection.serverID == server.id,
+      connection.auth != .token("") {
+      return NewChatTarget(connection: connection, profileName: profileName, choice: choice)
+    }
+    if let connection = signedInConnection(to: server, isChosen: choice != nil) {
+      return NewChatTarget(connection: connection, profileName: profileName, choice: choice)
+    }
+    // The last used server has no sign-in the app can read: start on its own. Kept as a choice,
+    // so a sign-in that turns up later doesn't move the chat under the user.
+    return newChatTarget(state, choice: NewChatChoice(server: own))
+  }
+
+  private func newChatProfile(_ state: State, on server: ServerID, name: String?) -> String? {
+    serverProfiles(state, server).resolve(name ?? preferences.loadLastUsedProfile(server))
+  }
+
+  /// What is known about a server's profiles, with the stored verdict where nothing was read yet.
+  private func serverProfiles(_ state: State, _ server: ServerID) -> ServerProfiles {
+    state.loadedProfiles(of: server) ?? ServerProfiles(
+      isSupported: SessionListFeature.State.persistedProfilesSupported(preferences, server: server)
+    )
+  }
+
+  /// The connection to a server the app does not run, with its stored sign-in. A server the user
+  /// picked is dialled without one too: its own answer says what is wrong.
+  private func signedInConnection(to server: Server, isChosen: Bool) -> ServerConnection? {
+    guard let url = parseServerURL(server.address) else { return nil }
+    guard case let .found(session) = keychain.loadSession(server.id) else {
+      return isChosen
+        ? ServerConnection(serverID: server.id, baseURL: url, auth: .token("")) : nil
+    }
+    let connection = ServerConnection(serverID: server.id, baseURL: url, auth: session)
+    bearerTokens.restore(connection, keychain: keychain, onlyIfEmpty: true)
+    return connection
+  }
+
+  /// Body of the `newChatSignal` `onChange` above: refresh what the menus offer, then replace an
+  /// unsent new chat that is no longer where it should be.
+  private func updateNewChat(_ state: inout State) -> Effect<Action> {
+    guard let chat = state.liveChat, chat.isUnsentNewChat, state.home != nil else { return .none }
+    let seated = seated(chat, in: state)
+    if seated != chat { state.liveChat = seated }
+    guard chat.canSwitchNewChat, !state.isChatDetached,
+      let target = newChatTarget(state, choice: chat.newChatChoice),
+      target.connection.serverID != chat.connection.serverID
+        || target.profileName != chat.profileName
+    else { return .none }
+    return switchNewChat(&state, to: chat.newChatChoice)
+  }
+
+  /// Put the unsent new chat on another server or profile. It has no server session, so it is
+  /// simply created again there: the typed text and the attachments are the user's and come
+  /// along, a picked model or effort belongs to the old pair and does not.
+  private func switchNewChat(_ state: inout State, to choice: NewChatChoice?) -> Effect<Action> {
+    guard let chat = state.liveChat, chat.canSwitchNewChat, !state.isChatDetached,
+      let target = newChatTarget(state, choice: choice)
+    else { return .none }
+    var replacement = newChat(for: target, composerText: chat.composerText)
+    replacement.attachments = chat.attachments
+    replacement.pendingLaunchAction = chat.pendingLaunchAction
+    // The composer view stays, so a request it has already seen must not repeat.
+    replacement.composerFocusRequest = chat.composerFocusRequest
+    replacement.composerFocusRequestSerial = chat.composerFocusRequestSerial
+    replacement.composerFocusReason = chat.composerFocusReason
+    return teardownSlot(then: .switchLiveChat(replacement))
+  }
+
+  /// Whether the slot's chat is ALREADY the fresh, WORKING new chat that would be seated right
   /// now: an `isDiscardableNewChat` (the shared seat predicate — see `ChatFeature.State`)
-  /// under the list's currently-selected profile, with no surfaced failure. "New session"
+  /// on the target server and profile, with no surfaced failure. "New session"
   /// over such a seat resets the composer instead of redialling.
   ///
   /// The banner clause is what keeps the shortcut honest: a seat showing a failure (a first
@@ -1894,19 +2050,20 @@ public struct AppFeature {
   /// which costs one redial and clears the failure, instead of a composer reset that would
   /// leave the user tapping "New session" on a chat still showing the error.
   ///
-  /// The connection is deliberately NOT compared: it is not part of "which chat the list
-  /// would seat", and a same-user re-auth refreshes the list's copy alongside the chat's.
+  /// Of the connection only the server is compared: the credentials are not part of "which chat
+  /// would be seated", and a same-user re-auth refreshes the list's copy alongside the chat's.
   private static func isReusableNewChat(
-    _ chat: ChatFeature.State, for home: SessionListFeature.State
+    _ chat: ChatFeature.State, for target: NewChatTarget
   ) -> Bool {
-    chat.isDiscardableNewChat && chat.profileName == home.scopedProfileName
-      && chat.errorBanner == nil
+    chat.isDiscardableNewChat && chat.isUnsentNewChat
+      && chat.connection.serverID == target.connection.serverID
+      && chat.profileName == target.profileName && chat.errorBanner == nil
   }
 
   /// Whether a chat's and the list's wire profiles name the same profile, for the row
   /// patches (glow, unread) that match by session id: a chat opened before the profiles
   /// probe answered carries `nil` while the list moved on to the literal `"default"` (#114).
-  /// The reseat paths compare WIRE values instead — a `nil` seat must be re-created scoped.
+  /// A new chat's target compares WIRE values instead — a `nil` seat must be re-created scoped.
   private static func isSameProfile(_ lhs: String?, _ rhs: String?) -> Bool {
     (lhs ?? SessionListFeature.State.defaultProfileName)
       == (rhs ?? SessionListFeature.State.defaultProfileName)
@@ -1934,6 +2091,11 @@ public struct AppFeature {
     thenFill replacement: ChatFeature.State? = nil,
     flushSnapshot: Bool = true
   ) -> Effect<Action> {
+    teardownSlot(then: replacement.map(Action.fillLiveChat), flushSnapshot: flushSnapshot)
+  }
+
+  /// `teardownSlot(thenFill:)` with the action that seats the replacement spelled out.
+  private func teardownSlot(then seat: Action?, flushSnapshot: Bool = true) -> Effect<Action> {
     var chain: [Effect<Action>] = []
     if flushSnapshot {
       chain.append(.send(.liveChat(.persistNow)))
@@ -1942,9 +2104,7 @@ public struct AppFeature {
       .send(.liveChat(.teardown)),
       .send(.clearLiveChat),
     ])
-    if let replacement {
-      chain.append(.send(.fillLiveChat(replacement)))
-    }
+    if let seat { chain.append(.send(seat)) }
     return .merge(
       .cancel(id: CancelID.backgroundGrace),
       .run { [backgroundTask] _ in await backgroundTask.end() },
@@ -1960,7 +2120,7 @@ public struct AppFeature {
   /// not the selected one (#114: a resume misses → the self-heal recreates a spurious empty
   /// chat there). `persistedProfilesSupported` seeds the capability from the last probe's
   /// verdict; the list's capability probe still corrects
-  /// `profilesSupported` right after, and the regular-width reseat re-creates a seat whose
+  /// `profilesSupported` right after, and `updateNewChat` re-creates a new chat whose
   /// pre-probe scope turned out wrong. A profile deleted/renamed server-side since
   /// selection is the accepted corner: the scoped resume fails exactly as a warm list-tap
   /// under the same stale pref would — parity with the warm path is the contract.
@@ -2019,6 +2179,7 @@ public struct AppFeature {
   /// waits on that network fetch.
   private func landOnHome(_ state: inout State, replaysLaunchAction: Bool) -> Effect<Action> {
     state.rejectedConnection = nil // compared (manual login) or moot (the stored session worked)
+    state.newChatProfiles = [:]
     // The Live Activity prefs (#138): device-local, reset to on by a logout.
     state.liveActivityEnabled = preferences.loadLiveActivityEnabled()
     state.liveActivityShowsTitles = preferences.loadLiveActivityShowsTitles()
@@ -2086,17 +2247,15 @@ public struct AppFeature {
     return .send(.pushTapped(tap))
   }
 
-  /// A fresh new chat under the list's connection and currently-selected profile — the ONE
-  /// construction behind every new-chat fill ("new session", the regular-width detail seat
-  /// on list appearance / layout change / post-archive-delete refill), so they cannot drift.
-  private func newChat(
-    for home: SessionListFeature.State, composerText: String = ""
-  ) -> ChatFeature.State {
-    ChatFeature.State(
-      connection: home.connection,
-      profileName: home.scopedProfileName,
-      composerText: composerText
+  /// A fresh new chat — the ONE construction behind every new-chat fill ("new session", the
+  /// regular-width detail seat on list appearance / layout change / post-archive-delete refill,
+  /// a switch in the hero's menus), so they cannot drift. `seated` adds what the menus offer.
+  private func newChat(for target: NewChatTarget, composerText: String = "") -> ChatFeature.State {
+    var chat = ChatFeature.State(
+      connection: target.connection, profileName: target.profileName, composerText: composerText
     )
+    chat.newChatChoice = target.choice
+    return chat
   }
 
   /// Seat the detail column when it would otherwise be blank (landing on a fresh list,
@@ -2165,8 +2324,12 @@ public struct AppFeature {
     }
     state.pendingApprovalSessionIDs = renamed(state.pendingApprovalSessionIDs)
     state.pushFinishedSessionIDs = renamed(state.pushFinishedSessionIDs)
+    state.newChatProfiles[server]?.rename(name, to: newName)
     guard var chat = state.liveChat, chat.connection.serverID == server else { return }
     if Self.isSameProfile(chat.profileName, name) { chat.profileName = newName }
+    if chat.newChatChoice?.server == server, chat.newChatChoice?.profileName == name {
+      chat.newChatChoice?.profileName = newName
+    }
     if Self.isSameProfile(chat.profileName, newName), chat.isComposerBlank,
        let id = chat.draftID, let draft = chatSnapshot.loadDraft(id) {
       chat.composerText = draft
@@ -2174,20 +2337,23 @@ public struct AppFeature {
     state.liveChat = chat
   }
 
-  /// Whether a chat-menu removal's reply belongs to the server the app is signed in to now.
-  /// The removal effect is cancelled on logout; this guard covers a reply already queued.
+  /// Whether a chat-menu removal's reply belongs to a server the app still has: the list's, or
+  /// another added one a chat was started on. The removal effect is cancelled on logout; this
+  /// guard covers a reply already queued.
   private func isCurrentServer(_ connection: ServerConnection, _ state: State) -> Bool {
-    connection.serverID == state.home?.connection.serverID
+    guard let home = state.home else { return false }
+    return connection.serverID == home.connection.serverID
+      || preferences.loadServers().contains { $0.id == connection.serverID }
   }
 
-  /// The regular-width detail seat for the current list — a fresh new chat under its
-  /// connection and selected profile — or `nil` in compact, where the stack shows the list
+  /// The regular-width detail seat — a fresh new chat on the last used server and profile — or
+  /// `nil` in compact, where the stack shows the list
   /// and an empty slot is exactly right. The ONE rule behind every seat: the landing fill,
   /// the widening fill, the post-archive/delete refill (`teardownSlot(thenFill:)`), and the
   /// different-user re-auth reseat.
   private func detailRefill(_ state: State) -> ChatFeature.State? {
-    guard state.layout == .regular, let home = state.home else { return nil }
-    return newChat(for: home)
+    guard state.layout == .regular else { return nil }
+    return newChatTarget(state, choice: nil).map { newChat(for: $0) }
   }
 
   /// Whether a sign-in through onboarding is the person whose stored credentials were rejected
@@ -2219,8 +2385,7 @@ public struct AppFeature {
   /// non-nil→non-nil replacement must go through the `.fillLiveChat` ACTION instead, which
   /// wraps this and adds the regular-width dial.
   private func seatLiveChat(_ chat: ChatFeature.State, into state: inout State) {
-    var chat = chat
-    chat.deleteSupported = state.home?.deleteSupported ?? true
+    let chat = seated(chat, in: state)
     state.liveChat = chat
     // A new slot reports its own running state; no push mark carries over to it (#138).
     state.pushFinishedSessionIDs = []
@@ -2232,6 +2397,21 @@ public struct AppFeature {
       // (`AppView` keys the detail column's `ChatView` on it).
       state.slotGeneration &+= 1
     }
+  }
+
+  /// `chat` with the facts it mirrors from the app: the list's delete verdict when it is on the
+  /// list's server, and what a new chat's menus offer.
+  private func seated(_ chat: ChatFeature.State, in state: State) -> ChatFeature.State {
+    var chat = chat
+    let server = chat.connection.serverID
+    if let home = state.home, home.connection.serverID == server {
+      chat.deleteSupported = home.deleteSupported
+    }
+    guard chat.isUnsentNewChat else { return chat }
+    let servers = preferences.loadServers()
+    chat.newChatServers = servers.count > 1 ? servers : []
+    chat.newChatProfiles = state.loadedProfiles(of: server)?.profiles ?? []
+    return chat
   }
 
   /// The prefilled-onboarding landing for a connection that needs *editing* rather than
@@ -2369,36 +2549,43 @@ public struct AppFeature {
   private func applySignIn(
     _ connection: ServerConnection, sameUser: Bool, _ state: inout State
   ) -> Effect<Action> {
-    if let home = state.home, home.connection.serverID != connection.serverID {
-      // Not the server the app runs: only what is stored for it can be another user's.
-      if !sameUser { serverData.clear(connection.serverID, replacement: connection.auth) }
-      return .none
+    let server = connection.serverID
+    let ownsSlot = state.liveChat.map { $0.connection.serverID == server } ?? false
+    if let home = state.home, home.connection.serverID != server {
+      // Not the server the list runs: only what is stored for it and a chat started there (#63)
+      // can be another user's.
+      if sameUser { return ownsSlot ? resumeSlot(with: connection, &state) : .none }
+      serverData.clear(server, replacement: connection.auth)
+      state.newChatProfiles[server] = nil
+      guard ownsSlot else { return .none }
+      state.path.removeAll()
+      // The refill can land on this server again, then as the new user.
+      state.liveChat?.connection = connection
+      return teardownSlot(thenFill: detailRefill(state), flushSnapshot: false)
     }
     if sameUser {
       // Same user → adopt the fresh auth regime EVERYWHERE the app still holds the dead
       // one. The list's connection is the snapshot every later chat is built from (a row
-      // tap, the regular-width archive/delete refill, the profile reseat) and the one its
+      // tap, the regular-width archive/delete refill, a new chat's switch) and the one its
       // own REST calls carry: left stale it would reconnect under expired credentials
       // and, in cookie mode, push that dead jar back into the server's cookie jar
       // (`wsTicket` rehydrates it), undoing the login that just succeeded.
       state.home?.connection = connection
-      // Then resume the dead slot chat in place. A chat whose socket still works (the sign-in
-      // came from Settings) keeps it and takes the new credentials for its next dial.
-      guard let chat = state.liveChat else { return .none }
-      if chat.status == .ready, !chat.awaitingReauth {
-        state.liveChat?.connection = connection
-        return .none
-      }
-      return .send(.liveChat(.resumeAfterReauth(connection)))
+      return ownsSlot ? resumeSlot(with: connection, &state) : .none
     }
     // Different user signed in → drop everything identity-scoped and force a fresh list.
     // (`makeHomeState` reads the profile pref AFTER the clear, so it seeds defaults.)
     // The approval badge set + tap stash are identity-scoped too — the old user's
     // pending approvals must not badge (or replay into) the new user's list.
-    serverData.clear(connection.serverID, replacement: connection.auth)
-    let releaseSlot = releaseSlotDeviceResources(state)
-    state.path = .init()
-    state.liveChat = nil
+    serverData.clear(server, replacement: connection.auth)
+    state.newChatProfiles[server] = nil
+    // A chat on another server is not the old user's: it stays.
+    let keepsSlot = state.liveChat != nil && !ownsSlot
+    let releaseSlot = keepsSlot ? .none : releaseSlotDeviceResources(state)
+    if !keepsSlot {
+      state.path = .init()
+      state.liveChat = nil
+    }
     state.pendingPushTap = nil
     state.pendingPushTapServerID = nil
     state.pendingLaunchIntent = nil
@@ -2417,8 +2604,21 @@ public struct AppFeature {
     // ACTION, never a direct fill: this reduction must END with the slot nil so `ifLet`
     // cancels the expired chat's remaining effects (a non-nil→non-nil swap compares equal
     // and cancels nothing), and the action is what starts the replacement's socket.
-    guard let seat = detailRefill(state) else { return identityCleanup }
+    guard !keepsSlot, let seat = detailRefill(state) else { return identityCleanup }
     return .merge(identityCleanup, .send(.fillLiveChat(seat)))
+  }
+
+  /// The same user signed in again on the slot chat's server: resume a dead chat in place. A chat
+  /// whose socket still works (the sign-in came from Settings) keeps it and takes the new
+  /// credentials for its next dial.
+  private func resumeSlot(
+    with connection: ServerConnection, _ state: inout State
+  ) -> Effect<Action> {
+    if let chat = state.liveChat, chat.status == .ready, !chat.awaitingReauth {
+      state.liveChat?.connection = connection
+      return .none
+    }
+    return .send(.liveChat(.resumeAfterReauth(connection)))
   }
 
   /// The server-side half of a logout, in the ONE order that works — shared by all three

@@ -103,7 +103,8 @@ public struct SessionListFeature {
     /// `profiles.list` on `.task`; empty when the agent lacks the profiles API.
     public var profiles: IdentifiedArrayOf<Profile>
     /// The device-local selected profile name. Defaults to the persisted pref or `"default"`.
-    /// New chats + the scoped session list are bound to this profile.
+    /// It scopes this list only: new chats start from the last used profile
+    /// (`AppFeature.newChatTarget`).
     public var selectedProfileName: String
     /// Whether the agent exposes `/api/profiles` (set false on a 404 from `profiles.list`).
     /// When false the selector is hidden and the list uses today's unscoped `/api/sessions`.
@@ -190,14 +191,16 @@ public struct SessionListFeature {
     /// The default profile name — never renamable/deletable, and the implicit fallback.
     public static let defaultProfileName = ProfileKey.defaultName
 
-    /// The profile last used on `server`, falling back to `defaultProfileName`. The ONE
-    /// fallback rule, shared by the list's `.task` prefs reload and
+    /// The profile the list shows on `server`: its own stored selection, started from the last
+    /// used one (the first successful probe stores it), falling back to `defaultProfileName`.
+    /// The ONE fallback rule, shared by the list's `.task` prefs reload and
     /// `AppFeature.makeHomeState`'s creation-time seeding (#46) — change it here and both
     /// sites follow.
     static func persistedProfileName(
       _ preferences: PreferencesClient, server: ServerID
     ) -> String {
-      preferences.loadSelectedProfileID(server) ?? defaultProfileName
+      preferences.loadSelectedProfileID(server) ?? preferences.loadLastUsedProfile(server)
+        ?? defaultProfileName
     }
 
     /// Whether the last profiles probe on `server` succeeded: a selection is persisted
@@ -207,6 +210,7 @@ public struct SessionListFeature {
       _ preferences: PreferencesClient, server: ServerID
     ) -> Bool {
       preferences.loadSelectedProfileID(server) != nil
+        || preferences.loadLastUsedProfile(server) != nil
     }
 
     /// Whether a chat is on the server and in the profile this list shows, so its row, if
@@ -788,9 +792,10 @@ public struct SessionListFeature {
     @CasePathable
     public enum Delegate {
       case openSession(Session)
-      /// Open a NEW chat. `initialComposerText` (when non-nil) is pre-filled in the composer
+      /// Open a NEW chat, on the last used server and profile or, for the push card and the
+      /// push guide, on `server`. `initialComposerText` (when non-nil) is pre-filled in the composer
       /// but NOT sent — used by the push "Ask agent to install" flow so the user reviews + sends.
-      case createSession(initialComposerText: String?)
+      case createSession(initialComposerText: String?, server: ServerID? = nil)
       case disconnect
       /// The user confirmed archiving this session (the optimistic removal + PATCH follow).
       /// Emitted FIRST so the parent can tear the live-chat slot down when it matches — a
@@ -1164,7 +1169,9 @@ public struct SessionListFeature {
         // Hide the card and open a new chat with the install prompt pre-filled (NOT sent —
         // the user reviews and sends). Bubbles up via the create delegate, carrying the text.
         state.pushCard = nil
-        return .send(.delegate(.createSession(initialComposerText: PushSetup.installPrompt)))
+        return .send(.delegate(.createSession(
+          initialComposerText: PushSetup.installPrompt, server: state.connection.serverID
+        )))
 
       case .pushCardEnableButtonTapped:
         // The user opted in → the system prompt, then (if granted) the token register.
@@ -1703,7 +1710,7 @@ public struct SessionListFeature {
       case let .profilesResponse(.failure(error)):
         // A 404 (old agent) withdraws the persisted capability. Transient failures keep it
         // for the next launch while this session falls back to unscoped requests.
-        if error == .notFound { preferences.clearSelectedProfileID(state.connection.serverID) }
+        if error == .notFound { preferences.forgetProfiles(of: state.connection.serverID) }
         state.profilesSupported = false
         state.profiles = []
         return load(&state)
@@ -1803,6 +1810,10 @@ public struct SessionListFeature {
       case let .deleteProfileSucceeded(name, server):
         let server = server ?? state.connection.serverID
         state.settings?.updatePages(of: server) { $0.profileDeleted(name) }
+        // The next new chat can't start in it.
+        if preferences.loadLastUsedProfile(server) == name {
+          preferences.saveLastUsedProfile(server, Self.State.defaultProfileName)
+        }
         guard state.isOwnServer(server) else {
           if preferences.loadSelectedProfileID(server) == name {
             preferences.saveSelectedProfileID(server, Self.State.defaultProfileName)
@@ -1935,7 +1946,9 @@ public struct SessionListFeature {
       // prompt pre-filled. A chat opens on this list's server only.
       guard isOwn else { return .none }
       state.closeSettingsTab()
-      return .send(.delegate(.createSession(initialComposerText: PushSetup.installPrompt)))
+      return .send(.delegate(.createSession(
+        initialComposerText: PushSetup.installPrompt, server: connection.serverID
+      )))
 
     case .profileCreated:
       guard isOwn else { return .none }
@@ -2021,6 +2034,9 @@ public struct SessionListFeature {
       if preferences.loadSelectedProfileID(server) == old {
         preferences.saveSelectedProfileID(server, new)
       }
+    }
+    if preferences.loadLastUsedProfile(server) == old {
+      preferences.saveLastUsedProfile(server, new)
     }
     if var migration = preferences.loadPinMigration(server) {
       migration.pendingIDs = migration.pendingIDs.map {

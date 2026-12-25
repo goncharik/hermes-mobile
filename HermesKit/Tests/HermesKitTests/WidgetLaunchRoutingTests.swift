@@ -346,6 +346,7 @@ struct WidgetLaunchRoutingTests {
   func cameraAndPhotosIntentsOverReusableSeatOpenThePicker(intent: LaunchIntent) async {
     var seat = ChatFeature.State(connection: connection, profileName: nil, composerText: "half-typed")
     seat.liveSessionID = "live-new"
+    seat.awaitsFirstPersist = true
     seat.status = .ready
     seat.hasStarted = true
     let opened = LockIsolated<[String]>([])
@@ -370,7 +371,12 @@ struct WidgetLaunchRoutingTests {
     await store.send(.launchIntentReceived(intent)) {
       $0.liveChat?.composerText = ""
     }
-    await store.receive(\.liveChat.startLaunchAction, intent.launchAction!)
+    await store.receive(\.liveChat.startLaunchAction, intent.launchAction!) {
+      $0.liveChat?.pendingPickCount = 1
+    }
+    await store.receive(\.liveChat.attachmentPickFinished) {
+      $0.liveChat?.pendingPickCount = 0
+    }
     await store.finish()
     #expect(opened.value == [intent == .newChatWithCamera ? "camera" : "photos"])
     #expect(store.state.liveChat?.liveSessionID == "live-new", "the live session survives")

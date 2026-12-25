@@ -27,7 +27,9 @@ declares `session_id` optional on `ModelOptionsParams` and reads the profile's d
 there is no session). A pick there is held per slot as `pendingModelPick` (model + provider
 slug) / `pendingReasoningPick` — never persisted — and the chip and the sheet's checkmark show
 it at once; the pre-pick value is stashed in `pendingConfigRollback` as its rollback target, and a
-`session.info` meanwhile only updates that target (the pick keeps the chip).
+`session.info` meanwhile only updates that target (the pick keeps the chip). Another profile or server
+picked in the empty hero drops both picks: they came from the old pair's model list (#63,
+`docs/features/servers.md`, "Where a new chat goes"). Those menus are off while the sheet is open.
 
 The first send runs `session.create`, then routes the pending model through the SAME
 `selectModel` routing (`routeModelPick`: `config.set` on a normal host, `mutateModel` /

@@ -324,6 +324,8 @@ struct AppFeatureTests {
       )
     ) {
       AppFeature()
+    } withDependencies: {
+      $0.preferences.loadLastUsedProfile = { _ in "work" }
     }
 
     await store.send(.home(.delegate(.createSession(initialComposerText: nil)))) {
@@ -384,6 +386,7 @@ struct AppFeatureTests {
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.uuid = .incrementing
+      $0.hermesProfiles.list = { @Sendable _ in throw RESTError.notFound }
       $0.hermesGateway.connect = { @Sendable _ in AsyncStream { $0.yield(GatewayFrame(.ready)) } }
       $0.hermesGateway.send = { @Sendable method, params in
         calls.withValue { $0.append((method, params)) }
@@ -422,6 +425,7 @@ struct AppFeatureTests {
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.uuid = .incrementing
+      $0.hermesProfiles.list = { @Sendable _ in throw RESTError.notFound }
       $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesGateway.send = { @Sendable _, _ in .object([:]) }
     }
@@ -1809,6 +1813,7 @@ struct AppFeatureTests {
     let fresh = freshCookieConnection(username: "alice")
     var seat = ChatFeature.State(connection: cookieConnection, profileName: nil, composerText: "")
     seat.liveSessionID = "live-new"
+    seat.awaitsFirstPersist = true
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(connection: cookieConnection),
@@ -3870,6 +3875,7 @@ struct AppFeatureTests {
   @Test func dictationLaunchIntentOverReusableSeatStartsDictation() async {
     var seat = ChatFeature.State(connection: connection, profileName: nil, composerText: "half-typed")
     seat.liveSessionID = "live-new"
+    seat.awaitsFirstPersist = true
     seat.status = .ready
     seat.hasStarted = true
     let store = TestStore(
@@ -5014,6 +5020,7 @@ struct AppFeatureTests {
   @Test func layoutChangedToCompactDropsPristineSeat() async {
     var seat = ChatFeature.State(connection: connection, profileName: nil, composerText: "")
     seat.liveSessionID = "live-new"
+    seat.awaitsFirstPersist = true
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(connection: connection),
@@ -5090,6 +5097,7 @@ struct AppFeatureTests {
   @Test func layoutChangedToCompactWithARecordingSeatPushesMarker() async {
     var seat = ChatFeature.State(connection: connection, profileName: nil, composerText: "")
     seat.liveSessionID = "live-new"
+    seat.awaitsFirstPersist = true
     seat.recording = .recording
     seat.recordingSeconds = 3
     let store = TestStore(
@@ -5491,18 +5499,20 @@ struct AppFeatureTests {
     #expect(store.state.liveChat == nil)
   }
 
-  /// The regular seat is the same construction as "new session": it carries the list's
-  /// selected profile so its first prompt lands in the right `state.db`.
+  /// The regular seat is the same construction as "new session": it carries the last used
+  /// profile (#63), never the list's selection.
   @Test(arguments: ["work", "default"])
-  func regularSeatCarriesSelectedProfile(profile: String) async {
+  func regularSeatCarriesTheLastUsedProfile(profile: String) async {
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(
-          connection: connection, selectedProfileName: profile, profilesSupported: true
+          connection: connection, selectedProfileName: "home", profilesSupported: true
         )
       )
     ) {
       AppFeature()
+    } withDependencies: {
+      $0.preferences.loadLastUsedProfile = { _ in profile }
     }
 
     await store.send(.layoutChanged(.regular)) {
@@ -5512,18 +5522,20 @@ struct AppFeatureTests {
     }
   }
 
-  /// "New session" builds its chat the same way: the literal selected profile, "default"
+  /// "New session" builds its chat the same way: the literal last used profile, "default"
   /// included (#114).
   @Test(arguments: ["work", "default"])
-  func newSessionCarriesSelectedProfile(profile: String) async {
+  func newSessionCarriesTheLastUsedProfile(profile: String) async {
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(
-          connection: connection, selectedProfileName: profile, profilesSupported: true
+          connection: connection, selectedProfileName: "home", profilesSupported: true
         )
       )
     ) {
       AppFeature()
+    } withDependencies: {
+      $0.preferences.loadLastUsedProfile = { _ in profile }
     }
     store.exhaustivity = .off
 
@@ -5537,6 +5549,7 @@ struct AppFeatureTests {
   @Test func newSessionDoesNotReuseAPreProbeSeatUnderLiteralDefault() async {
     var chat = ChatFeature.State(connection: connection, profileName: nil, composerText: "")
     chat.liveSessionID = "live-new"
+    chat.awaitsFirstPersist = true
     chat.status = .ready
     let store = TestStore(
       initialState: AppFeature.State(
@@ -5571,6 +5584,7 @@ struct AppFeatureTests {
   @Test func newSessionOverUnpromptedChatClearsComposerOnly() async {
     var chat = ChatFeature.State(connection: connection, profileName: nil, composerText: "half-typed")
     chat.liveSessionID = "live-new"
+    chat.awaitsFirstPersist = true
     chat.status = .ready
     chat.attachments = [
       ComposerAttachment(
@@ -5641,6 +5655,7 @@ struct AppFeatureTests {
     var seat = ChatFeature.State(connection: freshCookieConnection(username: "alice"))
     seat.composerText = "half-typed"
     seat.liveSessionID = "live-new"
+    seat.awaitsFirstPersist = true
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(connection: cookieConnection),
@@ -5659,8 +5674,8 @@ struct AppFeatureTests {
     #expect(store.state.slotGeneration == 0, "no refill — the seat was reused")
   }
 
-  /// An unprompted new chat under a STALE profile (the selection changed under it) is not "the
-  /// same" new chat — it is torn down and refilled under the current profile.
+  /// An unprompted new chat under another profile than the last used one is not "the same" new
+  /// chat — it is torn down and refilled under that one.
   @Test func newSessionOverUnpromptedChatUnderStaleProfileRefills() async {
     let store = TestStore(
       initialState: AppFeature.State(
@@ -5673,6 +5688,7 @@ struct AppFeatureTests {
     ) {
       AppFeature()
     } withDependencies: {
+      $0.preferences.loadLastUsedProfile = { _ in "work" }
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.chatSnapshot = .inMemory()
       $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
@@ -5705,6 +5721,7 @@ struct AppFeatureTests {
   @Test func newSessionOverAConnectedSeatStillOnlyResetsComposer() async {
     var seat = ChatFeature.State(connection: connection, profileName: nil, composerText: "typed")
     seat.liveSessionID = "live-new"
+    seat.awaitsFirstPersist = true
     seat.storedSessionID = "20260610_seat" // what `session.create` handed back
     seat.status = .ready
     seat.hasHydrated = true
@@ -5730,6 +5747,7 @@ struct AppFeatureTests {
   @Test func newSessionOverASeatWithAPendingPasteRefillsInstead() async {
     var seat = ChatFeature.State(connection: connection, profileName: nil, composerText: "typed")
     seat.liveSessionID = "live-new"
+    seat.awaitsFirstPersist = true
     seat.pendingPasteCount = 1
     let store = TestStore(
       initialState: AppFeature.State(
@@ -5769,6 +5787,7 @@ struct AppFeatureTests {
   @Test func newSessionOverARecordingSeatRefillsInstead() async {
     var seat = ChatFeature.State(connection: connection, profileName: nil, composerText: "")
     seat.liveSessionID = "live-new"
+    seat.awaitsFirstPersist = true
     seat.recording = .recording
     seat.recordingSeconds = 3
     let store = TestStore(
@@ -5892,6 +5911,7 @@ struct AppFeatureTests {
   @Test func openingSessionInRegularOverUnpromptedChatReplacesItWithoutMarker() async {
     var seat = ChatFeature.State(connection: connection, profileName: nil, composerText: "")
     seat.liveSessionID = "live-new"
+    seat.awaitsFirstPersist = true
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(connection: connection), liveChat: seat, layout: .regular
@@ -6051,6 +6071,7 @@ struct AppFeatureTests {
       $0.hermesREST.archive = { @Sendable _, _, _, _ in }
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.hermesProfiles.list = { @Sendable _ in throw RESTError.notFound }
       $0.hermesGateway.connect = { @Sendable _ in AsyncStream { $0.yield(GatewayFrame(.ready)) } }
       $0.hermesGateway.send = { @Sendable method, sent in
         methods.withValue { $0.append(method) }
@@ -6545,6 +6566,7 @@ struct AppFeatureTests {
   @Test func logoutInRegularLandsOnOnboardingWithNoSlot() async {
     var seat = ChatFeature.State(connection: connection, profileName: nil, composerText: "")
     seat.liveSessionID = "live-new"
+    seat.awaitsFirstPersist = true
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(connection: connection),
@@ -6603,17 +6625,18 @@ struct AppFeatureTests {
     #expect(store.state.liveChat == nil)
   }
 
-  /// Switching the sidebar's profile in regular reseats the UNPROMPTED new chat under the new
-  /// profile — through the standard teardown chain (the seat's socket is dialled in regular),
-  /// never a direct swap — so its first prompt lands in the new profile's `state.db`. The
-  /// path stays empty and the parent starts the replacement (regular has no marker).
-  /// Parameterized over the seat's default-profile wire value: `nil` (seated before the
-  /// profiles probe answered) and the literal `"default"` (#114) are both the default
-  /// profile, so a genuine switch to `work` reseats either.
-  @Test(arguments: [nil, "default"] as [String?])
-  func profileSwitchInRegularReseatsEmptyChatUnderNewProfile(seatProfile: String?) async {
-    var seat = ChatFeature.State(connection: connection, profileName: seatProfile, composerText: "")
-    seat.liveSessionID = "live-new"
+  // MARK: The seat and the list's profiles (#63)
+
+  /// The regular-width seat is on the last used pair, so the sidebar's profile switch leaves it
+  /// alone, whatever the seat already did: no teardown, no redial.
+  @Test(arguments: [nil, "20260610_seat"] as [String?])
+  func profileSwitchInRegularLeavesTheSeatAlone(storedID: String?) async {
+    var seat = ChatFeature.State(connection: connection, profileName: "default", composerText: "a")
+    if let storedID {
+      seat.liveSessionID = "live-new"
+      seat.awaitsFirstPersist = true
+      seat.storedSessionID = storedID
+    }
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(
@@ -6631,152 +6654,31 @@ struct AppFeatureTests {
       $0.continuousClock = ImmediateClock() // the widget-mirror debounce after the refetch
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.preferences = .inMemory()
-      $0.chatSnapshot = .inMemory()
       $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
-      $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
-      $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
-    }
-    store.exhaustivity = .off(showSkippedAssertions: false)
-
-    await store.send(.home(.selectProfile(name: "work"))) {
-      $0.home?.selectedProfileName = "work"
-    }
-    await store.receive(\.liveChat.persistNow)
-    await store.receive(\.liveChat.teardown)
-    await store.receive(\.clearLiveChat) {
-      $0.liveChat = nil
-    }
-    await store.receive(\.fillLiveChat) {
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: "work", composerText: "")
-    }
-    await store.receive(\.liveChat.task) {
-      $0.liveChat?.isOnScreen = true
-      $0.liveChat?.hasStarted = true
-    }
-    #expect(store.state.path.isEmpty)
-    // The list's own scoped refetch lands independently of the reseat.
-    await store.receive(\.home.sessionsResponse)
-    await store.receive(\.home.cronJobsResponse)
-    await store.send(.liveChat(.teardown))
-  }
-
-  /// The same reseat for the seat as it actually exists a second after launch: dialled, with
-  /// the `stored_session_id` its `session.create` handshake returned. Nothing has been
-  /// prompted, so the profile switch must still reseat it — otherwise the first prompt is
-  /// scoped to the profile the user just left.
-  @Test func profileSwitchInRegularReseatsTheSeatThatAlreadyCreatedItsSession() async {
-    var seat = ChatFeature.State(connection: connection, profileName: nil, composerText: "")
-    seat.liveSessionID = "live-new"
-    seat.storedSessionID = "20260610_seat"
-    seat.status = .ready
-    seat.hasHydrated = true
-    let store = TestStore(
-      initialState: AppFeature.State(
-        home: SessionListFeature.State(
-          connection: connection,
-          profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-          selectedProfileName: "default",
-          profilesSupported: true
-        ),
-        liveChat: seat,
-        layout: .regular
-      )
-    ) {
-      AppFeature()
-    } withDependencies: {
-      $0.continuousClock = ImmediateClock() // the widget-mirror debounce after the refetch
-      $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.preferences = .inMemory()
-      $0.chatSnapshot = .inMemory()
-      $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
-      $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
-      $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
-    }
-    store.exhaustivity = .off(showSkippedAssertions: false)
-
-    await store.send(.home(.selectProfile(name: "work"))) {
-      $0.home?.selectedProfileName = "work"
-    }
-    await store.receive(\.liveChat.persistNow)
-    await store.receive(\.liveChat.teardown)
-    await store.receive(\.clearLiveChat) {
-      $0.liveChat = nil
-    }
-    await store.receive(\.fillLiveChat) {
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: "work", composerText: "")
-    }
-    await store.receive(\.liveChat.task) {
-      $0.liveChat?.isOnScreen = true
-      $0.liveChat?.hasStarted = true
-    }
-    #expect(store.state.liveChat?.profileName == "work")
-    await store.send(.liveChat(.teardown))
-  }
-
-  /// The reseat re-creates the seat under the new profile; it does not empty it. A typed
-  /// draft and staged attachments are the user's — unlike "New session", switching the
-  /// sidebar's profile is not a request to clear the composer — so they ride across.
-  @Test func profileSwitchInRegularCarriesTheSeatsDraftAcrossTheReseat() async {
-    let attachment = ComposerAttachment(
-      id: UUID(0), kind: .image, filename: "p.png", mimeType: "image/png", data: Data([1])
-    )
-    var seat = ChatFeature.State(connection: connection, profileName: nil, composerText: "half-typed")
-    seat.liveSessionID = "live-new"
-    seat.attachments = [attachment]
-    let store = TestStore(
-      initialState: AppFeature.State(
-        home: SessionListFeature.State(
-          connection: connection,
-          profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-          selectedProfileName: "default",
-          profilesSupported: true
-        ),
-        liveChat: seat,
-        layout: .regular
-      )
-    ) {
-      AppFeature()
-    } withDependencies: {
-      $0.continuousClock = ImmediateClock() // the widget-mirror debounce after the refetch
-      $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.preferences = .inMemory()
-      $0.chatSnapshot = .inMemory()
-      $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
 
     await store.send(.home(.selectProfile(name: "work")))
-    await store.receive(\.fillLiveChat)
-    #expect(store.state.liveChat?.profileName == "work")
-    #expect(store.state.liveChat?.composerText == "half-typed")
-    #expect(store.state.liveChat?.attachments == [attachment])
-    await store.send(.liveChat(.teardown))
+    await store.receive(\.home.sessionsResponse)
+    await store.receive(\.home.cronJobsResponse)
+    #expect(store.state.liveChat == seat)
   }
 
-  /// A reseat mid-paste would tear the seat down before the batch lands (the pairing token is
-  /// per-`State`, so the replacement drops it). The switch DEFERS instead: the seat keeps its
-  /// stale profile while the load runs, and the reseat fires the moment the batch lands —
-  /// carrying the draft AND the freshly pasted attachment under the new profile.
-  @Test func profileSwitchDuringAPendingPasteDefersTheReseatUntilTheBatchLands() async {
-    let pasted = PickedItem(
-      data: Data([0x89, 0x50]), filename: "pasted.png", mimeType: "image/png", kind: .image
-    )
-    let seat = ChatFeature.State(connection: connection, profileName: nil, composerText: "half-typed")
+  /// A regular or compact app with the list on `work`, for the tests of the 404 verdict on
+  /// profiles: the one news from the list that moves an open new chat.
+  private func profileVerdictStore(
+    _ chat: ChatFeature.State, layout: AppFeature.Layout
+  ) -> TestStoreOf<AppFeature> {
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(
-          connection: connection,
-          profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-          selectedProfileName: "default",
-          profilesSupported: true
+          connection: connection, selectedProfileName: "work", profilesSupported: true
         ),
-        liveChat: seat,
-        layout: .regular
+        path: layout == .compact ? StackState([ChatScreen.State(sessionKey: nil)]) : .init(),
+        liveChat: chat,
+        layout: layout
       )
     ) {
       AppFeature()
@@ -6789,96 +6691,93 @@ struct AppFeatureTests {
       $0.push = PushClient.inMemory().client
       $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
-      $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
+      $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in [] }
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
+    return store
+  }
+
+  /// A switch mid-paste would tear the chat down before the batch lands (the pairing token is
+  /// per-`State`, so the replacement drops it). It DEFERS instead: the chat keeps its stale
+  /// profile while the load runs, and moves the moment the batch lands, with the draft AND the
+  /// freshly pasted attachment.
+  @Test func profileVerdictDuringAPendingPasteWaitsUntilTheBatchLands() async {
+    let pasted = PickedItem(
+      data: Data([0x89, 0x50]), filename: "pasted.png", mimeType: "image/png", kind: .image
+    )
+    let store = profileVerdictStore(
+      ChatFeature.State(connection: connection, profileName: "work", composerText: "half-typed"),
+      layout: .regular
+    )
 
     await store.send(.liveChat(.attachmentsPasting))
-    await store.send(.home(.selectProfile(name: "work")))
-    #expect(store.state.liveChat?.profileName == nil, "the reseat waits for the paste")
+    await store.send(.home(.profilesResponse(.failure(.notFound))))
+    #expect(store.state.liveChat?.profileName == "work", "the switch waits for the paste")
     #expect(store.state.liveChat?.pendingPasteCount == 1)
 
     await store.send(.liveChat(.attachmentsPasted(PickedBatch(items: [pasted]))))
-    await store.receive(\.fillLiveChat)
-    #expect(store.state.liveChat?.profileName == "work")
+    await store.receive(\.switchLiveChat)
+    #expect(store.state.liveChat != nil)
+    #expect(store.state.liveChat?.profileName == nil)
     #expect(store.state.liveChat?.composerText == "half-typed")
     #expect(store.state.liveChat?.attachments.count == 1, "the pasted image rode across")
     await store.send(.liveChat(.teardown))
   }
 
-  /// The recording half of the same rule: switching profiles while the mic is live leaves the
-  /// seat (and the recording) alone rather than tearing it down mid-sentence.
-  @Test func profileSwitchDuringARecordingLeavesTheSeatAlone() async {
-    var seat = ChatFeature.State(connection: connection, profileName: nil, composerText: "")
-    seat.liveSessionID = "live-new"
+  /// The recording half of the same rule, across a resize: the mic keeps running in the old
+  /// chat, and the dictated text comes along once it is transcribed.
+  @Test func profileVerdictDuringARecordingWaitsAcrossAResize() async {
+    var seat = ChatFeature.State(connection: connection, profileName: "work", composerText: "")
     seat.recording = .recording
     seat.recordingSeconds = 5
-    let store = TestStore(
-      initialState: AppFeature.State(
-        home: SessionListFeature.State(
-          connection: connection,
-          profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-          selectedProfileName: "default",
-          profilesSupported: true
-        ),
-        liveChat: seat,
-        layout: .regular
-      )
-    ) {
-      AppFeature()
-    } withDependencies: {
-      $0.continuousClock = ImmediateClock() // the widget-mirror debounce after the refetch
-      $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.preferences = .inMemory()
-      $0.push = PushClient.inMemory().client
-      $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
-      $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
-    }
-    store.exhaustivity = .off(showSkippedAssertions: false)
+    let store = profileVerdictStore(seat, layout: .regular)
 
-    await store.send(.home(.selectProfile(name: "work")))
+    await store.send(.home(.profilesResponse(.failure(.notFound))))
     await store.receive(\.home.sessionsResponse)
-    await store.receive(\.home.cronJobsResponse)
     #expect(store.state.liveChat?.recording == .recording)
     #expect(store.state.liveChat?.recordingSeconds == 5)
+    #expect(store.state.liveChat?.profileName == "work")
+
+    await store.send(.layoutChanged(.compact))
+    #expect(store.state.path.count == 1, "a recording seat is not pristine — it keeps a marker")
+
+    await store.send(.liveChat(.transcriptionSucceeded("dictated words")))
+    await store.receive(\.switchLiveChat)
+    #expect(store.state.liveChat != nil)
     #expect(store.state.liveChat?.profileName == nil)
+    #expect(store.state.liveChat?.composerText == "dictated words", "the dictation rode across")
+    #expect(store.state.path.count == 1)
+    await store.send(.liveChat(.teardown))
   }
 
-  /// The profiles capability flipping OFF (a 404 verdict) makes a seat under a custom profile
-  /// stale in the same way — `scopedProfileName` becomes `nil` — so it is reseated unscoped.
-  @Test func profilesUnsupportedVerdictInRegularReseatsScopedEmptyChat() async {
-    let store = TestStore(
-      initialState: AppFeature.State(
-        home: SessionListFeature.State(
-          connection: connection, selectedProfileName: "work", profilesSupported: true
-        ),
-        liveChat: ChatFeature.State(connection: connection, profileName: "work", composerText: ""),
-        layout: .regular
-      )
-    ) {
-      AppFeature()
-    } withDependencies: {
-      $0.continuousClock = ImmediateClock() // the widget-mirror debounce after the refetch
-      $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.preferences = .inMemory()
-      $0.chatSnapshot = .inMemory()
-      $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
-      $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
-      $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in [] }
-    }
-    store.exhaustivity = .off(showSkippedAssertions: false)
+  /// The profiles capability flipping OFF (a 404 verdict) leaves a new chat under a profile the
+  /// server does not have, so it is created again without one — in both layouts, under the same
+  /// screen (no new marker, no new `slotGeneration`).
+  @Test(arguments: [AppFeature.Layout.compact, .regular])
+  func profilesUnsupportedVerdictMovesTheNewChat(layout: AppFeature.Layout) async {
+    let store = profileVerdictStore(
+      ChatFeature.State(connection: connection, profileName: "work", composerText: "notes"),
+      layout: layout
+    )
+    let path = store.state.path
+    let generation = store.state.slotGeneration
 
     await store.send(.home(.profilesResponse(.failure(.notFound)))) {
       $0.home?.profilesSupported = false
     }
-    await store.receive(\.fillLiveChat) {
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
+    await store.receive(\.liveChat.teardown)
+    await store.receive(\.clearLiveChat)
+    await store.receive(\.switchLiveChat) {
+      $0.liveChat = ChatFeature.State(
+        connection: self.connection, profileName: nil, composerText: "notes"
+      )
     }
     await store.receive(\.liveChat.task) {
       $0.liveChat?.isOnScreen = true
       $0.liveChat?.hasStarted = true
     }
+    #expect(store.state.path == path)
+    #expect(store.state.slotGeneration == generation)
     await store.receive(\.home.sessionsResponse)
     await store.receive(\.home.cronJobsResponse)
     await store.send(.liveChat(.teardown))
@@ -6893,6 +6792,7 @@ struct AppFeatureTests {
   @Test func profilesProbeAnsweringDefaultReseatsAPreProbeSeat() async {
     var seat = ChatFeature.State(connection: connection, profileName: nil, composerText: "")
     seat.liveSessionID = "live-new"
+    seat.awaitsFirstPersist = true
     let store = TestStore(
       initialState: AppFeature.State(
         home: SessionListFeature.State(
@@ -6921,47 +6821,9 @@ struct AppFeatureTests {
     await store.send(.home(.profilesResponse(.success([Profile(name: "default", isDefault: true)]))))
     #expect(store.state.home?.scopedProfileName == "default")
     await store.receive(\.liveChat.teardown)
-    await store.receive(\.fillLiveChat) {
+    await store.receive(\.switchLiveChat) {
       $0.liveChat = ChatFeature.State(connection: self.connection, profileName: "default", composerText: "")
-    }
-    await store.receive(\.home.sessionsResponse)
-    await store.receive(\.home.cronJobsResponse)
-    await store.send(.liveChat(.teardown))
-  }
-
-  /// A genuine switch BACK to the default profile reseats a pristine seat under the literal
-  /// `"default"`, not `nil` (#114).
-  @Test func profileSwitchToDefaultInRegularReseatsUnderLiteralDefault() async {
-    var seat = ChatFeature.State(connection: connection, profileName: "work", composerText: "")
-    seat.liveSessionID = "live-new"
-    let store = TestStore(
-      initialState: AppFeature.State(
-        home: SessionListFeature.State(
-          connection: connection,
-          profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-          selectedProfileName: "work",
-          profilesSupported: true
-        ),
-        liveChat: seat,
-        layout: .regular
-      )
-    ) {
-      AppFeature()
-    } withDependencies: {
-      $0.continuousClock = ImmediateClock() // the widget-mirror debounce after the refetch
-      $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.preferences = .inMemory()
-      $0.chatSnapshot = .inMemory()
-      $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
-      $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
-      $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
-    }
-    store.exhaustivity = .off(showSkippedAssertions: false)
-
-    await store.send(.home(.selectProfile(name: "default")))
-    await store.receive(\.fillLiveChat) {
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: "default", composerText: "")
+      $0.liveChat?.newChatProfiles = [Profile(name: "default", isDefault: true)]
     }
     await store.receive(\.home.sessionsResponse)
     await store.receive(\.home.cronJobsResponse)
@@ -7108,137 +6970,6 @@ struct AppFeatureTests {
       $0.home?.cronJobsSupported = false
     }
     #expect(store.state.liveChat == chat)
-  }
-
-  /// Compact has no seat rule: an unprompted new chat left in the slot is untouched by a profile
-  /// switch (the iPhone path stays byte-identical; "New session" applies the stale-profile
-  /// refill there when tapped).
-  @Test func profileSwitchInCompactLeavesEmptyChatAlone() async {
-    let chat = ChatFeature.State(connection: connection, profileName: nil, composerText: "")
-    let store = TestStore(
-      initialState: AppFeature.State(
-        home: SessionListFeature.State(
-          connection: connection,
-          profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-          selectedProfileName: "default",
-          profilesSupported: true
-        ),
-        liveChat: chat
-      )
-    ) {
-      AppFeature()
-    } withDependencies: {
-      $0.continuousClock = ImmediateClock() // the widget-mirror debounce after the refetch
-      $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.preferences = .inMemory()
-      $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
-      $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
-    }
-
-    await store.send(.home(.selectProfile(name: "work"))) {
-      $0.home?.selectedProfileName = "work"
-      $0.home?.now = Date(timeIntervalSince1970: 0)
-      $0.home?.isLoading = true
-    }
-    await store.receive(\.home.sessionsResponse) {
-      $0.home?.statusSessions = []
-    }
-    await store.receive(\.home.cronJobsResponse) {
-      $0.home?.isLoading = false
-      $0.home?.cronJobsSupported = false
-    }
-    #expect(store.state.liveChat == chat)
-    #expect(store.state.path.isEmpty)
-  }
-
-  /// A reseat that falls due while the window is narrow must not be LOST: the mismatch is
-  /// deferred, not dropped. Switch profiles mid-recording in regular (deferred), narrow (the
-  /// recording seat keeps its marker), let the transcription land in compact — where the
-  /// regular-only rule declines — then widen: the reseat fires with the dictated draft.
-  @Test func profileSwitchDeferredIntoCompactIsReseatedOnWidening() async {
-    var seat = ChatFeature.State(connection: connection, profileName: nil, composerText: "")
-    seat.liveSessionID = "live-new"
-    seat.recording = .recording
-    let store = TestStore(
-      initialState: AppFeature.State(
-        home: SessionListFeature.State(
-          connection: connection,
-          profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
-          selectedProfileName: "default",
-          profilesSupported: true
-        ),
-        liveChat: seat,
-        layout: .regular
-      )
-    ) {
-      AppFeature()
-    } withDependencies: {
-      $0.continuousClock = ImmediateClock() // the widget-mirror debounce after the refetch
-      $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.uuid = .incrementing
-      $0.preferences = .inMemory()
-      $0.chatSnapshot = .inMemory()
-      $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
-      $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
-      $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
-    }
-    store.exhaustivity = .off(showSkippedAssertions: false)
-
-    await store.send(.home(.selectProfile(name: "work")))
-    #expect(store.state.liveChat?.profileName == nil, "the reseat waits for the recording")
-
-    await store.send(.layoutChanged(.compact))
-    #expect(store.state.path.count == 1, "a recording seat is not pristine — it keeps a marker")
-
-    await store.send(.liveChat(.transcriptionSucceeded("dictated words")))
-    #expect(store.state.liveChat?.profileName == nil, "compact has no seat rule")
-    #expect(store.state.liveChat?.composerText == "dictated words")
-
-    await store.send(.layoutChanged(.regular))
-    await store.receive(\.fillLiveChat)
-    #expect(store.state.liveChat?.profileName == "work")
-    #expect(store.state.liveChat?.composerText == "dictated words", "the dictation rode across")
-    #expect(store.state.path.isEmpty)
-    await store.send(.liveChat(.teardown))
-  }
-
-  /// The same rule without a resize in the middle: the profiles capability flipping off while
-  /// the chat is pushed in compact leaves the seat scoped to a profile the list no longer
-  /// has — widening re-evaluates it instead of trusting the stale scope.
-  @Test func profileVerdictWhileCompactIsReseatedOnWidening() async {
-    let seat = ChatFeature.State(connection: connection, profileName: "work", composerText: "notes")
-    let store = TestStore(
-      initialState: AppFeature.State(
-        home: SessionListFeature.State(
-          connection: connection, selectedProfileName: "work", profilesSupported: true
-        ),
-        path: StackState([ChatScreen.State(sessionKey: nil)]),
-        liveChat: seat
-      )
-    ) {
-      AppFeature()
-    } withDependencies: {
-      $0.continuousClock = ImmediateClock() // the widget-mirror debounce after the refetch
-      $0.date = .constant(Date(timeIntervalSince1970: 0))
-      $0.preferences = .inMemory()
-      $0.chatSnapshot = .inMemory()
-      $0.push = PushClient.inMemory().client
-      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
-      $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
-      $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in [] }
-    }
-    store.exhaustivity = .off(showSkippedAssertions: false)
-
-    await store.send(.home(.profilesResponse(.failure(.notFound))))
-    #expect(store.state.liveChat?.profileName == "work", "compact declines the reseat")
-
-    await store.send(.layoutChanged(.regular))
-    await store.receive(\.fillLiveChat)
-    #expect(store.state.liveChat?.profileName == nil)
-    #expect(store.state.liveChat?.composerText == "notes")
-    #expect(store.state.path.isEmpty)
-    await store.send(.liveChat(.teardown))
   }
 
   // MARK: - Bearer (native OAuth) regime lifecycle (#19, Task 13)

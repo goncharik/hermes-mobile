@@ -90,6 +90,8 @@ extension PreferencesClient {
   func loadSelectedProfileID() -> String? { loadSelectedProfileID(.test) }
   func saveSelectedProfileID(_ name: String) { saveSelectedProfileID(.test, name) }
   func clearSelectedProfileID() { clearSelectedProfileID(.test) }
+  func loadLastUsedProfile() -> String? { loadLastUsedProfile(.test) }
+  func saveLastUsedProfile(_ name: String) { saveLastUsedProfile(.test, name) }
 
   func loadOwnedAgentUpdate(_ scope: String) -> OwnedAgentUpdate? {
     loadOwnedAgentUpdate(.test, scope)

@@ -101,7 +101,7 @@ private struct MovedPrefs {
     if let pinMigration { preferences.savePinMigration(server, pinMigration) }
     if let pinnedIDs { preferences.savePinnedIDs(server, pinnedIDs) }
     if let seenCounts { preferences.saveSeenCounts(server, seenCounts) }
-    if let selectedProfile { preferences.saveSelectedProfileID(server, selectedProfile) }
+    if let selectedProfile { preferences.saveLastUsedProfile(server, selectedProfile) }
   }
 
   func isSaved(in preferences: PreferencesClient, server: ServerID) -> Bool {
@@ -110,7 +110,7 @@ private struct MovedPrefs {
     if let pinMigration, preferences.loadPinMigration(server) != pinMigration { return false }
     if let pinnedIDs, preferences.loadPinnedIDs(server) != pinnedIDs { return false }
     if let seenCounts, preferences.loadSeenCounts(server) != seenCounts { return false }
-    if let selectedProfile, preferences.loadSelectedProfileID(server) != selectedProfile {
+    if let selectedProfile, preferences.loadLastUsedProfile(server) != selectedProfile {
       return false
     }
     return true

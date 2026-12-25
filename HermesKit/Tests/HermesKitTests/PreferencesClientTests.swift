@@ -198,12 +198,38 @@ struct PreferencesClientTests {
 
     #expect(prefs.loadSelectedProfileID() == nil)
     prefs.saveSelectedProfileID("work")
-    #expect(suite.string(forKey: "hermes.server.server-1.last-profile") == "work")
+    #expect(suite.string(forKey: "hermes.server.server-1.list-profile") == "work")
     #expect(prefs.loadSelectedProfileID() == "work")
+    #expect(prefs.loadLastUsedProfile() == nil) // the list's selection is not a use
 
     prefs.clearSelectedProfileID()
-    #expect(suite.string(forKey: "hermes.server.server-1.last-profile") == nil)
+    #expect(suite.string(forKey: "hermes.server.server-1.list-profile") == nil)
     #expect(prefs.loadSelectedProfileID() == nil)
+  }
+
+  /// Where the next new chat starts (#63): the last server, and the last profile of each.
+  @Test func liveLastUsedPairBacksOntoProvidedDefaults() {
+    let suite = UserDefaults(suiteName: "hermes.prefs.test.last-used")!
+    suite.removePersistentDomain(forName: "hermes.prefs.test.last-used")
+    let prefs = PreferencesClient.live(defaults: suite)
+    prefs.saveServers([
+      Server(id: .test, address: "http://a"), Server(id: .other, address: "http://b"),
+    ])
+    #expect(prefs.loadLastUsedServer() == nil)
+
+    prefs.rememberNewChat(on: .test, profileName: "work")
+    prefs.rememberNewChat(on: .other, profileName: nil) // a server without profiles
+    #expect(suite.string(forKey: "hermes.server.server-1.last-profile") == "work")
+    #expect(suite.string(forKey: "hermes.last-used-server") == "server-2")
+    #expect(prefs.loadLastUsedProfile(.test) == "work")
+    #expect(prefs.loadLastUsedProfile(.other) == nil)
+    #expect(prefs.loadLastUsedServer() == .other)
+    #expect(prefs.loadSelectedProfileID() == nil)
+
+    prefs.removeServer(.other)
+    #expect(prefs.loadLastUsedServer() == nil)
+    prefs.clearServerPrefs(.test)
+    #expect(prefs.loadLastUsedProfile(.test) == nil)
   }
 
   // MARK: Read replies aloud (#74)

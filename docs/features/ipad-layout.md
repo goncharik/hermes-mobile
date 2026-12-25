@@ -92,8 +92,9 @@ draft, staged attachments, or input still resolving — keeps its marker.
 ## New-chat fill rules for regular width
 
 Regular renders the detail column at all times, so an empty slot would be a blank column.
-`detailRefill(state)` is the ONE rule for what that seat is — `newChat(for: home)` (connection +
-`scopedProfileName` from the list) in regular, `nil` in compact — and every fill goes through it:
+`detailRefill(state)` is the ONE rule for what that seat is — a new chat on the last used server and
+profile (`newChatTarget`; `docs/features/servers.md`, "Where a new chat goes") in regular, `nil` in
+compact — and every fill goes through it:
 
 - **Home appearance** — `landOnHome` (the cold-launch replay funnel, shared by the launch probe,
   the retry screen, and manual login). Replay decides first: a stashed App Intent's new chat
@@ -109,36 +110,27 @@ Regular renders the detail column at all times, so an empty slot would be a blan
   slot nil (so `ifLet` cancels the expired chat's effects), then seats the new user's chat by
   RETURNING `.send(.fillLiveChat(detailRefill(state)))` — the action, not a direct fill, so the
   seat is dialled.
-- **Profile-switch reseat** — a reducer-level `.onChange(of: \.profileReseatSignal)` (the
-  list's `scopedProfileName`, whether the seat's composer input is in flight, and `layout`),
-  evaluated after the list reducer so it reads the new selection. In regular only, an
-  `isDiscardableNewChat` slot whose `profileName` no longer matches the list is reseated
-  through the standard teardown chain (its socket may already be dialled) so its first prompt
-  lands in the right profile's `state.db`; its draft and staged attachments ride across into the
-  replacement — unlike "New session", a profile switch is not a request to clear them. A chat
-  with anything in it is left alone — the profile is the LIST's scope, not the open chat's.
-  Every mismatch is DEFERRED, never skipped — the last two signal members are what make that
-  true. A switch landing mid-paste or mid-recording would have its batch dropped and its mic
-  cut by the teardown, so it waits for the input to land and carries the resolved draft across
-  then; a mismatch that falls due while the window is narrow (the deferred case above resolving
-  in compact, or a rename/capability verdict arriving there) is re-evaluated on widening,
-  because the rule is regular-only and nothing else would ever look again.
-  Observing the value (not `.selectProfile`) covers every path that changes it: the profiles-404
-  verdict re-homing to default, a rename/delete of the selected profile, the capability flipping
-  on or off (a seat dialled `nil` before the probe is reseated under the literal `"default"`,
-  #114). Landing on a fresh `home` trips it too, but the seat `landOnHome` just filled
-  matches → no-op.
-- **"New session" is a no-op over a reusable seat** — `isReusableNewChat(chat, for: home)` =
-  `isDiscardableNewChat` AND the same `scopedProfileName` AND `errorBanner == nil`. Tearing
+- **The seat does not follow the sidebar's profile (#63).** It follows its target: its own choice in
+  the hero's menus, or the last used pair. What moves an open new chat, in BOTH layouts, is news
+  about its server's profiles: the 404 verdict, a deleted profile, the capability turning on (a seat
+  dialled `nil` before the probe is created again under the literal `"default"`, #114). A
+  reducer-level `.onChange(of: \.newChatSignal)`, evaluated after the child reducers, runs
+  `updateNewChat`; a chat that already matches is a no-op. The change goes through the standard
+  teardown chain and ends in `.switchLiveChat`, which keeps the marker and `slotGeneration`: it is
+  still the same empty composer. The draft and staged attachments ride across; a chat with a message
+  in it is left alone. A mismatch is DEFERRED, never skipped: `canSwitchNewChat` is part of the signal,
+  so a change that lands mid-paste or mid-recording waits for the input and carries it across.
+- **"New session" is a no-op over a reusable seat** — `isReusableNewChat(chat, for: target)` =
+  `isDiscardableNewChat` AND the same server and profile AND `errorBanner == nil`. Tearing
   such a seat down to fill an identical fresh one would redial the socket for nothing, so it
   resets the composer draft (text → the `initialComposerText` seed or empty; attachments
   cleared) and returns `.none` (the dictation App Intent, which shares this path, also starts
   the mic: `docs/features/app-intents.md`). Everything the reset cannot reproduce falls through to a real
-  refill: a stale profile, in-flight composer input, and a surfaced failure — a seat whose
+  refill: another server or profile, in-flight composer input, and a surfaced failure — a seat whose
   first-send `session.create` failed (r11) or whose connection dropped gets the real refill,
-  which clears the failure, rather than a composer reset that leaves the error standing. The
-  CONNECTION is deliberately not
-  compared — it is not part of "which chat the list would seat", and a same-user re-auth
+  which clears the failure, rather than a composer reset that leaves the error standing. Of the
+  CONNECTION only the server is
+  compared — the credentials are not part of "which chat would be seated", and a same-user re-auth
   refreshes the list's copy alongside the chat's anyway. Compact safety net: a detached empty
   chat in that branch gets its marker re-pushed so a "New" tap always lands on a screen.
 
@@ -209,14 +201,25 @@ public var showsEmptyHero: Bool {
 ```
 
 `ChatView.transcript` swaps the REGION: `ChatEmptyHeroView` when true, else the unchanged
-`CollectionTranscriptView` (still the ONLY transcript renderer — the hero is display-only,
-no store). Both branches are greedy in the same way, so the copy-toast overlay and the
+`CollectionTranscriptView` (still the ONLY transcript renderer — the hero has no store). Both
+branches are greedy in the same way, so the copy-toast overlay and the
 approval-card `layoutPriority` at the call site behave identically. The hero shows on any
-device (a brand-new chat on iPhone too): wordmark `HERMES AGENT` (system serif, `.largeTitle`
-semibold, tracking 4, `hermesAccent`) over the ONE tagline constant
-`ChatEmptyHeroView.tagline` = "Start a conversation with your agent." (`.body` secondary),
-centered, wraps at accessibility sizes (`fixedSize(horizontal: false, vertical: true)`), one
-combined VoiceOver element.
+device (a brand-new chat on iPhone too): the wordmark `HERMES AGENT` (system serif, `.largeTitle`
+semibold, tracking 4, `hermesAccent`) over one of two texts, decided by
+`ChatFeature.State.newChatPrompt`:
+
+- **A new chat nothing was sent in** asks "What do you want to make with <profile>?" (#63), the name
+  underlined. The whole question is the profile menu's label, because the name has to wrap with the
+  sentence. A server without profiles: "What do you want to make?", no menu. Under it, with more than
+  one server, "on <server>" is the server menu. Both are off while `NewChatPrompt.isEnabled` is
+  false. What the menus do: `docs/features/servers.md`, "Where a new chat goes".
+- **An existing chat without messages** (`newChatPrompt == nil`) shows the ONE tagline constant
+  `ChatEmptyHeroView.tagline` = "Start a conversation with your agent." (`.body` secondary), one
+  combined VoiceOver element with the wordmark.
+
+All of it is centered and wraps (`fixedSize(horizontal: false, vertical: true)`). Text taller than the
+region (a large text size, the keyboard on a small phone) scrolls (`ViewThatFits`) instead of being
+cut off.
 
 **The no-flash rationale.** `hasHydrated` (internal, false at init, never cleared — per-slot,
 unpersisted) is set on every `applyActivate` success (resume / activate / branch probe /
@@ -264,11 +267,9 @@ the compact layout. Deployment target stays iOS 18.
   sidebar, fill-without-push, hero seat, refill after archive, highlight tracking) was verified
   on an iPad Pro 13" / iOS 26.5. The reducer side of rotation — the socket surviving the layout
   change both ways — is covered by `layoutChangeMidTurnKeepsSocketAndSlotBothWays`.
-- The profile-switch reseat was not exercised live on the iPad (demo mode exposes only the
-  default profile); it is covered by reducer tests.
-- **A deferred reseat that resolves through a FAILED transcription loses its banner** —
-  `voiceInputFailed` clears `recording`, so the reseat fires in the same breath and the
-  replacement seat carries the draft but not the "Couldn't transcribe the audio." message.
+- **A deferred new-chat change that resolves through a FAILED transcription loses its banner** —
+  `voiceInputFailed` clears `recording`, so the change fires in the same breath and the
+  replacement chat carries the draft but not the "Couldn't transcribe the audio." message.
   Accepted: `errorBanner` records no origin, so carrying it across would equally resurrect a
   stale failure (e.g. a first-send `session.create`) over a healthy replacement.
 - Out of scope by decision: keyboard shortcuts, multi-window / Stage Manager showing two chats,
@@ -314,18 +315,15 @@ the compact layout. Deployment target stays iOS 18.
   `identityTeardownsReleaseARecordingSlotsMicrophone`,
   `sameUserReauthRefreshesTheListsConnectionToo`,
   `logoutInRegularLandsOnOnboardingWithNoSlot`,
-  `profileSwitchInRegularReseatsEmptyChatUnderNewProfile`,
-  `profileSwitchInRegularReseatsTheSeatThatAlreadyCreatedItsSession`,
-  `profileSwitchInRegularCarriesTheSeatsDraftAcrossTheReseat`,
-  `profileSwitchInRegularLeavesNonEmptyChatAlone`, `profileSwitchInCompactLeavesEmptyChatAlone`);
+  `profileSwitchInRegularLeavesTheSeatAlone`, `profileSwitchInRegularLeavesNonEmptyChatAlone`,
+  `profilesUnsupportedVerdictMovesTheNewChat`);
   the shared-seat-predicate set (`layoutChangedToCompactWithARecordingSeatPushesMarker`,
   `layoutChangedToCompactWithAPendingPasteSeatPushesMarker`,
   `newSessionOverASeatWhoseSessionCreateFailedRefillsInstead`,
-  `profileSwitchDuringAPendingPasteDefersTheReseatUntilTheBatchLands`,
-  `profileSwitchDuringARecordingLeavesTheSeatAlone`); the deferral-across-a-resize pair
-  (`profileSwitchDeferredIntoCompactIsReseatedOnWidening`,
-  `profileVerdictWhileCompactIsReseatedOnWidening`).
-  Every pre-existing compact test is untouched — that is the byte-identical guard.
+  `profileVerdictDuringAPendingPasteWaitsUntilTheBatchLands`,
+  `profileVerdictDuringARecordingWaitsAcrossAResize`).
+- `HermesKit/Tests/HermesKitTests/NewChatTargetTests.swift` — `theIPadSeatFollowsTheLastUsedPair` and
+  the rest of where a new chat goes.
 - `HermesKit/Tests/HermesKitTests/ChatReductionTests.swift` — `isUnpromptedNewChat*` (7,
   including `…SurvivesTheSessionCreateHandshake` and `…FalseForAnUnpersistedBranch`),
   `isPristineNewChat*` (5), `hasInFlightComposerInputCoversPendingPasteAndVoice`,
@@ -339,8 +337,8 @@ the compact layout. Deployment target stays iOS 18.
   760pt column at x=132 with the composer centered; the cap boundary from both sides (760 fills
   edge to edge, 800 → 760 at x=20); a 390pt window is never narrowed; a five-column table inside
   the capped column is laid out within it and still pans.
-- `HermesMobileTests/ChatEmptyHeroSnapshotTests.swift` — hero at 390pt and the 760pt column,
-  light + dark, `.accessibility3` wrap, and `testChatView_newChat_showsHero` (the region swap
+- `HermesMobileTests/ChatEmptyHeroSnapshotTests.swift` — the new-chat question (one server, two
+  servers, no profiles) and the tagline, light + dark; the 760pt column; `.accessibility3` wrap, and `testChatView_newChat_showsHero` (the region swap
   above the pinned composer). Every render pins BOTH dimensions (greedy region).
 - `HermesMobileTests/SessionSnapshotTests.swift` — `testSessionList_highlightedRow` (+ `_light`)
   via `deviceImage()` (a `.sizeThatFits` layer render of the `List` painted no rows).

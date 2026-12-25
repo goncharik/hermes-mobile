@@ -1,10 +1,11 @@
 # Servers (#63)
 
-Everything the app stores or sends belongs to one server of an ordered list. Today the app still
-runs one server, the first entry; there is no Add or Remove yet. Settings lists the servers and has a
-page for each (`docs/features/settings.md`, "A server's page"). This doc covers the storage and
-transport under it: the list, the identity of a chat, what is per server, the migration of an
-install that had one server, and clearing one server.
+Everything the app stores or sends belongs to one server of an ordered list. Today the session list
+still shows one server, the first entry; there is no Add or Remove yet. Settings lists the servers
+and has a page for each (`docs/features/settings.md`, "A server's page"), and a new chat can go to
+any of them ("Where a new chat goes", below). This doc covers the storage and transport under it:
+the list, the identity of a chat, what is per server, the migration of an install that had one
+server, and clearing one server.
 
 ## The server list
 
@@ -20,7 +21,8 @@ every request says which server it is for.
   the server is listed. "The newest sign-in owns the credentials" (`BearerStoreClaim`) holds
   within one token store and one Keychain item, so two attempts under two ids could both land.
 - **A name is edited on the server's page** (`renameServer`). Screens show `Server.displayName`: the
-  name, or the address without one.
+  name, or the address without one. Where that is too long (a new chat's server line),
+  `Server.shortName`: the name, or the address host.
 - **`ServerID.migrated`** is the fixed id of the server an install had before the list.
 
 ## Identity
@@ -58,20 +60,25 @@ with `containsMatch` and changed with `insertMatching` / `removeMatching`, never
 | Cookies and `URLSession` | `ServerTransports` |
 | Bearer tokens | `BearerTokenStores`: one `BearerTokenStore` each |
 | Pins, pin migration, unread counts | `PreferencesClient`, `hermes.server.<id>.…` |
-| Last used profile, and with it the profiles verdict | same |
+| Last used profile (`loadLastUsedProfile`): the last new chat sent there | same |
+| The list's own profile selection (`loadSelectedProfileID`) | same |
 | Owned agent update | same; its `scope` (server + account) check stays |
 | Snapshots, turn anchors, drafts | `ChatSnapshotStore`; `maxSessions` and `maxDrafts` apply per server |
 
-**Device-wide:** swipe action, read aloud, Live Activity toggles, onboarding tips, app icon, model
-favorites and collapsed providers, push token, push card snooze.
+Either profile name is also the verdict that the server has profiles
+(`SessionListFeature.State.persistedProfilesSupported`); its 404 drops both (`forgetProfiles`).
+
+**Device-wide:** the last used server (`loadLastUsedServer`), swipe action, read aloud, Live Activity
+toggles, onboarding tips, app icon, model favorites and collapsed providers, push token, push card
+snooze.
 
 ### Keychain
 
 A read has three answers (`KeychainRead`): `.found`, `.notFound`, `.unreadable(status)`. Only
 `.notFound` means signed out. `.unreadable` raises the connection-failed screen; its Retry sends
 `signInReadRequested`, which reads the Keychain again. It never lands on Welcome and deletes
-nothing. The app reads only its own server's item at launch; Settings reads the others' when it opens.
-It fills their token store only while that is empty (`restore(…onlyIfEmpty:)`), because the store may
+nothing. The app reads only its own server's item at launch; Settings reads the others' when it opens,
+and a new chat reads its server's when it goes there. Both fill the token store only while that is empty (`restore(…onlyIfEmpty:)`), because the store may
 already hold a newer pair than the Keychain.
 
 ### Transport
@@ -88,6 +95,41 @@ Requests made before a server exists (status probe, provider list, OAuth token e
 **The process-wide cookie jar is retired.** Only `ServerMigration.swift` may name it, to empty it
 once. `URLSession.shared` and a `.default` configuration use that jar silently, so no client may
 use them either.
+
+## Where a new chat goes
+
+Every new chat starts on the server and profile of the last new chat that was SENT: New session,
+the Home Screen quick actions, Shortcuts, the widgets' "New chat" links and the empty chat beside
+the list on iPad. `AppFeature.newChatTarget` is the one place that resolves it.
+
+- **What is remembered.** The last server and, for each server, the last profile
+  (`PreferencesClient.rememberNewChat`). Written once per chat, when its first message lands
+  (`awaitsFirstPersist` goes off). Never by a menu choice, a first send that failed, or the list.
+- **Fallbacks.** A deleted profile → the server's default one. A server that is gone, or whose
+  sign-in can't be read → the first in the list. A server without profiles → no profile.
+- **The menus** are in the empty hero (`docs/features/ipad-layout.md`). A choice is kept on the chat
+  (`ChatFeature.State.newChatChoice`); a chat without one follows the last used pair. Another server
+  brings the profile last used there. "Ask my agent" is given its server the same way
+  (`Delegate.createSession(initialComposerText:server:)`).
+- **A switch replaces the slot** through `teardownSlot`, then `.switchLiveChat`: the chat is built
+  again on the new pair and dialled. Nothing is left on the old server, because a new chat has no
+  session there before its first send. The text and attachments come along; a picked model or effort
+  does not. The screen, its marker and the composer view stay, so the keyboard does too.
+- **When it can switch** (`canSwitchNewChat`): not while a recording, a paste or a picked attachment
+  is still loading, not while the first send runs or the model picker is open, and never after the
+  first message. A first send that failed leaves the menus on.
+- **Profiles** come from the list for its own server; for another one, or while the list has none, they
+  are read once the chat is connected (`newChatProfilesRead`). News in them (the capability verdict, a
+  deleted profile) moves an unsent chat the same way (`updateNewChat`). It waits for composer input
+  that is still loading. So the first chat on a server nothing is known about connects twice: without
+  a profile, then in the default one.
+
+**The list has its own selection** (`loadSelectedProfileID`), started once from the last used profile.
+It never writes the last used one and never moves a new chat.
+
+An open chat can be on another server than the list. So whatever acts on the slot uses the CHAT's
+connection and profile, and whatever the list's server says (the delete verdict, a sign-in) reaches
+the slot only when it is on that server.
 
 ## Migration
 
@@ -139,6 +181,8 @@ compares `wipeCount(server)`, which a wipe of that server and `wipeAll` both rai
   Keychain, the read back.
 - `ServerStorageTests`: two servers side by side (cookies, token refresh, keys, guards, limits,
   clearing, unknown profiles).
+- `NewChatTargetTests`: where a new chat goes, the menus, the switch, the fallbacks.
+  `AppLayoutTests.testSwitchingANewChatKeepsItsComposer`: the screen stays.
 - `ServerPageFeatureTests`: a page of one server while the app runs another.
 - `ServerTestSupport.swift` (both test targets): one-server shorthands. There a bare string is a
   chat on the server `.test` in the `default` profile; spell the server or profile out when a test

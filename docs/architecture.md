@@ -192,8 +192,8 @@ migration and clearing live in `docs/features/servers.md`.
   that profile's drafts, and a live slot of it saves none from then on (`isProfileDeleted`). A
   failed rename or delete changes nothing.
 - **`PreferencesClient`** — non-secret prefs. The server list (the first entry is the one the app
-  signs into at launch). Per server: per-chat seen counts, pinned chats, the last used profile,
-  the owned agent update. Device-wide: the default swipe action, the read-aloud toggle
+  signs into at launch). Per server: per-chat seen counts, pinned chats, the last used profile, the
+  list's profile selection, the owned agent update. Device-wide: the last used server, the default swipe action, the read-aloud toggle
   (`hermes.auto-speak-replies`, #74), the push-card snooze, the hidden onboarding tips
   (`hermes.onboarding-tips-dismissed`, #136). All cleared/reset on logout.
 - **`TTSClient`** — read-aloud playback (#74): `play(data, mimeType)` plays one
@@ -430,8 +430,8 @@ not assumed):
   its own cancel id, never the list's `fetch`: a list load (the 10 s poll, a refresh) landing
   before a slow `/api/profiles` would kill it silently, leaving the pill with an empty menu
   until the next `.task`. Profiles compare by
-  wire value (reseat, reusable seat, rollback), so a seat dialled `nil` before the first probe
-  after login is reseated under `"default"`; only the glow/unread row patches treat `nil` and
+  wire value (a new chat's target, reusable seat, rollback), so a new chat dialled `nil` before the
+  first probe after login is created again under `"default"`; only the glow/unread row patches treat `nil` and
   `"default"` as the same profile (`AppFeature.isSameProfile`). Search is scoped like the
   desktop's. The desktop's per-profile color is intentionally omitted.
 - **Slash commands have their own pipeline** — `commands.catalog` (discovery,
@@ -894,7 +894,7 @@ twice), and a chat is never detached, so the pop-teardown and detached-turn-end 
 fire. A layout change sets `layout` first, then reconciles the path (regular→compact pushes the
 slot's marker, or drops a pristine seat; compact→regular clears it) and keeps the socket.
 Regular never shows a blank detail: a fresh new chat is seated on home appearance / widening /
-archive-delete refill / profile switch / different-user re-auth, and "New session" over that
+archive-delete refill / different-user re-auth, and "New session" over that
 empty seat only resets the composer. Full contract, the empty-chat hero, the readable-width
 cap, and the known limitations: `docs/features/ipad-layout.md`.
 
