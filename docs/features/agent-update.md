@@ -15,7 +15,7 @@ normal dashboard credential (token header, session cookie or bearer).
 
 | Call | When | Notes |
 |---|---|---|
-| `GET /api/hermes/update/check?force=true` | the server's page opens; "Check again"; a load on the open page with nothing running or unsettled (below) | `force` busts the 24 h cache. `can_apply` is true only for git installs; `message` carries guidance for the others. |
+| `GET /api/hermes/update/check?force=true` | the server's page opens; "Check for updates"; a load on the open page with nothing running or unsettled (below) | `force` busts the 24 h cache. `can_apply` is true only for git installs; `message` carries guidance for the others. |
 | `POST /api/hermes/update` | once, after the confirmation | `{ok, pid, action_id}`; `{ok, already_running: true}` when another update holds the lock; a 2xx `{ok:false, message}` refusal for docker/nix/apt/managed installs. |
 | `GET /api/actions/hermes-update/status?lines=1` | recovery, polling, "Check update status" | `running`, `exit_code`, `action_id` (present only once that run logged its success marker) and `receipt`, a summary of this action's receipt or else the newest receipt of any run. Current agents put the writer's `action_id` in it. |
 

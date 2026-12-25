@@ -104,7 +104,7 @@ public struct AgentUpdateFeature {
     /// Another user signed in on the page: nothing of the old user's update is theirs.
     case anotherUserSignedIn
     case updateTapped
-    /// "Check update status" (unsettled) or "Check again" (settled). GET only.
+    /// "Check update status" (unsettled) or "Check for updates" (settled). GET only.
     case recheckTapped
     case confirmationDialog(PresentationAction<Dialog>)
     case checked(Result<AgentUpdateCheck, RESTError>)
