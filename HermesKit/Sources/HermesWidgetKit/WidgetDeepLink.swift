@@ -4,17 +4,18 @@ import Foundation
 /// `.onOpenURL` maps them back through `intent(from:)` into `LaunchIntentBridge`, so all the
 /// #93 machinery (cold-launch buffer, stash, last-wins, logout clear) applies unchanged.
 ///
-/// | URL                                          | Intent                                 |
-/// |----------------------------------------------|----------------------------------------|
-/// | `hermesmobile://new`                         | `.newChat`                             |
-/// | `hermesmobile://new?with=dictation`          | `.newChatWithDictation`                |
-/// | `hermesmobile://new?with=camera`             | `.newChatWithCamera`                   |
-/// | `hermesmobile://new?with=photos`             | `.newChatWithPhotos`                   |
-/// | `hermesmobile://session/<id>[?profile=<p>]`  | `.openSession(id:profile:)`            |
+/// | URL                                                     | Intent                             |
+/// |---------------------------------------------------------|------------------------------------|
+/// | `hermesmobile://new`                                    | `.newChat`                         |
+/// | `hermesmobile://new?with=dictation`                     | `.newChatWithDictation`            |
+/// | `hermesmobile://new?with=camera`                        | `.newChatWithCamera`               |
+/// | `hermesmobile://new?with=photos`                        | `.newChatWithPhotos`               |
+/// | `hermesmobile://session/<id>[?profile=<p>][&server=<s>]` | `.openSession(id:profile:server:)` |
 ///
-/// The id and the profile are percent-encoded (a `/`, `&`, `+` or space survives the round
-/// trip). Anything else — another scheme or host, an empty id, an unknown `with=` value — is
-/// `nil`, and a `nil` is ignored by the app.
+/// A link without `server=` (an older widget's) still reads; the app then looks the session up
+/// as it does for a push. The id, the profile and the server id are percent-encoded (a `/`, `&`,
+/// `+` or space survives the round trip). Anything else — another scheme or host, an empty id, an
+/// unknown `with=` value — is `nil`, and a `nil` is ignored by the app.
 public enum WidgetDeepLink {
   public static let scheme = "hermesmobile"
 
@@ -22,6 +23,7 @@ public enum WidgetDeepLink {
   static let sessionHost = "session"
   static let actionQueryName = "with"
   static let profileQueryName = "profile"
+  static let serverQueryName = "server"
 
   /// The URL a surface opens to request `intent`.
   public static func url(for intent: LaunchIntent) -> URL {
@@ -35,14 +37,13 @@ public enum WidgetDeepLink {
           URLQueryItem(name: actionQueryName, value: action.rawValue)
         ]
       }
-    case let .openSession(id, profile):
+    case let .openSession(id, profile, server):
       components.host = sessionHost
       components.percentEncodedPath = "/" + encode(id, allowed: pathSegmentAllowed)
-      if let profile {
-        components.percentEncodedQueryItems = [
-          URLQueryItem(name: profileQueryName, value: encode(profile, allowed: queryValueAllowed))
-        ]
+      let query = [(profileQueryName, profile), (serverQueryName, server)].compactMap { name, value in
+        value.map { URLQueryItem(name: name, value: encode($0, allowed: queryValueAllowed)) }
       }
+      if !query.isEmpty { components.percentEncodedQueryItems = query }
     }
     // Every part above is either a fixed literal or strictly percent-encoded, so the
     // components always form a valid URL.
@@ -93,8 +94,11 @@ public enum WidgetDeepLink {
       guard !segment.isEmpty, !segment.contains("/"),
         let id = segment.removingPercentEncoding, !id.isEmpty
       else { return nil }
-      let profile = queryItems.first(where: { $0.name == profileQueryName })?.value
-      return .openSession(id: id, profile: profile?.isEmpty == false ? profile : nil)
+      func value(_ name: String) -> String? {
+        let value = queryItems.first(where: { $0.name == name })?.value
+        return value?.isEmpty == false ? value : nil
+      }
+      return .openSession(id: id, profile: value(profileQueryName), server: value(serverQueryName))
 
     default:
       return nil

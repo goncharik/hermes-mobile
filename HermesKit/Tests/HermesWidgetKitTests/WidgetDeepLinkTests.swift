@@ -50,6 +50,33 @@ struct WidgetDeepLinkTests {
     #expect(url.absoluteString == "hermesmobile://session/a%2Fb%20c?profile=my%20profile%2B1")
   }
 
+  @Test func linkWithServerRoundTrips() {
+    let plain = LaunchIntent.openSession(id: "abc", profile: "default", server: "0f2c-1")
+    #expect(
+      WidgetDeepLink.url(for: plain).absoluteString
+        == "hermesmobile://session/abc?profile=default&server=0f2c-1"
+    )
+    // The server id is percent-encoded like the profile.
+    let odd = LaunchIntent.openSession(id: "a/b", profile: nil, server: "a&b=c/d +e")
+    let url = WidgetDeepLink.url(for: odd)
+    #expect(url.absoluteString == "hermesmobile://session/a%2Fb?server=a%26b%3Dc%2Fd%20%2Be")
+    for intent in [plain, odd] {
+      #expect(WidgetDeepLink.intent(from: WidgetDeepLink.url(for: intent)) == intent)
+    }
+  }
+
+  /// A link an older widget or Live Activity still holds.
+  @Test func linkWithoutServerStillReads() throws {
+    for (link, intent) in [
+      ("hermesmobile://session/abc", LaunchIntent.openSession(id: "abc", profile: nil)),
+      ("hermesmobile://session/abc?profile=work", .openSession(id: "abc", profile: "work")),
+      ("hermesmobile://session/abc?server=", .openSession(id: "abc", profile: nil)),
+    ] {
+      let url = try #require(URL(string: link))
+      #expect(WidgetDeepLink.intent(from: url) == intent)
+    }
+  }
+
   @Test func acceptsHandWrittenVariants() {
     #expect(WidgetDeepLink.intent(from: URL(string: "HermesMobile://NEW")!) == .newChat)
     #expect(WidgetDeepLink.intent(from: URL(string: "hermesmobile://new/")!) == .newChat)

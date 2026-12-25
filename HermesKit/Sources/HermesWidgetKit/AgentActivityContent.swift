@@ -19,6 +19,9 @@ public struct AgentActivityContent: Codable, Hashable, Sendable {
   /// The session a tap on the activity opens.
   public var headlineSessionID: String?
   public var headlineProfile: String?
+  /// The device-local id of the headline session's server (#63); `nil` in content written
+  /// before the app knew several servers.
+  public var headlineServerID: String?
   public var status: Status
 
   public init(
@@ -26,12 +29,14 @@ public struct AgentActivityContent: Codable, Hashable, Sendable {
     headlineTitle: String? = nil,
     headlineSessionID: String? = nil,
     headlineProfile: String? = nil,
+    headlineServerID: String? = nil,
     status: Status
   ) {
     self.activeCount = activeCount
     self.headlineTitle = headlineTitle
     self.headlineSessionID = headlineSessionID
     self.headlineProfile = headlineProfile
+    self.headlineServerID = headlineServerID
     self.status = status
   }
 }
@@ -94,9 +99,11 @@ extension AgentActivityContent {
     displayStatus(isStale: isStale) == .needsInput ? "Needs input" : nil
   }
 
-  /// What a tap on the activity opens: the headline session (in its own profile), or `nil`
-  /// (the app opens as is) when there is no headline.
+  /// What a tap on the activity opens: the headline session (on its own server, in its own
+  /// profile), or `nil` (the app opens as is) when there is no headline.
   public var tapIntent: LaunchIntent? {
-    headlineSessionID.map { .openSession(id: $0, profile: headlineProfile) }
+    headlineSessionID.map {
+      .openSession(id: $0, profile: headlineProfile, server: headlineServerID)
+    }
   }
 }

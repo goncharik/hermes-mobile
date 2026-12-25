@@ -88,12 +88,13 @@ public struct AgentStatusProjection: Equatable, Sendable {
           isUnread: false
         )
         return (offset: offset, row: WidgetSessionRow(
-          id: session.sessionID,
+          sessionID: session.sessionID,
           title: clamped(session.displayName),
           workspace: session.workspaceName.map(clamped),
           status: status,
           updatedAt: session.updatedAt,
-          profile: profile(session.id)
+          profile: profile(session.id),
+          server: session.id.serverID.rawValue
         ))
       }
       .sorted { lhs, rhs in
@@ -120,8 +121,9 @@ public struct AgentStatusProjection: Equatable, Sendable {
     return AgentActivityContent(
       activeCount: activeCount,
       headlineTitle: showsTitles ? headline.title : nil,
-      headlineSessionID: headline.id,
+      headlineSessionID: headline.sessionID,
       headlineProfile: headline.profile,
+      headlineServerID: headline.server,
       status: headline.status == .needsInput ? .needsInput : .working
     )
   }

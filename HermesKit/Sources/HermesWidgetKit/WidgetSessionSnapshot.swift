@@ -3,7 +3,8 @@ import Foundation
 /// One session as the widgets show it: what the app projected from the session list, already
 /// filtered (interactive only), sorted and capped.
 public struct WidgetSessionRow: Codable, Equatable, Sendable, Identifiable {
-  public var id: String
+  /// The session's own id, as its server knows it. In the file it is `id`, as it always was.
+  public var sessionID: String
   public var title: String
   public var workspace: String?
   public var status: SessionStatus
@@ -11,21 +12,46 @@ public struct WidgetSessionRow: Codable, Equatable, Sendable, Identifiable {
   /// The profile the session belongs to, for the `openSession` deep link; `nil` when the
   /// server has no profiles API.
   public var profile: String?
+  /// The device-local id of the server the session lives on (#63), for the `openSession` deep
+  /// link; `nil` in a file written before the app knew several servers.
+  public var server: String?
 
   public init(
-    id: String,
+    sessionID: String,
     title: String,
     workspace: String? = nil,
     status: SessionStatus,
     updatedAt: Date? = nil,
-    profile: String? = nil
+    profile: String? = nil,
+    server: String? = nil
   ) {
-    self.id = id
+    self.sessionID = sessionID
     self.title = title
     self.workspace = workspace
     self.status = status
     self.updatedAt = updatedAt
     self.profile = profile
+    self.server = server
+  }
+
+  /// Unique among the rows: two servers, or two profiles of one server, can have the same
+  /// session id.
+  public struct ID: Hashable, Sendable {
+    let server: String?
+    let profile: String?
+    let sessionID: String
+  }
+
+  public var id: ID { ID(server: server, profile: profile, sessionID: sessionID) }
+
+  /// What a tap on the row opens.
+  public var tapIntent: LaunchIntent {
+    .openSession(id: sessionID, profile: profile, server: server)
+  }
+
+  private enum CodingKeys: String, CodingKey {
+    case sessionID = "id"
+    case title, workspace, status, updatedAt, profile, server
   }
 }
 

@@ -104,12 +104,13 @@ sees one module.
 | `hermesmobile://new?with=dictation` | `.newChatWithDictation` |
 | `hermesmobile://new?with=camera` | `.newChatWithCamera` |
 | `hermesmobile://new?with=photos` | `.newChatWithPhotos` |
-| `hermesmobile://session/<id>[?profile=<name>]` | `.openSession(id:profile:)` |
+| `hermesmobile://session/<id>[?profile=<name>&server=<id>]` | `.openSession(id:profile:server:)` |
 
-- **`WidgetDeepLink`** builds and parses them. The id and the profile are strictly
+- **`WidgetDeepLink`** builds and parses them. The id, the profile and the server id are strictly
   percent-encoded (a `/`, `&`, `+` or space round-trips byte for byte); scheme and host match
   case-insensitively. Anything else is `nil`: another scheme or host, an empty id, an extra
-  path segment, an unknown `with=` value. An empty `?profile=` decodes to `nil`.
+  path segment, an unknown `with=` value. An empty `profile=` or `server=` decodes to `nil`. A link
+  made before the server id existed still reads, and is resolved like a push.
 - **The app has ONE entry point**: `HermesMobileApp`'s `.onOpenURL` calls
   `LaunchIntentBridge.shared.received(url:)`, which maps through `WidgetDeepLink.intent(from:)`
   and ignores a `nil`. The mapping lives in HermesKit so "unknown link ignored" is unit-tested.
@@ -126,14 +127,12 @@ sees one module.
   otherwise replace the slot, never stack. It dismisses list presentations first and adds no
   approval bookkeeping of its own: like a list open, a session already badged gets the #30
   hint on re-attach / replace; in place it only clears the badge entry. A loaded row opens on
-  its own server and profile, and the pills stay as they are. A session that is not loaded opens
-  on the server the app runs, under the link's profile; without one it routes exactly like a push
-  tap. A session the server does not find shows that and creates no new chat
-  (`docs/features/push-notifications.md`, "Which profile a tap opens"). (The link carries no server
-  id yet, so with the same session id on two servers the first loaded row wins.)
-- **Its stash remembers the server.** Before `home` exists, `.openSession` records
-  `pendingLaunchIntentServerID`; a landing on a different server drops it (the same guard as
-  `pendingPushTapServerID`). New-chat intents stay origin-free.
+  its own server and profile, and the pills stay as they are. A session that is not loaded is asked
+  for on the link's server only. A server that was removed since, or that does not have the session,
+  opens the list with a message and creates no chat (`docs/features/servers.md`, "Finding the chat a
+  push names").
+- **Its stash needs no guard.** Before `home` exists, `.openSession` waits like any intent; the
+  server id in the link says where it belongs, whatever server the user lands on.
 - **Camera and photos** seat a new chat with a one-shot `pendingLaunchAction`
   (`docs/features/app-intents.md`).
 
@@ -162,8 +161,13 @@ from `State.agentStatusInputs` (the raw inputs plus the list's connection):
   below). A running or needs-input
   slot the list doesn't carry yet (a new chat's first turn) gets its own row (`slotSession`),
   titled by its first prompt, on any listed server.
-- **Each row links under its own profile** (from its `ChatID`; none on a server without the
-  profiles API). The link names no server yet.
+- **Each row links under its own server and profile** (from its `ChatID`; no profile on a server
+  without the profiles API). `WidgetSessionRow.id` is made of server, profile and session id, so
+  the same session id on two servers gives two rows. The Live Activity content carries the headline's server the
+  same way. A mirror file or an activity written before that has no server and still reads.
+- **A removed server's rows go at once**, with its badge entries. An activity that headlines one of its
+  chats moves on to the next active chat, or ends without the "Done". Before the first answer of any
+  server the projection is `nil`, so `AppFeature.removeServer` writes an empty mirror itself.
 - **Text is clamped**: every row's title and workspace keeps its first line, cut to
   `maxTextScalars` (120) Unicode scalars with an ellipsis, so an untitled session named by a
   pasted multi-KB prompt can't push the activity content past ActivityKit's ~4 KB limit.
@@ -199,8 +203,8 @@ source: a `WidgetSessionSnapshot` JSON file (`AppGroup.snapshotFileURL()`,
   header first and returns `nil` for corrupt bytes or a newer version; the provider treats a
   missing or unreadable file as `.signedOut`.
 - **Logout**: `clearSurfaces` writes `.signedOut` (`isSignedIn = false`) and reloads, at every
-  identity teardown that clears `pendingPushTap` (Settings → Sign out, the retry screen's
-  Log Out, re-auth's "Quit to start", a different-user re-auth). It shares the sync cancel id,
+  identity teardown that clears `pendingPushTap` (removing the last server, the retry screen's
+  Log Out, re-auth's "Quit to start", a different-user re-auth with one server). It shares the sync cancel id,
   so a write still waiting out its debounce can't land after it.
 - `liveValue` is the file-backed client over the App Group container plus
   `WidgetCenter.shared.reloadTimelines(ofKind:)`, iOS-guarded. `fileBacked(at:reloadTimelines:)`
@@ -304,7 +308,7 @@ only logged). `AppFeature` decides everything in `syncLiveActivity`, so every tr
   landing's (a start needs the first fetch, which comes after), so it belongs to a previous
   process, killed in the background or crashed, that nothing would ever update or end. A
   still-active agent restarts it after the first fetch.
-- **Logout** (the four `clearSurfaces` sites) ends every activity and drops the seat.
+- **Logout** (every `clearSurfaces` site) ends every activity and drops the seat.
 
 ## Settings toggles
 
@@ -318,8 +322,7 @@ Activity is on). Rows, footer and seeding: `docs/features/settings.md`.
   through `setLiveActivityEnabled`. `landOnHome` seeds both from prefs on every landing.
 - **Titles off OMITS the title** from the activity content (the row shows only the status),
   not `.privacySensitive()` redaction. The Home Screen widgets are unaffected.
-- `clearLiveActivityPrefs()` resets both at the Settings sign-out and both `AppFeature` full
-  logouts. A different-user re-auth ends the activity but keeps the device prefs.
+- `clearLiveActivityPrefs()` resets both on every full sign-out (`ServerDataCleaner.clearAll`). A different-user re-auth ends the activity but keeps the device prefs.
 
 ## Accepted residuals
 

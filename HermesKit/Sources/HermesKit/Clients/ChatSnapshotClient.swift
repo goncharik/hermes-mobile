@@ -32,8 +32,8 @@ public struct ChatSnapshotClient: Sendable {
   /// deleted session must never repaint from the cache). Keeps the draft: it runs when the
   /// delete starts, before the server confirms it.
   public var deleteSnapshot: @Sendable (_ id: ChatID) -> Void
-  /// The profile this phone last had a chat in, by its session id alone: a push names nothing
-  /// else. `nil` = the phone never had the chat, or only without a known profile.
+  /// The profile this phone last had a chat in: how a chat a push finds in a renamed profile gets
+  /// its draft back. `nil` = the phone never had the chat, or only without a known profile.
   public var storedProfile: @Sendable (_ server: ServerID, _ sessionID: String) -> String?
   /// Read a chat's unsent draft, if any.
   public var loadDraft: @Sendable (_ id: ChatID) -> String?

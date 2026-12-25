@@ -225,6 +225,20 @@ public final class BearerTokenStore: Sendable {
     discarded?.cancel() // outside the section — see `seed`
   }
 
+  /// Drain the store and revoke every claim, for ``ServerDataCleaner``: the server is signed out,
+  /// removed, or was never added. Unlike ``clear(claim:)`` it does not read `Task.isCancelled`. A
+  /// reducer runs on the task of the effect that sent the action, and closing a sheet from its own
+  /// Cancel button cancels exactly that task.
+  func abandon() {
+    let discarded = state.withValue { state -> RefreshTask? in
+      let doomed = Self.supersedeInFlightRefresh(&state)
+      Self.discardPair(&state)
+      Self.revoke(&state)
+      return doomed
+    }
+    discarded?.cancel() // outside the section — see `seed`
+  }
+
   /// A usable access token: the current one when it still has more than `refreshLeeway`
   /// left, otherwise the result of the ONE refresh all concurrent callers share.
   ///

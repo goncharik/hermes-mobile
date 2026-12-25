@@ -16,8 +16,9 @@ public enum LaunchIntent: Equatable, Sendable {
   case newChatWithPhotos
   /// Open an existing session, routed like a push tap (#32). `profile` is the profile the
   /// session belongs to (`nil` when the server has no profiles API); it scopes the resume and
-  /// never moves the list's filter pills.
-  case openSession(id: String, profile: String?)
+  /// never moves the list's filter pills. `server` is the device-local id of its server (#63);
+  /// `nil` in an old link, which is looked up like a push.
+  case openSession(id: String, profile: String?, server: String? = nil)
 
   /// The one-shot action a fresh chat runs once it opens; `nil` for a plain new chat and for
   /// opening an existing session.

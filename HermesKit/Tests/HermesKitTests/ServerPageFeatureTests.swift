@@ -66,6 +66,7 @@ struct ServerPageFeatureTests {
       $0.preferences = preferences
       $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in [] }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
+      $0.hermesREST.pushPluginStatus = { @Sendable _ in .unknown }
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
       prepare(&$0)
     }

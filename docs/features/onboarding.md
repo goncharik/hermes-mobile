@@ -56,13 +56,28 @@ ConnectionFeature.State {
 
 | Landing | State | Shows |
 |---|---|---|
-| First launch, logout, "Quit to start", retry-screen Log Out, Settings disconnect | `ConnectionFeature.State()` | Welcome |
+| First launch, "Quit to start", retry-screen Log Out, removing the last server | `ConnectionFeature.State()` | Welcome |
+| "Add server" in Settings | `.init(adding: servers)`: `addingServer` is the root | the Server step in a sheet |
 | Credentials verdict (`fallBackToOnboarding`, #62: a 401/403 at launch or from the retry screen) | `.init(recovering: url, token:)`: path = `[.server(addressText: url, autoProbe: true)]`, `prefilledToken = token` | Server auto-probes, then pushes Sign in with the token prefilled |
 
 Every logout clears the server URL pref, so a real logout lands on Welcome with nothing
 prefilled. The prefilled path is only the credentials-verdict fallback. A cookie or bearer
 connection has no persistable credential, so its `prefilledToken` is `nil`. The fallback shows
 no "You signed out" notice: it isn't a sign-out, and `SignInStep` has no recovering flag.
+
+### Adding a server
+
+Settings presents the same feature and the same view to add another server (#63). What differs:
+
+- **No Welcome.** `ConnectionFeature.State.addingServer` holds the Server step and is the stack's
+  root; Sign in is pushed over it. Both are titled "Add server" and have a Cancel button
+  (`cancelButtonTapped`), which closes the sheet.
+- **A server the app has is refused**: `ServerStep.Phase.alreadyAdded`, with the message under the
+  address field. The typed address is checked before the probe, and the address that answered after
+  it, because a bare host can end on `:9119`. Editing the address clears it.
+- **Sign in lists the server after the others** (`SignInStep.State.isAdding`), not first, so the app
+  keeps running the one it runs. Giving up at any point leaves nothing (`docs/features/servers.md`,
+  "Adding a server").
 
 ## Server step
 
@@ -307,6 +322,10 @@ the plugin, then sets `pushCard: PushCard?`:
 | `.notReady` | not read | yes | nothing, `pushAvailable = false` |
 | `.unknown` | not read | any | nothing (can't tell, don't nag) |
 
+The probe and `pushAvailable` are per server, the permission and the snooze are the phone's. With
+several servers one card shows: "Turn on" while any plugin is ready, else the install card for the
+first server without the plugin, named in its text.
+
 The permission read is its own action (`pushAuthorizationStatusLoaded`), which runs on the
 `pushTokens` cancel id.
 
@@ -336,9 +355,8 @@ three quarters of the width so the next one peeks in.
   ("archive or rename" / "delete or rename").
 - **Hide** (`onboardingTipsHideButtonTapped`) hides the row and saves
   `PreferencesClient.saveOnboardingTipsDismissed(true)`.
-- The pref is cleared by an explicit call in each logout branch (`AppFeature` retry-screen
-  logout and re-auth Quit, `SettingsFeature` disconnect), so the next sign-in shows the tips
-  again. It's deliberately NOT in `clearIdentityScopedPrefs`: it's a device-wide UI pref, and a
+- The pref is cleared by every full sign-out (`ServerDataCleaner.clearAll`), so the next sign-in
+  shows the tips again. It's deliberately NOT in `clearIdentityScopedPrefs`: it's a device-wide UI pref, and a
   re-auth user switch keeps it.
 - `showsOnboardingTips` is seeded in `AppFeature.makeHomeState` as well as the list's
   `reloadPrefs`, so a dismissed row never flashes before `.task`. The State default is `true`

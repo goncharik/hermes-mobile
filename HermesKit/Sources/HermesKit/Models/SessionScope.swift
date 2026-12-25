@@ -50,6 +50,12 @@ func newestFirst(_ sessions: some Sequence<Session>) -> [Session] {
   sessions.sorted { ($0.updatedAt ?? .distantPast) > ($1.updatedAt ?? .distantPast) }
 }
 
+/// The row updated last. Equal dates go by the fixed order of the scopes, so the same row wins
+/// whatever order they came in.
+func newest(of sessions: some Sequence<Session>) -> Session? {
+  newestFirst(sessions.sorted { $0.id.scope < $1.id.scope }).first
+}
+
 /// The pins of several servers in the one order kept on the phone. Each server owns which of its
 /// chats are pinned (`pinned`); `order` only places them. A pin the order does not know goes
 /// last, in its server's own order.
@@ -118,6 +124,9 @@ public struct ListServer: Equatable, Identifiable, Sendable {
   public var deleteSupported: Bool
   /// Off after `/api/cron/jobs` answered 404: the server's cron runs are listed flat instead.
   public var cronJobsSupported: Bool
+  /// Off while the server has no `hermes-push` plugin that is ready (the hub says so, or the
+  /// register answered 404). On until it is known, so a registration is tried.
+  public var pushAvailable: Bool
   /// Profile renames in flight, by old name. The server can leave the old name out of a list it
   /// answers meanwhile, so a reload puts these entries back.
   public var pendingProfileRenames: IdentifiedArrayOf<SessionListFeature.PendingProfileRename> = []
@@ -129,7 +138,7 @@ public struct ListServer: Equatable, Identifiable, Sendable {
   public init(
     server: Server, connection: ServerConnection? = nil, signInProblem: ServerProblem? = nil,
     profiles: IdentifiedArrayOf<Profile> = [], profilesSupported: Bool = false,
-    deleteSupported: Bool = true, cronJobsSupported: Bool = true
+    deleteSupported: Bool = true, cronJobsSupported: Bool = true, pushAvailable: Bool = true
   ) {
     self.server = server
     self.connection = connection
@@ -138,6 +147,7 @@ public struct ListServer: Equatable, Identifiable, Sendable {
     self.profilesSupported = profilesSupported
     self.deleteSupported = deleteSupported
     self.cronJobsSupported = cronJobsSupported
+    self.pushAvailable = pushAvailable
   }
 
   /// What the list loads from this server. Until its profiles are known, the default one.

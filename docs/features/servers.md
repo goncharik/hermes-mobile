@@ -2,11 +2,12 @@
 
 Everything the app stores or sends belongs to one server of an ordered list. The session list shows
 the chats of all of them (`docs/features/session-list.md`, "Every server and profile in one list").
-Settings lists the servers and has a page for each (`docs/features/settings.md`, "A server's page"),
-and a new chat can go to any of them ("Where a new chat goes", below). There is no Add or Remove yet.
-This doc covers the storage and transport under it: the list, the identity of a chat, what is per
-server, launch and sign-in, the migration of an install that had one server, and clearing one
-server.
+Settings lists the servers, adds one, and has a page for each, which also removes it
+(`docs/features/settings.md`, "A server's page"). A new chat can go to any of them ("Where a new chat
+goes", below).
+This doc covers what is under it: the list, the identity of a chat, what is per server, launch and
+sign-in, adding and removing, finding the chat a push names, the migration of an install that had
+one server, and clearing one server.
 
 ## The server list
 
@@ -14,9 +15,9 @@ server.
 `ServerID`, a name (may be empty) and the address. `ServerConnection` carries the `serverID`, so
 every request says which server it is for.
 
-- **The app runs the first entry.** A sign-in calls `putServerFirst(_:address:)`. "Runs" is what is
-  left for one server: the launch check with one server, push registration, and a push tap for a
-  chat that is not loaded.
+- **The app runs the first entry.** An onboarding sign-in calls `putServerFirst(_:address:)`; a
+  server added in Settings goes last (`appendServer`). "Runs" is what is left for one server: the
+  launch check with one server. Everything else covers all of them or names its server.
 - **One address, one entry.** `serverID(forAddress:)` returns the id of the entry with the same
   address (`Server.isSameAddress`: the case of scheme and host and a trailing slash don't count,
   the port does). A new address gets a new unique id.
@@ -47,10 +48,10 @@ connection and profile. An omitted profile and `default` are the same key (`Prof
   an entry matches by server + session id (`ChatID.matches`) until a loaded row
   (`resolvingProfiles(from:)`) or a save (`ChatSnapshotStore.resolveProfile`) gives the profile;
   then the exact key replaces it. An exact entry that already exists wins.
-- **A push** names only a session id. It matches the loaded row or the live slot with that id; an
-  approval entry for neither keeps the unknown profile. Its tap opens the chat in the chat's own
-  profile, whatever the pills show by then: the live slot's or the loaded row's, else the one this
-  phone stored the chat under (`docs/features/push-notifications.md`, "Which profile a tap opens").
+- **A push** names only a session id. It matches the live slot or the loaded row with that id. An
+  approval entry for neither keeps the unknown profile and, unless exactly one server is listed, the
+  unknown server too (`ServerID.unknown`, which matches every server). A tap finds the real chat
+  ("Finding the chat a push names", below).
 
 So a set that can hold such an entry (`pendingApprovalSessionIDs`, `needsInputSessionIDs`) is read
 with `containsMatch` and changed with `insertMatching` / `removeMatching`, never with `contains`.
@@ -66,6 +67,7 @@ with `containsMatch` and changed with `insertMatching` / `removeMatching`, never
 | Last used profile (`loadLastUsedProfile`): the last new chat sent there | same |
 | Whether the server has profiles (`loadProfilesSupported`) | same |
 | Owned agent update | same; its `scope` (server + account) check stays |
+| Whether push is available | `ListServer.pushAvailable`, not stored |
 | Snapshots, turn anchors, drafts | `ChatSnapshotStore`; `maxSessions` and `maxDrafts` apply per server |
 
 A stored last used profile also says that the server has profiles (`knowsProfiles(of:)`); the 404 of
@@ -118,6 +120,86 @@ use them either.
 - **The same user** goes on (`applySignIn`): the new sign-in replaces the dead one in the list and in
   a chat on that server. **Another user** starts clean: with several servers only that server's stored
   data, rows, badge entries and open chat go.
+
+## Adding a server
+
+"Add server" ends the Servers section in Settings. It presents `ConnectionFeature` in a sheet with
+`State(adding: servers)`: the onboarding's Server step as the root (`addingServer`), then Sign in,
+each with a Cancel button, no Welcome (`docs/features/onboarding.md`, "Adding a server").
+
+- **Nothing is listed before the sign-in worked.** Then the Sign in step lists the server after the
+  others (`appendServer`), and the list loads its chats and registers it for push
+  (`SessionListFeature`, `serverAdded`). The app keeps running the first server.
+- **Cancel leaves nothing.** A sign-in puts its cookies or tokens in place before the server proved
+  them. So `AppFeature` watches `addServer?.signInURL` and clears that server's data once the step is
+  gone and the server is not listed. One `.onChange` covers every way out: Cancel, Change, a swipe, a
+  push tap that leaves Settings.
+- **That clear can run on a cancelled task.** The Cancel button closes its own sheet, which cancels
+  the effect that sent the action, and `BearerTokenStore.clear(claim:)` refuses a cancelled caller.
+  `ServerDataCleaner` therefore uses `abandon()`, which does not look at the task.
+- **A server that is listed already is refused**, by name, under the address field. Compared are
+  scheme, host and port (`Server.isSameAgent`). The typed address is checked at once; an address whose
+  `:9119` fallback answers is checked again with the address that answered.
+
+## Removing a server
+
+Remove server on the server's page, confirmed. It replaced Sign out. `AppFeature.removeServer`:
+
+1. Clears that server's stored data (`ServerDataCleaner.clear(_:keepsTokens: true)`) and its list
+   entry. The other servers' sign-ins, pins, drafts, snapshots and last profiles are not touched.
+2. Drops its rows, badge entries, notices and requests from the list. Pills that chose it are cleared.
+   The last used server falls back to the first in the list. Badge entries without a known server go
+   too: they most likely wait on a server that did not answer.
+3. Closes its chat if that is the open one, without saving it again. On iPad a new chat takes the seat.
+4. Takes its rows out of the widgets and the Live Activity. If no server has answered yet, the widgets
+   are written empty, because they still show an earlier run.
+5. Unregisters push there, signs out there, and only then drops the tokens (`signOutOnServer`).
+
+Requests to the server are best effort: it can be gone, which can be why it is removed.
+
+**Removing the last server is the full sign-out** (`AppFeature.signOut`): everything goes, back to
+Welcome. Log Out on the retry screen and, with one server, Quit on the re-login sheet are the same
+function.
+
+A write of what belongs to a server must run in the reducer, not in an effect. An effect still under way
+at the removal would bring the data back (unread counts did).
+
+## Finding the chat a push names
+
+A push carries only a session id, and an old link or widget file no server. `AppFeature` looks in this
+order (`reduceOpenSessionRouting`):
+
+1. the live slot, unless its session was never found;
+2. the loaded rows of every server; of several with that id, the one updated last;
+3. the servers (`SessionLookup`): `GET /api/sessions/{id}` on each, in each of its profiles
+   (`HermesRESTClient.session`; without `?profile=` where the profiles API is missing). A 404 means
+   "not here". Of several, the one updated last.
+
+A server copied to another machine has the same chats with the same dates. Equal dates go by the fixed
+order of `SessionScope` (`docs/features/session-list.md`, "Loading") in 2 and in 3 (`newest(of:)`), so
+the same chat opens, loaded or not, and also while a search shows only the hits of one server.
+
+A link that names a server is matched and asked for only there; the profile it names is taken first, but
+a chat renamed to another profile is still found. An old link names no server, and two servers can have
+the chat in a profile of that name: the date and the fixed order decide there too, not the first answer.
+
+- **Time.** The lookup waits 10 seconds at most, and 2 more for the others once one server has the
+  chat. The list shows "Looking for the chat…" above the rows (`State.chatLookup`), and what is on
+  screen stays until the answer. Another tap or opening a chat ends the lookup.
+- **Found**: the chat opens under the server and profile that have it. An unsent draft kept under a
+  profile name the server no longer has, the stored one or the one the link names, comes along
+  (`adoptDraft`).
+- **Not found**: the app goes to the list, which says so, and names each server that did not answer. A
+  server without a readable sign-in counts as one. A link to a removed server says that its server is
+  no longer in the app. **No chat is created.**
+- **The approval badge** stays while the lookup runs. Found: the chat opens with the recovery hint, then
+  the entry goes. Everyone said 404: the entry goes. A server was silent: the entry stays, now with
+  unknown server and profile (`settleApprovals`), so opening the chat from any server later clears it
+  and arms the hint.
+- **A cold launch** stashes the tap and replays it once the list exists. It needs no check of the
+  address it was stashed under: the lookup finds the chat, or says that there is none.
+- **A push delivered in the background** marks a session as finished from the slot and the loaded rows
+  only. It asks no server.
 
 ## Where a new chat goes
 
@@ -181,21 +263,23 @@ profile, text and date.
 
 `ServerDataCleaner` is the one place that knows what a server owns.
 
-- **`clear(server, replacement:)`** clears one server: tokens, Keychain item, cookies, prefs, chats
-  and drafts. Its list entry stays; `removeServer` drops it. With `replacement` (another user just
-  signed in on this server) the new credentials, already stored, stay. Used by a re-login as
-  another user and by the sign-in after rejected credentials (`docs/architecture.md`,
-  `ChatSnapshotClient`).
+- **`clear(server, replacement:keepsTokens:)`** clears one server: tokens, Keychain item, cookies,
+  prefs, chats and drafts. Its list entry stays; `removeServer` drops it. With `replacement` (another
+  user just signed in on this server) the new credentials, already stored, stay. `keepsTokens` leaves
+  the tokens in memory for a caller that still signs out with them. Used by Remove server, by adding a
+  server that was given up, by a re-login as another user and by the sign-in after rejected
+  credentials (`docs/architecture.md`, `ChatSnapshotClient`).
 - **`clearAll(signingOutOf:)`** is a full sign-out: every server, the list and the prefs a logout
   resets. The Keychain part is `deleteAllSessions`, which goes by the app's Keychain service, not by
   known ids: iOS keeps Keychain items when the app is deleted but not the server list, so after a
-  reinstall an old sign-in sits under an id nothing knows. Used by Settings → Sign out, Log Out on
-  the retry screen and Quit on the re-login sheet.
+  reinstall an old sign-in sits under an id nothing knows. Used by removing the last server, Log Out
+  on the retry screen and Quit on the re-login sheet.
 
 `rest.unregisterPush` and `rest.logout` authenticate with the server's tokens, so they run before
 its tokens go (`docs/features/oauth-sign-in.md`, "Ordering contract"). `clearAll` leaves the tokens
-of the signed-out connection to `serverSideLogout`; a caller of `clear` without a `replacement`
-must run both requests first. `detachPersistence()` comes before every Keychain delete in both.
+of the signed-out connection to `signOutOnServer`, and so does `clear` with `keepsTokens`.
+`detachPersistence()` comes before every Keychain delete in both. A cookie sign-in is the server's
+jar, empty by then, so the unregister goes out through a jar of its own.
 
 A snapshot write that was in flight during a wipe is dropped: `unlessWiped(server, since:)`
 compares `wipeCount(server)`, which a wipe of that server and `wipeAll` both raise.
@@ -211,6 +295,9 @@ compares `wipeCount(server)`, which a wipe of that server and `wipeAll` both rai
 - `MergedSessionListTests`: the whole app over two servers with two profiles each (the merge, the
   pills, a failing and a silent server, row actions, launch, the Live Activity).
 - `ServerPageFeatureTests`: a page of one server while the app runs another.
+- `ServerRoutingTests`: push registration with every server, and which chat a tap or a link opens.
+- `ServerManagementTests`: adding, giving an add up, a known address, removing, the last server.
+  Both run the whole app over `TwoServerPhone` (`ServerTestSupport.swift`).
 - `ServerTestSupport.swift` (both test targets): one-server shorthands. There a bare string is a
   chat on the server `.test` in the `default` profile; spell the server or profile out when a test
   is about them.

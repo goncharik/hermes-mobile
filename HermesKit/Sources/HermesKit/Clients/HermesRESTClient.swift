@@ -255,13 +255,17 @@ public struct HermesRESTClient: Sendable {
   /// rotation and this is the transport it is handed.
   public var nativeRefresh: @Sendable (_ baseURL: URL, _ session: BearerSession) async throws -> BearerSession
   /// Best-effort `POST /auth/logout`, called only for the `.bearer` regime
-  /// (`AppFeature.serverSideLogout`). Non-throwing BY DESIGN — see
+  /// (`AppFeature.signOutOnServer`). Non-throwing BY DESIGN — see
   /// the live implementation for why this is the one call that swallows its failure.
   ///
   /// Call it BEFORE `BearerTokenStore.clear()`: once the store is drained the request has
   /// nothing to authenticate with and is skipped (silently, like any other failure).
   public var logout: @Sendable (_ connection: ServerConnection) async -> Void = { _ in }
   public var sessions: @Sendable (_ connection: ServerConnection, _ limit: Int, _ offset: Int, _ order: SessionOrder, _ source: SessionSourceFilter) async throws -> [Session]
+  /// One session by its id — `GET /api/sessions/{id}` (a row in the list's shape), in the profile
+  /// `profile` (the literal name; `nil` omits it). `nil` when the server answers 404: it has no
+  /// such session there. How a push tap finds its chat (`SessionLookup`).
+  public var session: @Sendable (_ connection: ServerConnection, _ id: String, _ profile: String?) async throws -> Session?
   /// The launch auto-connect / retry-screen check that a stored connection still works: the
   /// same authenticated `GET /api/sessions?limit=1` the list makes, but every failure is a
   /// `ConnectionFailure` that keeps the raw cause (URLError code, HTTP status) the `RESTError`
@@ -470,6 +474,22 @@ public extension HermesRESTClient {
         ] + source.queryItems)
         let response: SessionsResponse = try await get(url, auth: authFor(conn), session: session(conn))
         return response.sessions.map { $0.session(on: conn.serverID, profile: nil) }
+      },
+      session: { conn, id, profile in
+        // The RAW id: `makeURL` percent-encodes the path.
+        let url = try makeURL(
+          conn.baseURL, "/api/sessions/\(id)",
+          query: profile.map { [.init(name: "profile", value: $0)] } ?? []
+        )
+        do {
+          let row: SessionListDTO = try await get(url, auth: authFor(conn), session: session(conn))
+          var found = row.session(on: conn.serverID, profile: profile)
+          // The server also finds a session by the start of its id; the chat asked for is this one.
+          found.id = found.id.with(sessionID: id)
+          return found
+        } catch RESTError.notFound {
+          return nil
+        }
       },
       validateConnection: { conn in
         // `get` minus its transport funnel, so the raw `URLError` reaches `ConnectionFailure`.

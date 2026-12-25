@@ -61,23 +61,23 @@ final class WidgetSnapshotTests: SnapshotTestCase {
       isSignedIn: true,
       rows: [
         WidgetSessionRow(
-          id: "a", title: "Review the latest changes", workspace: "hermes",
+          sessionID:"a", title: "Review the latest changes", workspace: "hermes",
           status: .needsInput, updatedAt: now.addingTimeInterval(-45), profile: "default"
         ),
         WidgetSessionRow(
-          id: "b", title: "Polish the session list", workspace: "hermes-mobile",
+          sessionID:"b", title: "Polish the session list", workspace: "hermes-mobile",
           status: .working, updatedAt: now.addingTimeInterval(-12 * 60), profile: "default"
         ),
         WidgetSessionRow(
-          id: "c", title: "Add keyboard shortcuts",
+          sessionID:"c", title: "Add keyboard shortcuts",
           status: .idle, updatedAt: now.addingTimeInterval(-(2 * 3_600 + 5 * 60))
         ),
         WidgetSessionRow(
-          id: "d", title: "Update the documentation", workspace: "docs",
+          sessionID:"d", title: "Update the documentation", workspace: "docs",
           status: .idle, updatedAt: now.addingTimeInterval(-86_400)
         ),
         WidgetSessionRow(
-          id: "e",
+          sessionID:"e",
           title: "Fix the search results that skip archived sessions on the second page",
           workspace: "hermes", status: .idle, updatedAt: now.addingTimeInterval(-3 * 86_400)
         ),

@@ -1,6 +1,6 @@
 # Privacy Policy
 
-**Hermes Mobile** · Effective date: December 24, 2026
+**Hermes Mobile** · Effective date: December 25, 2026
 
 Hermes Mobile is an iPhone and iPad app for controlling a [Hermes Agent](https://github.com/NousResearch/hermes-agent)
 that you run yourself, on your own computer or server. This policy explains what the app
@@ -20,8 +20,8 @@ generic title and body, used only to deliver the notification (see
 
 ## Your Hermes agent
 
-The app connects only to the server address you enter when you sign in, which is your own
-Hermes Agent. Everything you do in a chat travels directly between the app and that agent:
+The app connects only to the server addresses you enter, which are your own Hermes Agents. What
+you do in a chat travels directly between the app and the agent the chat is on:
 
 - the messages you send and the replies you receive;
 - photos, camera captures, PDFs and other files you attach;
@@ -47,7 +47,7 @@ developer.
 ## What is stored on your device
 
 - **Keychain:** your sign-in credentials.
-- **App preferences:** the server address, pinned sessions, which sessions you have read,
+- **App preferences:** the addresses and names of your servers, pinned sessions, which sessions you have read,
   your default swipe action, the selected agent profile, the "read replies aloud" setting,
   the "Live Activity" and "Show session titles" settings, your notification device token, and
   when to show the notifications prompt again.
@@ -65,10 +65,15 @@ developer.
   device until you send it, and it is removed when you send it, clear it, or delete the
   session or its profile.
 
-Signing out deletes your credentials, the chat cache and all unsent text, resets the
-preferences that belong to that server, replaces the widget data with a signed-out state and
-ends the Live Activity. This applies to every way of signing out: Settings → Sign out, Log Out
-on the connection-failed screen, and Quit on the screen that asks you to sign in again.
+You sign out of a server with Remove server, on that server's page in Settings. It deletes your
+credentials for that server, its cached chats and unsent text, and the preferences that belong to
+it, and it takes its sessions out of the widget data and the Live Activity. The app also asks the
+server to stop sending notifications to this device. What is stored for your other servers stays.
+Your chats stay on the server you removed.
+
+Removing your last server deletes all of the above, resets the app's preferences, replaces the
+widget data with a signed-out state and ends the Live Activity. Log Out on the connection-failed
+screen and Quit on the screen that asks you to sign in again do the same.
 If a different user signs in on that last screen, the previous user's chat cache and unsent text
 are deleted too. The same happens when your agent rejects your saved sign-in and you then sign in
 as a different user or on a different server; if you sign in again as the same user, both are kept.
@@ -80,8 +85,8 @@ the same user. The app icon you choose is remembered by iOS itself.
 Notifications are optional and off until you turn them on. They also require the
 `hermes-push` plugin on your agent.
 
-When you turn them on, the app gives your agent the device token that Apple assigns for
-notifications, along with the app version. When your agent needs your attention, its plugin
+When you turn them on, the app gives every server you added the device token that Apple assigns
+for notifications, along with the app version. When your agent needs your attention, its plugin
 sends that token, a generic title and body, and a session identifier to a small push gateway
 operated by the developer. The gateway forwards the notification to Apple Push Notification
 service, which delivers it to your device.

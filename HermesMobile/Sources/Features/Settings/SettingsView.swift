@@ -3,8 +3,8 @@ import HermesKit
 import SwiftUI
 import UIKit
 
-/// The Settings tab: one `Form` in six groups (Servers, App, Notifications, Feedback, About,
-/// Sign out). Its rows push sub-screens through the reducer-owned `path` — the view owns
+/// The Settings tab: one `Form` in five groups (Servers, App, Notifications, Feedback, About).
+/// Signing out of a server is Remove server on its page. The rows push sub-screens through the reducer-owned `path` — the view owns
 /// the `NavigationStack`, so its host (`AppView`, which layers it over the session list's
 /// stack — never inside it) must not wrap it in another one.
 struct SettingsView<BottomBar: View>: View {
@@ -31,6 +31,9 @@ struct SettingsView<BottomBar: View>: View {
     // On the stack, not the Form: the root's `.task` would re-fire on every pop back from a
     // sub-screen and re-probe the agent.
     .task { store.send(.task) }
+    .sheet(item: $store.scope(state: \.addServer, action: \.addServer)) { addServerStore in
+      ConnectionView(store: addServerStore)
+    }
   }
 
   private var form: some View {
@@ -41,7 +44,6 @@ struct SettingsView<BottomBar: View>: View {
       liveActivitySection
       feedbackSection
       aboutSection
-      signOutSection
     }
     .navigationTitle("Settings")
     .navigationBarTitleDisplayMode(.inline)
@@ -58,6 +60,11 @@ struct SettingsView<BottomBar: View>: View {
         ServerRow(server: server) {
           store.send(.serverRowTapped(server.id))
         }
+      }
+      Button {
+        store.send(.addServerTapped)
+      } label: {
+        Label("Add server", systemImage: "plus")
       }
     }
   }
@@ -176,18 +183,6 @@ struct SettingsView<BottomBar: View>: View {
       SettingsNavigationRow(title: "Diagnostics") {
         store.send(.diagnosticsRowTapped)
       }
-    }
-  }
-
-  // MARK: Sign out
-
-  private var signOutSection: some View {
-    Section {
-      Button("Sign out", role: .destructive) {
-        store.send(.clearTokenTapped)
-      }
-    } footer: {
-      Text("Removes this server's credentials and cached chats from this device and returns to the connection screen.")
     }
   }
 }

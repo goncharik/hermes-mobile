@@ -47,13 +47,15 @@ struct AgentStatusProjectionTests {
     ])
     expectNoDifference(projection?.rows, [
       WidgetSessionRow(
-        id: "a", title: "Title a", workspace: "hermes", status: .working,
-        updatedAt: base.addingTimeInterval(-60), profile: "work"
+        sessionID: "a", title: "Title a", workspace: "hermes", status: .working,
+        updatedAt: base.addingTimeInterval(-60), profile: "work", server: ServerID.test.rawValue
       ),
       // Untitled → the preview, like the list card; a blank cwd → no workspace (not
       // "No workspace").
-      WidgetSessionRow(id: "b", title: "untitled preview", workspace: nil, status: .idle,
-                       profile: "work"),
+      WidgetSessionRow(
+        sessionID: "b", title: "untitled preview", workspace: nil, status: .idle,
+        profile: "work", server: ServerID.test.rawValue
+      ),
     ])
   }
 
@@ -62,7 +64,7 @@ struct AgentStatusProjectionTests {
       session("cron", minutesAgo: 0, active: true, source: "cron"),
       session("chat", minutesAgo: 5),
     ])
-    #expect(projection?.rows.map(\.id) == ["chat"])
+    #expect(projection?.rows.map(\.sessionID) == ["chat"])
     #expect(projection?.activeCount == 0)
     #expect(projection?.headline == nil)
   }
@@ -79,7 +81,7 @@ struct AgentStatusProjectionTests {
       ],
       needsInput: ["needs-old"]
     )
-    #expect(projection?.rows.map(\.id) == [
+    #expect(projection?.rows.map(\.sessionID) == [
       "needs-old", "working-new", "working-old", "idle-new", "idle-old",
     ])
   }
@@ -89,14 +91,14 @@ struct AgentStatusProjectionTests {
       session("first", minutesAgo: 3),
       session("second", minutesAgo: 3),
     ])
-    #expect(projection?.rows.map(\.id) == ["first", "second"])
+    #expect(projection?.rows.map(\.sessionID) == ["first", "second"])
   }
 
   @Test func capsRowsAtFiveButCountsEveryActiveSession() {
     let sessions = (0..<8).map { session("s\($0)", minutesAgo: Double($0), active: true) }
     let projection = make(sessions)
     #expect(projection?.rows.count == WidgetSessionSnapshot.maxRows)
-    #expect(projection?.rows.map(\.id) == ["s0", "s1", "s2", "s3", "s4"])
+    #expect(projection?.rows.map(\.sessionID) == ["s0", "s1", "s2", "s3", "s4"])
     #expect(projection?.activeCount == 8)
   }
 
@@ -119,7 +121,7 @@ struct AgentStatusProjectionTests {
       [session("working", minutesAgo: 0, active: true), session("needs", minutesAgo: 60)],
       needsInput: ["needs"]
     )
-    #expect(projection?.headline?.id == "needs")
+    #expect(projection?.headline?.sessionID == "needs")
     #expect(projection?.activityContent?.status == .needsInput)
   }
 
@@ -129,7 +131,7 @@ struct AgentStatusProjectionTests {
       session("working-old", minutesAgo: 10, active: true),
       session("working-new", minutesAgo: 5, active: true),
     ])
-    #expect(projection?.headline?.id == "working-new")
+    #expect(projection?.headline?.sessionID == "working-new")
     #expect(projection?.activityContent?.status == .working)
   }
 
@@ -145,7 +147,7 @@ struct AgentStatusProjectionTests {
       session("other", minutesAgo: 1, active: true),
     ]
     let started = make(sessions, slotRunning: (id: "slot", running: true))
-    #expect(started?.rows.first { $0.id == "slot" }?.status == .working)
+    #expect(started?.rows.first { $0.sessionID == "slot" }?.status == .working)
     #expect(started?.activeCount == 2)
 
     // The slot's turn ended before the poll caught up: the stale `isActive` is ignored.
@@ -164,7 +166,7 @@ struct AgentStatusProjectionTests {
     let running = make(
       [session("old", minutesAgo: 5)], slotRunning: (id: "new", running: true), slotSession: slot
     )
-    #expect(running?.rows.map(\.id) == ["new", "old"])
+    #expect(running?.rows.map(\.sessionID) == ["new", "old"])
     #expect(running?.headline?.title == "first prompt")
     #expect(running?.headline?.status == .working)
     #expect(running?.activeCount == 1)
@@ -215,7 +217,8 @@ struct AgentStatusProjectionTests {
       projection?.activityContent,
       AgentActivityContent(
         activeCount: 1, headlineTitle: "Title a",
-        headlineSessionID: "a", headlineProfile: "work", status: .working
+        headlineSessionID: "a", headlineProfile: "work",
+        headlineServerID: ServerID.test.rawValue, status: .working
       )
     )
   }
@@ -260,7 +263,7 @@ struct AppAgentStatusTests {
     list.sessions = [Session(id: "hit")]
     list.searchQuery = "hit"
     let status = AppFeature.State(home: list).agentStatus
-    #expect(status?.rows.map(\.id) == ["all"])
+    #expect(status?.rows.map(\.sessionID) == ["all"])
     #expect(status?.activeCount == 1)
   }
 
@@ -304,12 +307,12 @@ struct AppAgentStatusTests {
       liveChat: chat
     )
     #expect(state.agentStatus?.activeCount == 2)
-    #expect(state.agentStatus?.rows.first { $0.id == "new" }?.profile == "work")
-    #expect(state.agentStatus?.rows.first { $0.id == "old" }?.profile == "default")
+    #expect(state.agentStatus?.rows.first { $0.sessionID == "new" }?.profile == "work")
+    #expect(state.agentStatus?.rows.first { $0.sessionID == "old" }?.profile == "default")
 
     // Its turn ended: the list still doesn't carry it, so its row goes.
     state.liveChat?.isSending = false
-    #expect(state.agentStatus?.rows.map(\.id) == ["old"])
+    #expect(state.agentStatus?.rows.map(\.sessionID) == ["old"])
 
     // A chat on another server counts while that server is listed. This one has no profiles API,
     // so its row names no profile.
@@ -321,11 +324,11 @@ struct AppAgentStatusTests {
     )
     elsewhere.isSending = true
     state.liveChat = elsewhere
-    #expect(state.agentStatus?.rows.map(\.id) == ["old"])
+    #expect(state.agentStatus?.rows.map(\.sessionID) == ["old"])
     state.home?.servers.append(ListServer(server: Server(id: .other, address: "http://other:9119")))
     #expect(state.agentStatus?.activeCount == 2)
-    #expect(state.agentStatus?.rows.first { $0.id == "new" }?.status == .working)
-    #expect(state.agentStatus?.rows.first { $0.id == "new" }?.profile == nil)
+    #expect(state.agentStatus?.rows.first { $0.sessionID == "new" }?.status == .working)
+    #expect(state.agentStatus?.rows.first { $0.sessionID == "new" }?.profile == nil)
   }
 
   /// A new chat's first turn: its session isn't in the list yet (the compact list doesn't poll
@@ -341,7 +344,7 @@ struct AppAgentStatusTests {
       home: home(statusSessions: [Session(id: "old")]), liveChat: chat
     )
     #expect(state.agentStatus?.activeCount == 1)
-    #expect(state.agentStatus?.headline?.id == "new")
+    #expect(state.agentStatus?.headline?.sessionID == "new")
     #expect(state.agentStatus?.headline?.title == "fix the build")
   }
 

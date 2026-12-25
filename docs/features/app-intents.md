@@ -43,7 +43,7 @@ through `hermesmobile://` deep links, which add three `LaunchIntent` cases (belo
 | `.newChatWithDictation` | `.dictation` | `hermesmobile://new?with=dictation` | App Intent, quick action, widgets, control |
 | `.newChatWithCamera` | `.camera` | `hermesmobile://new?with=camera` | quick-actions widget |
 | `.newChatWithPhotos` | `.photos` | `hermesmobile://new?with=photos` | quick-actions widget (medium) |
-| `.openSession(id:profile:)` | none | `hermesmobile://session/<id>[?profile=<name>]` | sessions widget rows, Live Activity |
+| `.openSession(id:profile:server:)` | none | `hermesmobile://session/<id>[?profile=<name>&server=<id>]` | sessions widget rows, Live Activity |
 
 - `LaunchIntent.quickActions` stays `[.newChat, .newChatWithDictation]`. The widget-only cases
   have distinct `shortcutItemType` literals that `init?(shortcutItemType:)` rejects, so they
@@ -89,24 +89,22 @@ a smaller payload:
   photos intent as a plain new chat: the mic or a picker never opens hours after the request.
 - **Last-wins across both stashes.** Stashing an intent clears `pendingPushTap`; stashing a
   push tap clears `pendingLaunchIntent`. `landOnHome` replays only the most recent request.
-  Approval badge entries are inserted independently and stay, but the tap's server id is
-  kept, so a login to a different server still scrubs them (the #46 cross-server guard).
-- **No server-origin guard for a new chat.** Unlike a push tap, a new chat belongs to no
-  session, so it is valid on whatever server the user signs into.
-- **`.openSession` does carry its origin.** It names a session on one server, so stashing it
-  records `pendingLaunchIntentServerID` (the first listed server at stash time), and
-  `landOnHome` drops it on a login to a different server, the same guard as
-  `pendingPushTapServerID`. A push tap superseding the stash clears it too.
-- **Cleared on every logout path**, at each site that clears `pendingPushTap`: Settings → Sign
-  out, the retry screen's Log Out, the re-auth sheet's "Quit to start", and a different-user
-  re-auth. The stash is process-lifetime only (never persisted).
+  Approval badge entries are inserted independently and stay.
+- **No stash remembers the server it was made under.** A new chat is valid on whatever server the
+  user signs into. `.openSession` names its server itself; one without it, and a push tap, are looked
+  up on every added server.
+- **Cleared on every logout path**, at each site that clears `pendingPushTap`: removing the last
+  server, the retry screen's Log Out, the re-auth sheet's "Quit to start", and a different-user
+  re-auth with one server. The stash is process-lifetime only (never persisted).
 
 ## Routing `.openSession`
 
-With `home` set, `.openSession(id:profile:)` dismisses list presentations, then runs
-`reduceOpenSessionRouting`, the body a push tap also runs, so the #32 rules can't drift: on
-screen → in place; a detached compact slot → re-attach; otherwise replace the slot, never
-stack. Approval bookkeeping and the cross-profile rule: `docs/features/widgets.md`.
+With `home` set, `.openSession(id:profile:server:)` leaves the Settings tab and dismisses list
+presentations, then runs `reduceOpenSessionRouting`, the body a push tap also runs, so the #32 rules
+can't drift: on screen → in place; a detached compact slot → re-attach; otherwise replace the slot,
+never stack. A chat that is not loaded is asked for on the link's server, or on all of them without
+one; not found, the list says so and no chat opens (`docs/features/servers.md`, "Finding the chat a
+push names"). Approval bookkeeping: `docs/features/widgets.md`.
 
 ## Routing: the exact "New session" path
 

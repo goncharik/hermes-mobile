@@ -13,14 +13,16 @@ struct ServerDataCleaner {
   ///
   /// `replacement` is the sign-in another user just made on this server: its credentials are
   /// already stored, so they stay, and only what an older sign-in of a different kind left
-  /// goes. Without one, the tokens go too: run `rest.unregisterPush` and `rest.logout` first,
-  /// they authenticate with them.
-  func clear(_ server: ServerID, replacement: AuthSession? = nil) {
+  /// goes. Without one, the tokens go too.
+  ///
+  /// `keepsTokens` leaves the tokens in memory for the caller, which still has to sign out on the
+  /// server with them and drains them itself (`AppFeature.signOutOnServer`).
+  func clear(_ server: ServerID, replacement: AuthSession? = nil, keepsTokens: Bool = false) {
     if replacement?.isBearer != true {
       // Detached BEFORE the Keychain delete — see `BearerTokenStore.detachPersistence`.
       let tokens = bearerTokens.store(for: server)
       tokens.detachPersistence()
-      tokens.clear(claim: tokens.claimOwnership())
+      if !keepsTokens { tokens.abandon() }
     }
     switch replacement {
     case nil:
@@ -35,7 +37,7 @@ struct ServerDataCleaner {
   }
 
   /// A full sign-out: every server, the server list and every pref a logout resets. The caller
-  /// still owes the server-side half (`AppFeature.serverSideLogout`) for the server of
+  /// still owes the server-side half (`AppFeature.signOutOnServer`) for the server of
   /// `connection`, which needs that server's tokens and drains them itself.
   func clearAll(signingOutOf connection: ServerConnection?) {
     // `.migrated` as well: a migration that stopped half way has not listed it yet.
@@ -44,7 +46,7 @@ struct ServerDataCleaner {
     for server in servers {
       let tokens = bearerTokens.store(for: server)
       tokens.detachPersistence() // BEFORE the delete — see `detachPersistence`
-      if server != connection?.serverID { tokens.clear(claim: tokens.claimOwnership()) }
+      if server != connection?.serverID { tokens.abandon() }
       try? keychain.deleteSession(server)
       preferences.clearServerPrefs(server)
     }

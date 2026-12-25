@@ -769,16 +769,12 @@ public struct ChatFeature {
     /// after the fact, because a new chat's `session.create` handshake writes one too.
     /// Read only by `isUnpromptedNewChat` (and through it the regular-width seat policy).
     let resumesStoredSession: Bool
-    /// Opened by a session id from outside the list (a push or widget tap), so the profile can be
-    /// a guess. Until the first hydrate confirms it, a "session not found" must not start a new
-    /// session in the chat's place, and the chat is not cached under that profile. Set by
-    /// `AppFeature`.
+    /// Opened by a session id from outside the list (a push or widget tap): the user asked for
+    /// that session. Until the first hydrate confirms it is there, a "session not found" must not
+    /// start a new session in its place, and the chat is not cached. Set by `AppFeature`.
     var isOpenedByID = false
-    /// With `isOpenedByID`: the profile asked next when `profileName` does not have the session (it
-    /// was renamed on another device). Set by `AppFeature`; `nil` = there is no other one to ask.
-    var fallbackProfileName: String?
-    /// The last hydrate of a chat opened by id found no session in any profile asked. The next tap
-    /// then looks the session up again instead of matching this chat (`AppFeature`).
+    /// The last hydrate of a chat opened by id did not find the session. The next tap then looks
+    /// it up on the servers instead of matching this chat (`AppFeature`).
     var wasNotFound = false
     /// Set when this chat was opened from a branch `session.create` (#34): the session is
     /// live in server memory but has NO DB row until its first prompt (the server creates
@@ -1611,9 +1607,6 @@ public struct ChatFeature {
     /// truly has no row (failure, falls through to the existing not-found/degrade
     /// handling).
     case branchResumeProbeResult(Result<ActivateResponse, GatewayError>)
-    /// Result of the second `session.resume` of a chat opened by id, in `fallbackProfileName`
-    /// (carried, as only a success moves the chat there).
-    case fallbackActivateResult(profileName: String, Result<ActivateResponse, GatewayError>)
     /// Put this chat's session id (`sessionKey`) on the pasteboard and raise the transient
     /// confirmation toast. A no-op before the session resolves (`sessionKey == nil`).
     case copySessionIDTapped
@@ -2241,20 +2234,6 @@ public struct ChatFeature {
           state.liveSessionID = nil
           return probeBranchResume(sessionID: storedID, profile: state.profileName)
         }
-        if Self.isNotFoundByID(error, state),
-           let storedID = state.storedSessionID, let fallback = state.fallbackProfileName {
-          return hydrateInFallbackProfile(sessionID: storedID, profileName: fallback)
-        }
-        return handleActivateFailure(error, into: &state)
-
-      case let .fallbackActivateResult(profileName, .success(response)):
-        // The profile is confirmed: the chat, and its draft, go there before anything is keyed
-        // on it.
-        moveToProfile(profileName, &state)
-        return applyActivate(response, into: &state)
-
-      case let .fallbackActivateResult(_, .failure(error)):
-        // A not-found here ends the search; the chat keeps the profile it was opened with.
         return handleActivateFailure(error, into: &state)
 
       case let .branchResumeProbeResult(.success(response)):
@@ -5312,32 +5291,6 @@ public struct ChatFeature {
     .cancellable(id: CancelID.hydrate, cancelInFlight: true)
   }
 
-  /// `hydrate` once more, in `fallbackProfileName`, for a chat opened by id that its own profile
-  /// does not have. A distinct action, so a not-found there ends the search instead of looping.
-  /// Shares `CancelID.hydrate`, like the branch probe below.
-  private func hydrateInFallbackProfile(sessionID: String, profileName: String) -> Effect<Action> {
-    .run { [gateway] send in
-      let params = GatewayParams.session(
-        "session.resume", sessionID: sessionID, profile: profileName
-      )
-      let result: Result<ActivateResponse, GatewayError>
-      do {
-        let value = try await gateway.send("session.resume", params)
-        if let response = value.decoded(ActivateResponse.self), !response.sessionID.isEmpty {
-          result = .success(response)
-        } else {
-          result = .failure(.server("Malformed session.resume result"))
-        }
-      } catch let error as GatewayError {
-        result = .failure(error)
-      } catch {
-        result = .failure(.disconnected)
-      }
-      await send(.fallbackActivateResult(profileName: profileName, result))
-    }
-    .cancellable(id: CancelID.hydrate, cancelInFlight: true)
-  }
-
   /// The reconnect replay read (#98): `session.events.since {session_id, last_seen}` for the
   /// cursor's live session, plus the slot's `profile` when the agent has the profiles API
   /// (#212: Hermes `SessionEventsSinceParams(SessionParams)` declares it, and a multi-profile
@@ -5418,7 +5371,7 @@ public struct ChatFeature {
 
   /// What a push or widget tap shows for a session the server does not find (`isOpenedByID`).
   static let sessionNotFoundMessage =
-    "This chat wasn’t found. It may have been deleted, or it may be in another profile."
+    "This chat wasn’t found. It may have been deleted or moved."
 
   /// Apply a server-authoritative `ActivateResponse` into state: bind the live/stored ids,
   /// `applyRuntimeInfo` (model/reasoning/usage), drive the working indicator from the
@@ -5864,9 +5817,9 @@ public struct ChatFeature {
       state.hasReplayedBranchSeed = true
       return replayBranchSeed(seed, profile: state.profileName)
     }
-    // A push or widget tap named this session and the server never had it here, nor in
-    // `fallbackProfileName`: it was deleted, or it lives in another profile. A new session in its
-    // place would only hide that. The socket is fine, so the chat stays connected without a session
+    // A push or widget tap named this session and its server no longer has it here: it was
+    // deleted, or its profile was renamed or deleted since the list was loaded. A new session in
+    // its place would only hide that. The socket is fine, so the chat stays connected without a session
     // (nothing can be sent), and the next foreground asks again.
     if Self.isNotFoundByID(error, state) {
       state.status = .ready
@@ -6636,8 +6589,8 @@ public struct ChatFeature {
   /// the server and base64 blobs would bloat the cache. An `isUnpromptedNewChat` is skipped
   /// too: its key comes from a `session.create` handshake the server has no DB row for until
   /// the first prompt, so the row would be an empty cache entry for a session the list can
-  /// never show and nothing prunes. So is a chat whose profile is still a guess (`isOpenedByID`):
-  /// the cache is where the next push tap looks the profile up.
+  /// never show and nothing prunes. So is a chat opened by id until its session proved to be there
+  /// (`isOpenedByID`).
   ///
   /// The unsent composer text is saved with it (#183), but synchronously: a queued draft write
   /// could land after the clear of a send. The snapshot write is large, so it stays in an
@@ -6682,21 +6635,6 @@ public struct ChatFeature {
       state.composerText = draft
     }
     chatSnapshot.deleteDraft(id.with(sessionID: oldKey))
-  }
-
-  /// The server has this chat in another profile than it was opened with. Its draft follows by the
-  /// rule of `moveDraft`.
-  private func moveToProfile(_ profileName: String, _ state: inout State) {
-    let old = state.draftID
-    state.profileName = profileName
-    state.fallbackProfileName = nil
-    guard let old, let id = state.draftID, old != id else { return }
-    if !state.isComposerBlank {
-      saveDraft(state)
-    } else if let draft = chatSnapshot.loadDraft(id) {
-      state.composerText = draft
-    }
-    chatSnapshot.deleteDraft(old)
   }
 
   // MARK: - Turn-start anchor (timer continuity)

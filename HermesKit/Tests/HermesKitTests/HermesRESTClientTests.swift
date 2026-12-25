@@ -363,6 +363,37 @@ struct HermesRESTClientTests {
     #expect(s.pinned == true)
   }
 
+  /// One session by its id, in the profile it is asked for in. The server finds it by the start of
+  /// the id as well; the chat stays the one asked for.
+  @Test func sessionReadsOneRowInItsProfile() async throws {
+    MockURLProtocol.set(json: #"{"id":"sid_full","title":"My chat","last_active":1749556800.0}"#)
+    let session = try #require(try await makeClient().session(connection, "sid", "work"))
+    #expect(session.id == ChatID(serverID: .test, profileName: "work", sessionID: "sid"))
+    #expect(session.title == "My chat")
+    #expect(session.updatedAt == Date(timeIntervalSince1970: 1_749_556_800))
+    let request = try #require(MockURLProtocol.lastRequest)
+    #expect(request.httpMethod == "GET")
+    #expect(request.url?.path == "/api/sessions/sid")
+    #expect(request.url?.query == "profile=work")
+  }
+
+  /// A server without profiles is asked without one.
+  @Test func sessionOmitsAnAbsentProfile() async throws {
+    MockURLProtocol.set(json: #"{"id":"sid"}"#)
+    #expect(try await makeClient().session(connection, "sid", nil)?.sessionID == "sid")
+    #expect(MockURLProtocol.lastRequest?.url?.query == nil)
+  }
+
+  /// A 404 is the answer "not here"; anything else is no answer.
+  @Test func sessionNotFoundIsNil() async throws {
+    MockURLProtocol.set(status: 404, json: #"{"detail":"Session not found"}"#)
+    #expect(try await makeClient().session(connection, "sid", "work") == nil)
+    MockURLProtocol.set(status: 502)
+    await #expect(throws: RESTError.self) {
+      _ = try await makeClient().session(connection, "sid", "work")
+    }
+  }
+
   /// The profile-scoped list and the legacy list share this row mapping.
   @Test func sessionsDecodesExplicitUnpinnedFlag() async throws {
     MockURLProtocol.set(json: #"{"sessions":[{"id":"sid","pinned":false}]}"#)

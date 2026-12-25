@@ -146,6 +146,11 @@ func isCancellation(_ error: any Error) -> Bool {
 /// Popping Sign in (swipe-back or "Change") removes its stack element, and TCA cancels that
 /// element's effects — that is what abandons an in-flight OAuth attempt; cancellation never
 /// drains the shared token store (`performNativeOAuthLogin`, rule 4).
+///
+/// Settings presents the same steps to add another server (`State(adding:)`): no Welcome, the
+/// Server step is the root (`addingServer`), and Sign in lists the server after the others.
+/// Until then nothing is listed or saved; what a sign-in left in memory when it was given up,
+/// `AppFeature` clears (`State.signInURL`).
 @Reducer
 public struct ConnectionFeature {
   @ObservableState
@@ -160,6 +165,19 @@ public struct ConnectionFeature {
     /// The stored server's host: only a Sign in for that host gets `prefilledToken`, so an
     /// edited address never receives another server's token.
     public var prefilledTokenHost: String?
+    /// The root Server step while another server is being added; `nil` in the onboarding, whose
+    /// Server step is on the stack over Welcome.
+    public var addingServer: ServerStep.State?
+
+    /// The address the Sign in step on the stack signs in to.
+    var signInURL: URL? {
+      path.ids.last.flatMap { path[id: $0, case: \.signIn]?.probe.baseURL }
+    }
+
+    /// Adding a server next to `servers`, the ones the app has.
+    public init(adding servers: [Server]) {
+      self.addingServer = ServerStep.State(addedServers: servers)
+    }
 
     /// A fresh onboarding: Welcome, nothing prefilled (first launch, every logout).
     public init() {}
@@ -178,6 +196,10 @@ public struct ConnectionFeature {
   public enum Action {
     /// Welcome's primary call to action.
     case connectButtonTapped
+    /// The root Server step of adding a server.
+    case addingServer(ServerStep.Action)
+    /// Cancel, on either step of adding a server: closes the sheet.
+    case cancelButtonTapped
     case delegate(Delegate)
     case path(StackActionOf<ConnectionPath>)
 
@@ -187,11 +209,24 @@ public struct ConnectionFeature {
     }
   }
 
+  @Dependency(\.dismiss) var dismiss
+
   public init() {}
 
   public var body: some ReducerOf<Self> {
     Reduce { state, action in
       switch action {
+      case let .addingServer(.delegate(.probeSucceeded(probe))):
+        state.path.removeAll()
+        state.path.append(.signIn(SignInStep.State(probe: probe, isAdding: true)))
+        return .none
+
+      case .addingServer:
+        return .none
+
+      case .cancelButtonTapped:
+        return .run { [dismiss] _ in await dismiss() }
+
       case .connectButtonTapped:
         // Welcome is the root, so this only ever pushes onto an empty stack; a double tap
         // landing before the push animation must not stack a second Server step.
@@ -216,6 +251,9 @@ public struct ConnectionFeature {
       case .path:
         return .none
       }
+    }
+    .ifLet(\.addingServer, action: \.addingServer) {
+      ServerStep()
     }
     .forEach(\.path, action: \.path) {
       ConnectionPath.body

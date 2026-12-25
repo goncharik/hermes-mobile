@@ -13,6 +13,10 @@ public struct ServerID: RawRepresentable, Hashable, Codable, Sendable {
 
   /// The id of a server signed in later.
   public static func new() -> ServerID { ServerID(rawValue: UUID().uuidString.lowercased()) }
+
+  /// The server of a chat only a push named, while more than one server could have it. Never
+  /// stored, and never the id of a listed server.
+  public static let unknown = ServerID(rawValue: "")
 }
 
 /// One entry of the ordered server list (`PreferencesClient.loadServers`). Non-secret: the
@@ -46,6 +50,21 @@ public struct Server: Codable, Equatable, Identifiable, Sendable {
   /// the port and the path literally (a trailing slash does not count).
   public static func isSameAddress(_ lhs: String, _ rhs: String) -> Bool {
     normalizedAddress(lhs) == normalizedAddress(rhs)
+  }
+
+  /// Whether two addresses reach the same agent: scheme, host and port. Stricter than
+  /// `isSameAddress`, it keeps an agent from being added twice: a spelled-out default port and a
+  /// path (which no request uses) make no difference.
+  static func isSameAgent(_ lhs: String, _ rhs: String) -> Bool {
+    guard let lhs = agentAddress(lhs), let rhs = agentAddress(rhs) else { return false }
+    return lhs == rhs
+  }
+
+  private static func agentAddress(_ address: String) -> [String]? {
+    guard let parsed = ServerAddress(address), let scheme = parsed.url.scheme?.lowercased()
+    else { return nil }
+    let port = parsed.url.port ?? (scheme == "https" ? 443 : 80)
+    return [scheme, parsed.host, String(port)]
   }
 
   static func normalizedAddress(_ address: String) -> String {
@@ -95,11 +114,16 @@ public struct ChatID: Hashable, Sendable {
     self.init(serverID: serverID, profile: ProfileKey(profileName), sessionID: sessionID)
   }
 
-  /// The same chat for all we know: equal, or equal but for a profile one side does not know.
+  /// The same chat for all we know: equal, or equal but for a server or a profile one side does
+  /// not know.
   public func matches(_ other: ChatID) -> Bool {
-    serverID == other.serverID && sessionID == other.sessionID
+    sessionID == other.sessionID
+      && (serverID == other.serverID || serverID == .unknown || other.serverID == .unknown)
       && (profile == other.profile || profile == .unknown || other.profile == .unknown)
   }
+
+  /// Its server or its profile is not known.
+  var isVague: Bool { serverID == .unknown || profile == .unknown }
 
   /// This chat under another session id (same server and profile).
   public func with(sessionID: String) -> ChatID {
@@ -178,11 +202,11 @@ public extension Set<ChatID> {
     return exact.isEmpty ? self : Set(map { exact[$0] ?? $0 })
   }
 
-  /// Add a chat, replacing an entry that names it with an unknown profile. An unknown `id`
-  /// is not added next to an exact entry for the same chat.
+  /// Add a chat, replacing the entries that name it with an unknown server or profile. Such an
+  /// `id` itself is not added next to an entry for the same chat.
   mutating func insertMatching(_ id: ChatID) {
-    if id.profile == .unknown, containsMatch(id) { return }
-    remove(id.withUnknownProfile)
+    if id.isVague, containsMatch(id) { return }
+    self = filter { !($0.isVague && $0.matches(id)) }
     insert(id)
   }
 

@@ -817,6 +817,7 @@ struct SessionListFeatureTests {
         if query == "failed" { throw RESTError.unreachable }
         return [Session(id: "result", preview: query)]
       }
+      $0.hermesREST.pushPluginStatus = { @Sendable _ in .unknown }
     }
     await store.send(\.binding.searchQuery, "failed") { $0.searchQuery = "failed" }
     await clock.advance(by: .milliseconds(300))
@@ -834,6 +835,8 @@ struct SessionListFeatureTests {
       $0.loadProblem = nil
     }
     #expect(store.state.serverNotices.isEmpty)
+    // The server answers again, so its push plugin is asked for too.
+    await store.receive(\.pushPluginStatusLoaded)
     await store.finish()
   }
 
@@ -3658,7 +3661,7 @@ struct SessionListFeatureTests {
         if authorization == .authorized || authorization == .provisional {
           // Silent register: `requestAuthorization` resolves without a prompt when already
           // granted, and a granted verdict clears the snooze.
-          await store.receive(\.requestPushAuthorization)
+          await store.receive(\.requestPushAuthorization) { $0.pushToken = .requested }
           await store.finish()
           #expect(prompts.value == 1)
           #expect(prefs.loadPushPromptSnooze() == nil)
@@ -3723,9 +3726,9 @@ struct SessionListFeatureTests {
     }
     await store.receive(\.pushAuthorizationStatusLoaded)
     #expect(prefs.loadPushPromptSnooze() == nil) // snooze cleared once granted
-    await store.receive(\.requestPushAuthorization)
+    await store.receive(\.requestPushAuthorization) { $0.pushToken = .requested }
     push.emit(token: "deadbeef")
-    await store.receive(\.pushTokenReceived)
+    await store.receive(\.pushTokenReceived) { $0.pushToken = .received("deadbeef") }
     await store.receive(\.pushRegistered)
     #expect(registered.value == "deadbeef")
     await store.send(.onDisappear)
@@ -3817,9 +3820,9 @@ struct SessionListFeatureTests {
     await store.send(.pushCardEnableButtonTapped) {
       $0.pushCard = nil
     }
-    await store.receive(\.requestPushAuthorization)
+    await store.receive(\.requestPushAuthorization) { $0.pushToken = .requested }
     push.emit(token: "deadbeef")
-    await store.receive(\.pushTokenReceived)
+    await store.receive(\.pushTokenReceived) { $0.pushToken = .received("deadbeef") }
     await store.receive(\.pushRegistered)
     #expect(registered.value == "deadbeef")
     await store.send(.onDisappear)
@@ -3856,11 +3859,11 @@ struct SessionListFeatureTests {
     await store.send(.pushCardEnableButtonTapped) {
       $0.pushCard = nil
     }
-    await store.receive(\.requestPushAuthorization)
+    await store.receive(\.requestPushAuthorization) { $0.pushToken = .requested }
     await store.finish()
     #expect(prompts.value == 1)
 
-    await store.send(.setupPush)
+    await store.send(.setupPush) { $0.pushToken = .notAsked }
     await store.receive(\.pushPluginStatusLoaded)
     await store.receive(\.pushAuthorizationStatusLoaded) // denied → no card
     #expect(statusReads.value == 2)
@@ -4012,19 +4015,6 @@ struct SessionListFeatureTests {
     #expect(store.state.effectiveTab == .cron)
   }
 
-  /// A child `dismiss()` (Sign out) closes the tab back to Sessions.
-  @Test func settingsChildDismissFallsBackToSessions() async {
-    var initial = SessionListFeature.State(connection: connection, selectedTab: .settings)
-    initial.settings = SettingsFeature.State(connection: connection)
-    let store = TestStore(initialState: initial) { SessionListFeature() }
-
-    await store.send(.settings(.dismiss)) {
-      $0.settings = nil
-      $0.selectedTab = .sessions
-    }
-    #expect(store.state.effectiveTab == .sessions)
-  }
-
   /// An App Intent dismissing the list's presentations does NOT touch the Settings tab: that
   /// nil-out would run in `AppFeature`, outside the list's `ifLet`, orphaning Settings'
   /// effects. (Compact leaves the tab through `AppFeature`'s path rule instead.)
@@ -4081,7 +4071,7 @@ struct SessionListFeatureTests {
     state.pushAvailable = false
     state.syncSettingsSeed()
     #expect(state.settings?.offersSwipeActionPicker == false)
-    #expect(state.settings?.servers[id: .test]?.pushVerdict == false)
+    #expect(state.settings?.servers[id: .test]?.pushAvailable == false)
     #expect(state.settings?.path.first?[case: \.server]?.pushAvailable == false)
 
     // Closed tab: nothing to mirror.
@@ -4220,10 +4210,10 @@ struct SessionListFeatureTests {
     }
 
     // The ready branch requests authorization; granted → observe tokens.
-    await store.send(.requestPushAuthorization)
+    await store.send(.requestPushAuthorization) { $0.pushToken = .requested }
     // APNs delivers a device token.
     push.emit(token: "deadbeef")
-    await store.receive(\.pushTokenReceived)
+    await store.receive(\.pushTokenReceived) { $0.pushToken = .received("deadbeef") }
     await store.receive(\.pushRegistered) {
       $0.pushAvailable = true
     }
@@ -4246,7 +4236,7 @@ struct SessionListFeatureTests {
     }
 
     // Denied → the token stream is never observed, so no registration happens.
-    await store.send(.requestPushAuthorization)
+    await store.send(.requestPushAuthorization) { $0.pushToken = .requested }
     push.emit(token: "deadbeef") // ignored — no consumer
     await store.finish()
     #expect(registered.value == false)
@@ -4266,13 +4256,13 @@ struct SessionListFeatureTests {
       }
     }
 
-    await store.send(.requestPushAuthorization)
+    await store.send(.requestPushAuthorization) { $0.pushToken = .requested }
     push.emit(token: "tok1")
-    await store.receive(\.pushTokenReceived)
+    await store.receive(\.pushTokenReceived) { $0.pushToken = .received("tok1") }
     await store.receive(\.pushRegistered)
     // The OS rotates the token — a second emission re-registers.
     push.emit(token: "tok2")
-    await store.receive(\.pushTokenReceived)
+    await store.receive(\.pushTokenReceived) { $0.pushToken = .received("tok2") }
     await store.receive(\.pushRegistered)
     #expect(tokens.value == ["tok1", "tok2"])
     await store.send(.onDisappear)
@@ -4288,25 +4278,25 @@ struct SessionListFeatureTests {
       $0.hermesREST.registerPush = { @Sendable _, _, _, _ in throw RESTError.notFound }
     }
 
-    await store.send(.requestPushAuthorization)
+    await store.send(.requestPushAuthorization) { $0.pushToken = .requested }
     push.emit(token: "deadbeef")
-    await store.receive(\.pushTokenReceived)
+    await store.receive(\.pushTokenReceived) { $0.pushToken = .received("deadbeef") }
     await store.receive(\.pushRegisterFailed) {
       $0.pushAvailable = false // plugin absent → capability-gated off
     }
     await store.send(.onDisappear)
   }
 
-  @Test func settingsDisconnectDismissesAndBubblesUp() async {
+  @Test func removingTheLastServerClosesSettingsAndBubblesUp() async {
     var initial = SessionListFeature.State(connection: connection, selectedTab: .settings)
     initial.settings = SettingsFeature.State(connection: connection)
     let store = TestStore(initialState: initial) { SessionListFeature() }
 
-    await store.send(.settings(.presented(.delegate(.disconnect)))) {
+    await store.send(.settings(.presented(.delegate(.server(connection, .removeServer))))) {
       $0.settings = nil
       $0.selectedTab = .sessions
     }
-    await store.receive(\.delegate.disconnect)
+    await store.receive(\.delegate.removeServer)
   }
 
   @Test func settingsReconnectTriggersReload() async {

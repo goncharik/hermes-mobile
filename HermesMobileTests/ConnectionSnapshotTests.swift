@@ -155,6 +155,16 @@ final class ConnectionSnapshotTests: SnapshotTestCase {
     assertFailure(.httpError("Bad gateway"), address: "https://agent.example.com")
   }
 
+  /// Adding a server the app already has (#63): refused under the address field.
+  func testServer_alreadyAdded() {
+    assertSnapshot(
+      of: server(
+        "mac-mini.tail4c2e.ts.net", phase: .alreadyAdded("Home"), title: "Add server"
+      ),
+      as: deviceImage(appearance: .light)
+    )
+  }
+
   // MARK: - Sign in step: one per layout row
 
   /// Password available + OAuth available: fields first, the provider under "or".
@@ -338,11 +348,16 @@ final class ConnectionSnapshotTests: SnapshotTestCase {
     .tint(.hermesAccentInk)
   }
 
-  private func server(_ text: String, phase: ServerStep.State.Phase = .idle) -> some View {
+  private func server(
+    _ text: String, phase: ServerStep.State.Phase = .idle, title: String = "Step 1 of 2"
+  ) -> some View {
     var state = ServerStep.State(addressText: text)
     state.phase = phase
     return step(
-      ServerStepView(store: Store(initialState: state) { ServerStep() }, setupGuideButtonTapped: {})
+      ServerStepView(
+        store: Store(initialState: state) { ServerStep() }, title: title,
+        setupGuideButtonTapped: {}
+      )
     )
   }
 

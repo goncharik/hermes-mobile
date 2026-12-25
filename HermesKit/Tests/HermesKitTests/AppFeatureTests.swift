@@ -18,13 +18,12 @@ private func recoveringOnboarding(
   return state
 }
 
-/// The three logout paths `AppFeature` reduces: Settings "disconnect" (its prefs clearing is
-/// `SettingsFeature.clearTokenTapped`), "Quit to start" on the re-auth sheet, and the retry
-/// screen's confirmed "Log Out".
+/// The three ways to a full sign-out `AppFeature` reduces: removing the last server in Settings,
+/// "Quit to start" on the re-auth sheet, and the retry screen's confirmed "Log Out".
 enum LogoutPath: CaseIterable, Sendable {
   case reauthQuit
   case retryScreenLogOut
-  case settingsDisconnect
+  case lastServerRemoved
 }
 
 @MainActor
@@ -558,7 +557,7 @@ struct AppFeatureTests {
     )
 
     for action in [
-      AppFeature.Action.home(.delegate(.disconnect)),
+      AppFeature.Action.home(.delegate(.removeServer(.test))),
       .connectionFailed(.delegate(.logoutConfirmed)),
       .reauth(.presented(.delegate(.quit))),
       .reauth(.presented(.delegate(.reauthenticated(
@@ -884,7 +883,7 @@ struct AppFeatureTests {
     }
     store.exhaustivity = .off
 
-    await store.send(.home(.delegate(.disconnect))) {
+    await store.send(.home(.delegate(.removeServer(.test)))) {
       $0.home = nil
       $0.liveChat = nil
       $0.path = .init()
@@ -901,7 +900,7 @@ struct AppFeatureTests {
     recording.recording = .recording
 
     for action in [
-      AppFeature.Action.home(.delegate(.disconnect)),
+      AppFeature.Action.home(.delegate(.removeServer(.test))),
       .connectionFailed(.delegate(.logoutConfirmed)),
       .reauth(.presented(.delegate(.quit))),
       .reauth(.presented(.delegate(.reauthenticated(
@@ -956,7 +955,7 @@ struct AppFeatureTests {
     }
     store.exhaustivity = .off
 
-    await store.send(.home(.delegate(.disconnect)))
+    await store.send(.home(.delegate(.removeServer(.test))))
     await store.finish()
     #expect(cancelled.value == 0)
     #expect(idleCalls.value.isEmpty)
@@ -974,7 +973,7 @@ struct AppFeatureTests {
     #expect(awake.wantsScreenAwake)
 
     for action in [
-      AppFeature.Action.home(.delegate(.disconnect)),
+      AppFeature.Action.home(.delegate(.removeServer(.test))),
       .connectionFailed(.delegate(.logoutConfirmed)),
       .reauth(.presented(.delegate(.quit))),
       .reauth(.presented(.delegate(.reauthenticated(
@@ -2197,7 +2196,7 @@ struct AppFeatureTests {
     }
     store.exhaustivity = .off
 
-    await store.send(.home(.delegate(.disconnect))) {
+    await store.send(.home(.delegate(.removeServer(.test)))) {
       $0.home = nil
     }
     await store.finish()
@@ -2934,6 +2933,7 @@ struct AppFeatureTests {
       AppFeature()
     } withDependencies: {
       $0.push = push.client
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
@@ -2958,6 +2958,7 @@ struct AppFeatureTests {
       $0.keychain.loadSession = { @Sendable _ in nil }
       $0.preferences.loadServerURL = { nil }
       $0.push = push.client
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
@@ -3098,6 +3099,7 @@ struct AppFeatureTests {
       AppFeature()
     } withDependencies: {
       $0.push = push.client
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
@@ -3507,6 +3509,7 @@ struct AppFeatureTests {
     } withDependencies: {
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
@@ -3541,6 +3544,7 @@ struct AppFeatureTests {
     } withDependencies: {
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
@@ -3579,16 +3583,17 @@ struct AppFeatureTests {
       $0.push = push.client
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
     await store.send(.pushTapped(PushTap(sessionID: "s-one", type: "approval"))) {
-      $0.pendingApprovalSessionIDs = [.pushed("s-one", on: .migrated)]
+      $0.pendingApprovalSessionIDs = [.pushed("s-one", on: .unknown)]
       $0.pendingPushTap = PushTap(sessionID: "s-one", type: "approval")
     }
     await store.send(.pushTapped(PushTap(sessionID: "s-two", type: "approval"))) {
       $0.pendingApprovalSessionIDs = [
-        .pushed("s-one", on: .migrated), .pushed("s-two", on: .migrated),
+        .pushed("s-one", on: .unknown), .pushed("s-two", on: .unknown),
       ]
       // Last-wins: a newer pre-home tap replaces the stash — only one tap replays.
       $0.pendingPushTap = PushTap(sessionID: "s-two", type: "approval")
@@ -3633,6 +3638,7 @@ struct AppFeatureTests {
       AppFeature()
     } withDependencies: {
       $0.push = push.client
+      $0.serversHaveEveryChat()
       $0.hermesREST.setUnread = { _, id, _, profile in
         writes.withValue { $0.append((id, profile)) }
       }
@@ -3655,7 +3661,7 @@ struct AppFeatureTests {
     await store.receive(\.pushTapped)
     await store.receive(\.home.delegate.openSession)
     await store.finish()
-    // The placeholder `Session(id:)` fallback resumed the never-seen session.
+    // The server has the never-seen session, so it was resumed.
     #expect(store.state.liveChat?.storedSessionID == "20260724_cron")
     #expect(store.state.path.last?.sessionKey == "20260724_cron")
     #expect(writes.value.count == 1)
@@ -3672,6 +3678,8 @@ struct AppFeatureTests {
   @Test func coldLaunchTapReplayedAfterManualLogin() async {
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
+    } withDependencies: {
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
@@ -3699,12 +3707,13 @@ struct AppFeatureTests {
       AppFeature()
     } withDependencies: {
       $0.push = push.client
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
     // Dropped approval tap: badged + stashed.
     await store.send(.pushTapped(PushTap(sessionID: "s-approve", type: "approval"))) {
-      $0.pendingApprovalSessionIDs = [.pushed("s-approve", on: .migrated)]
+      $0.pendingApprovalSessionIDs = [.pushed("s-approve", on: .unknown)]
       $0.pendingPushTap = PushTap(sessionID: "s-approve", type: "approval")
     }
     await store.finish()
@@ -3733,6 +3742,8 @@ struct AppFeatureTests {
       initialState: AppFeature.State(home: SessionListFeature.State(connection: connection))
     ) {
       AppFeature()
+    } withDependencies: {
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
@@ -3755,16 +3766,23 @@ struct AppFeatureTests {
     }
   }
 
-  /// A cold-launch replay must open the session under the PERSISTED (last used) profile: the
-  /// replay fires synchronously at home creation, BEFORE the list's rows load — an unscoped
-  /// open would resume in the server's LAUNCH profile, and the "session not found" self-heal
-  /// would recreate the session empty there. `"default"` is threaded the same way (#114).
+  /// A cold-launch replay must open the session under the profile that has it: the replay fires at
+  /// home creation, BEFORE the list's rows load — an unscoped open would resume in the server's
+  /// LAUNCH profile, and the "session not found" self-heal would recreate the session empty there.
+  /// `"default"` is threaded the same way (#114).
   @Test(arguments: ["work", "default"])
-  func coldLaunchReplayResumesUnderPersistedProfile(profile: String) async {
+  func coldLaunchReplayResumesUnderItsProfile(profile: String) async {
     let store = TestStore(initialState: AppFeature.State(autoConnecting: true)) {
       AppFeature()
     } withDependencies: {
-      $0.preferences.loadLastUsedProfile = { _ in profile }
+      $0.preferences.loadLastUsedProfile = { _ in "home" }
+      $0.serversHaveEveryChat()
+      $0.hermesProfiles.list = { @Sendable _ in
+        ["default", "work", "home"].map { Profile(name: $0, isDefault: $0 == "default") }
+      }
+      $0.hermesREST.session = { @Sendable _, id, asked in
+        asked == profile ? Session(id: .test(id, profile: asked)) : nil
+      }
     }
     store.exhaustivity = .off
 
@@ -3780,7 +3798,7 @@ struct AppFeatureTests {
     }
     await store.receive(\.pushTapped)
     await store.receive(\.home.delegate.openSession)
-    // The replayed open threads the persisted profile into the chat, so `session.resume`
+    // The replayed open threads that profile into the chat, so `session.resume`
     // scopes to the right `state.db`.
     #expect(store.state.liveChat?.profileName == profile)
     #expect(store.state.liveChat?.storedSessionID == "cron_job1_20260724")
@@ -3803,6 +3821,7 @@ struct AppFeatureTests {
       $0.keychain.loadSession = { @Sendable _ in nil }
       $0.preferences.loadServerURL = { nil }
       $0.push = client
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
@@ -3821,92 +3840,78 @@ struct AppFeatureTests {
     await store.skipInFlightEffects()
   }
 
-  /// A stash recorded under one server must NOT replay into a login that targets a
-  /// DIFFERENT server — resuming a foreign session id there would trip the resume
-  /// self-heal into creating a spurious empty chat. The stash is dropped and its
-  /// pending-approval badge entry scrubbed. Exhaustive: a stray `.pushTapped` replay
-  /// would fail the send.
-  @Test func stashedTapDroppedWhenLoginTargetsDifferentServer() async {
+  /// A tap stashed under one server, then a sign-in to ANOTHER one, which comes next to it. The
+  /// tap is looked up: the new server doesn't have the chat and the old one can't be asked
+  /// without a sign-in, so no chat opens and the approval stays on the badge.
+  @Test func stashedTapIsLookedUpWhenLoginTargetsDifferentServer() async {
     let push = PushClient.inMemory()
+    let old = Server(id: .other, name: "Old", address: "http://old.tailnet:9119")
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     } withDependencies: {
-      // The URL stored when the tap arrived — the server the push came from.
-      $0.preferences.loadServers = { [Server(id: .other, address: "http://old.tailnet:9119")] }
+      $0.preferences.loadServers = { [old] }
+      $0.serversHaveEveryChat()
+      $0.hermesREST.session = { @Sendable _, _, _ in nil }
       $0.push = push.client
     }
+    store.exhaustivity = .off
 
     await store.send(.pushTapped(PushTap(sessionID: "s-old", type: "approval"))) {
       $0.pendingApprovalSessionIDs = [.pushed("s-old", on: .other)]
       $0.pendingPushTap = PushTap(sessionID: "s-old", type: "approval")
-      $0.pendingPushTapServerID = .other
     }
-    // Log into a DIFFERENT server → no replay; the foreign approval badge is scrubbed.
     await store.send(.onboarding(.delegate(.connected(connection)))) {
-      $0.home = .landing(
-        on: self.connection, besides: Server(id: .other, address: "http://old.tailnet:9119")
-      )
+      $0.home = .landing(on: self.connection, besides: old)
       $0.pendingPushTap = nil
-      $0.pendingPushTapServerID = nil
-      $0.pendingApprovalSessionIDs = []
     }
+    await store.receive(\.pushTapped)
+    await store.receive(\.sessionLookedUp)
+    #expect(
+      store.state.home?.chatLookup
+        == .notFound("Chat not found. Old didn’t answer, so it may be there.")
+    )
+    #expect(store.state.liveChat == nil)
+    #expect(store.state.pendingApprovalSessionIDs == [.pushed("s-old", on: .unknown)])
     await store.finish()
-    #expect(push.badgeCount == 0)
+    #expect(push.badgeCount == 1)
   }
 
-  /// A cross-server drop scrubs EVERY pre-home approval badge entry, not just the
-  /// stashed (last-wins) tap's: an approval tap lands first, then a non-approval tap
-  /// overwrites the stash, and the login targets a DIFFERENT server. The earlier
-  /// approval's badge would otherwise leak for the process lifetime — a foreign session
-  /// never appears in the new server's list, so opening (the only other clear path)
-  /// can never happen. Exhaustive: a stray `.pushTapped` replay would fail the send.
-  @Test func crossServerDropScrubsAllPreHomeApprovalBadges() async {
+  /// An approval of a server that is not in the app when the list lands goes from the badge:
+  /// nothing could ever open it. The tap itself was superseded, so nothing is looked up either.
+  @Test func approvalsOfAServerThatIsGoneLeaveTheBadgeOnLanding() async {
     let push = PushClient.inMemory()
+    let servers = LockIsolated([Server(id: .other, address: "http://old.tailnet:9119")])
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     } withDependencies: {
-      $0.preferences.loadServers = { [Server(id: .other, address: "http://old.tailnet:9119")] }
+      $0.preferences.loadServers = { servers.value }
       $0.push = push.client
     }
+    store.exhaustivity = .off
 
-    await store.send(.pushTapped(PushTap(sessionID: "s-approval", type: "approval"))) {
-      $0.pendingApprovalSessionIDs = [.pushed("s-approval", on: .other)]
-      $0.pendingPushTap = PushTap(sessionID: "s-approval", type: "approval")
-      $0.pendingPushTapServerID = .other
-    }
-    // A later non-approval tap takes over the stash (last-wins); the approval stays badged.
-    await store.send(.pushTapped(PushTap(sessionID: "s-later"))) {
-      $0.pendingPushTap = PushTap(sessionID: "s-later")
-    }
-    // Log into a DIFFERENT server → no replay; the WHOLE foreign badge set is scrubbed.
-    await store.send(.onboarding(.delegate(.connected(connection)))) {
-      $0.home = .landing(
-        on: self.connection, besides: Server(id: .other, address: "http://old.tailnet:9119")
-      )
-      $0.pendingPushTap = nil
-      $0.pendingPushTapServerID = nil
-      $0.pendingApprovalSessionIDs = []
-    }
+    await store.send(.pushTapped(PushTap(sessionID: "s-approval", type: "approval")))
+    await store.send(.launchIntentReceived(.newChat))
+    #expect(store.state.pendingApprovalSessionIDs == [.pushed("s-approval", on: .other)])
+    servers.setValue([Server(id: .test, address: "http://mac.tailnet:9119")])
+    await store.send(.onboarding(.delegate(.connected(connection))))
+    #expect(store.state.pendingApprovalSessionIDs.isEmpty)
     await store.finish()
     #expect(push.badgeCount == 0)
   }
 
   /// The plan's expired-creds flow: auto-connect fails (the server still listed), the user logs
-  /// back into the SAME server — a recorded origin matching the connection replays
-  /// normally. The listed address deliberately differs in scheme/host CASING from the
-  /// connection's (`HTTP://Mac.…` vs `http://mac.…`): a sign-in to a listed address keeps its
-  /// id, so formatting drift can't drop a legitimate tap.
+  /// back into the SAME server and the tap replays normally.
   @Test func stashedTapReplaysWhenLoginTargetsSameServer() async {
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     } withDependencies: {
       $0.preferences.loadServerURL = { "HTTP://Mac.tailnet:9119" }
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
     await store.send(.pushTapped(PushTap(sessionID: "s-same"))) {
       $0.pendingPushTap = PushTap(sessionID: "s-same")
-      $0.pendingPushTapServerID = .test
     }
     await store.send(.onboarding(.delegate(.connected(connection))))
     await store.receive(\.pushTapped)
@@ -3923,7 +3928,6 @@ struct AppFeatureTests {
     let push = PushClient.inMemory()
     var initial = AppFeature.State(home: SessionListFeature.State(connection: connection))
     initial.pendingPushTap = PushTap(sessionID: "s-stale")
-    initial.pendingPushTapServerID = .other
     initial.pendingApprovalSessionIDs = ["s-stale", "s-other"]
     let store = TestStore(initialState: initial) {
       AppFeature()
@@ -3933,9 +3937,8 @@ struct AppFeatureTests {
     store.exhaustivity = .off
     // Simulate the badge those entries had raised, so the reset to zero is observable.
     await push.client.setBadgeCount(2)
-    await store.send(.home(.delegate(.disconnect)))
+    await store.send(.home(.delegate(.removeServer(.test))))
     #expect(store.state.pendingPushTap == nil)
-    #expect(store.state.pendingPushTapServerID == nil)
     #expect(store.state.pendingApprovalSessionIDs.isEmpty)
     await store.finish()
     #expect(push.badgeCount == 0)
@@ -4409,8 +4412,8 @@ struct AppFeatureTests {
     #expect(calls.value == [[], LaunchIntent.quickActions])
   }
 
-  /// Settings → Sign out hides them.
-  @Test func settingsDisconnectHidesQuickActions() async {
+  /// Removing the last server hides them.
+  @Test func removingTheLastServerHidesQuickActions() async {
     let calls = LockIsolated<[[LaunchIntent]]>([])
     let store = TestStore(
       initialState: AppFeature.State(home: SessionListFeature.State(connection: connection))
@@ -4422,7 +4425,7 @@ struct AppFeatureTests {
     }
     store.exhaustivity = .off
 
-    await store.send(.home(.delegate(.disconnect)))
+    await store.send(.home(.delegate(.removeServer(.test))))
     #expect(calls.value == [[]])
   }
 
@@ -4438,7 +4441,7 @@ struct AppFeatureTests {
     }
     store.exhaustivity = .off
 
-    await store.send(.home(.delegate(.disconnect)))
+    await store.send(.home(.delegate(.removeServer(.test))))
     #expect(store.state.pendingLaunchIntent == nil)
 
     var quitting = AppFeature.State(
@@ -4466,6 +4469,7 @@ struct AppFeatureTests {
     } withDependencies: {
       $0.preferences.loadServerURL = { "http://mac.tailnet:9119" }
       $0.push = PushClient.inMemory().client
+      $0.serversHaveEveryChat()
     }
 
     await store.send(.launchIntentReceived(.newChat)) {
@@ -4473,13 +4477,11 @@ struct AppFeatureTests {
     }
     await store.send(.pushTapped(PushTap(sessionID: "s-tap"))) {
       $0.pendingPushTap = PushTap(sessionID: "s-tap")
-      $0.pendingPushTapServerID = .test
       $0.pendingLaunchIntent = nil
     }
     await store.send(.onboarding(.delegate(.connected(connection)))) {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingPushTap = nil
-      $0.pendingPushTapServerID = nil
     }
     // The tap's open is checked below (its stack element id can't match in a receive).
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -4503,7 +4505,6 @@ struct AppFeatureTests {
     await store.send(.pushTapped(PushTap(sessionID: "s-tap", type: "approval"))) {
       $0.pendingApprovalSessionIDs = [.pushed("s-tap", on: .test)]
       $0.pendingPushTap = PushTap(sessionID: "s-tap", type: "approval")
-      $0.pendingPushTapServerID = .test
     }
     await store.send(.launchIntentReceived(.newChat)) {
       $0.pendingLaunchIntent = .newChat
@@ -4513,15 +4514,14 @@ struct AppFeatureTests {
     await store.send(.onboarding(.delegate(.connected(connection)))) {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingLaunchIntent = nil
-      $0.pendingPushTapServerID = nil
       $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "").requestingComposerFocus()
       $0.path = StackState([ChatScreen.State(sessionKey: nil)])
     }
   }
 
-  /// The intent superseding an approval tap keeps the tap's origin, so a login to a DIFFERENT
-  /// server still scrubs the foreign approval badge entry (it could never be viewed there).
-  @Test func preHomeApprovalTapThenIntentScrubsForeignBadgeOnLogin() async {
+  /// An intent supersedes an approval tap, and the login is to ANOTHER server, which comes next to
+  /// the tap's. The approval still waits on the old one, so it stays on the badge.
+  @Test func preHomeApprovalTapThenIntentKeepsTheBadgeOnLogin() async {
     let push = PushClient.inMemory()
     let other = ServerConnection(
       serverID: .other, baseURL: URL(string: "http://other.tailnet:9119")!, auth: .token("tok")
@@ -4536,7 +4536,6 @@ struct AppFeatureTests {
     await store.send(.pushTapped(PushTap(sessionID: "s-tap", type: "approval"))) {
       $0.pendingApprovalSessionIDs = [.pushed("s-tap", on: .test)]
       $0.pendingPushTap = PushTap(sessionID: "s-tap", type: "approval")
-      $0.pendingPushTapServerID = .test
     }
     await store.send(.launchIntentReceived(.newChat)) {
       $0.pendingLaunchIntent = .newChat
@@ -4547,13 +4546,11 @@ struct AppFeatureTests {
         on: other, besides: Server(id: .test, address: "http://mac.tailnet:9119")
       )
       $0.pendingLaunchIntent = nil
-      $0.pendingPushTapServerID = nil
-      $0.pendingApprovalSessionIDs = []
       $0.liveChat = ChatFeature.State(connection: other, profileName: nil, composerText: "").requestingComposerFocus()
       $0.path = StackState([ChatScreen.State(sessionKey: nil)])
     }
     await store.finish()
-    #expect(push.badgeCount == 0)
+    #expect(push.badgeCount == 1)
   }
 
   // MARK: Launch connection-failed screen (#62)
@@ -4947,18 +4944,17 @@ struct AppFeatureTests {
       connectionFailed: ConnectionFailedFeature.State(connection: connection, reason: .unreachable)
     )
     initial.pendingPushTap = PushTap(sessionID: "s-cold")
-    // Stamp the origin the way the real cold-launch stash does — without it the replay takes
-    // the "unknown origin, replay unverified" path and the cross-server guard is never
-    // exercised.
-    initial.pendingPushTapServerID = connection.serverID
-    let store = TestStore(initialState: initial) { AppFeature() }
+    let store = TestStore(initialState: initial) {
+      AppFeature()
+    } withDependencies: {
+      $0.serversHaveEveryChat()
+    }
     store.exhaustivity = .off
 
     await store.send(.connectionFailed(.delegate(.connected(connection)))) {
       $0.connectionFailed = nil
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingPushTap = nil
-      $0.pendingPushTapServerID = nil
     }
     await store.receive(\.pushTapped)
     await store.receive(\.home.delegate.openSession)
@@ -5012,7 +5008,6 @@ struct AppFeatureTests {
       connectionFailed: ConnectionFailedFeature.State(connection: connection, reason: .offline)
     )
     initial.pendingPushTap = PushTap(sessionID: "s-stale")
-    initial.pendingPushTapServerID = connection.serverID
     initial.pendingApprovalSessionIDs = ["s-stale"]
     let store = TestStore(initialState: initial) {
       AppFeature()
@@ -5030,7 +5025,6 @@ struct AppFeatureTests {
       $0.connectionFailed = nil
       $0.onboarding = .init() // fresh — there is no session left to repair
       $0.pendingPushTap = nil
-      $0.pendingPushTapServerID = nil
       $0.pendingApprovalSessionIDs = []
     }
     await store.finish()
@@ -5653,7 +5647,10 @@ struct AppFeatureTests {
       AppFeature()
     } withDependencies: {
       $0.chatSnapshot = .inMemory()
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.push = PushClient.inMemory().client
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
@@ -5663,35 +5660,37 @@ struct AppFeatureTests {
     }
     await store.receive(\.pushTapped)
     await store.receive(\.home.delegate.openSession)
-    await store.finish()
+    await store.receive(\.fillLiveChat)
+    await store.skipInFlightEffects()
     #expect(store.state.liveChat?.storedSessionID == "s-tap")
     #expect(store.state.liveChat?.isUnpromptedNewChat == false)
     #expect(store.state.path.isEmpty)
   }
 
-  /// …and when the stash is DROPPED instead (it belongs to another server), nothing replays,
-  /// so the landing must still seat the detail column — regular never shows a blank detail.
-  @Test func homeAppearingInRegularWithForeignStashedTapStillSeatsTheDetail() async {
+  /// …and while the servers are asked for the tapped chat, or when none has it, the detail column
+  /// must still be seated — regular never shows a blank detail.
+  @Test func homeAppearingInRegularWithAnUnknownStashedTapStillSeatsTheDetail() async {
     let store = TestStore(initialState: AppFeature.State(layout: .regular)) {
       AppFeature()
     } withDependencies: {
-      $0.preferences.loadServers = { [Server(id: .other, address: "http://old.tailnet:9119")] }
+      $0.serversHaveEveryChat()
+      $0.hermesREST.session = { @Sendable _, _, _ in nil }
       $0.push = PushClient.inMemory().client
     }
+    store.exhaustivity = .off
 
-    await store.send(.pushTapped(PushTap(sessionID: "s-foreign"))) {
-      $0.pendingPushTap = PushTap(sessionID: "s-foreign")
-      $0.pendingPushTapServerID = .other
-    }
-    await store.send(.autoConnectSucceeded(connection)) {
-      $0.home = .landing(
-        on: self.connection, besides: Server(id: .other, address: "http://old.tailnet:9119")
-      )
-      $0.pendingPushTap = nil
-      $0.pendingPushTapServerID = nil
-      $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
+    await store.send(.pushTapped(PushTap(sessionID: "s-unknown")))
+    await store.send(.autoConnectSucceeded(connection))
+    await store.receive(\.pushTapped) {
+      $0.home?.chatLookup = .looking
       $0.slotGeneration = 1
     }
+    #expect(store.state.liveChat?.isPristineNewChat == true)
+    await store.receive(\.sessionLookedUp)
+    #expect(
+      store.state.home?.chatLookup == .notFound("Chat not found. It may have been deleted.")
+    )
+    #expect(store.state.liveChat?.isPristineNewChat == true)
     #expect(store.state.path.isEmpty)
   }
 
@@ -6564,6 +6563,7 @@ struct AppFeatureTests {
       $0.chatSnapshot = .inMemory()
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
@@ -6625,6 +6625,10 @@ struct AppFeatureTests {
   @Test func coldLaunchTapReplayedAfterManualLoginInRegularFillsSlotWithEmptyPath() async {
     let store = TestStore(initialState: AppFeature.State(layout: .regular)) {
       AppFeature()
+    } withDependencies: {
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
@@ -6639,7 +6643,8 @@ struct AppFeatureTests {
     }
     await store.receive(\.pushTapped)
     await store.receive(\.home.delegate.openSession)
-    await store.finish()
+    await store.receive(\.fillLiveChat)
+    await store.skipInFlightEffects()
     #expect(store.state.liveChat?.storedSessionID == "s-manual")
     #expect(store.state.liveChat?.isUnpromptedNewChat == false)
     #expect(store.state.path.isEmpty)
@@ -6655,11 +6660,14 @@ struct AppFeatureTests {
       AppFeature()
     } withDependencies: {
       $0.push = push.client
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
     await store.send(.pushTapped(PushTap(sessionID: "s-approve", type: "approval"))) {
-      $0.pendingApprovalSessionIDs = [.pushed("s-approve", on: .migrated)]
+      $0.pendingApprovalSessionIDs = [.pushed("s-approve", on: .unknown)]
       $0.pendingPushTap = PushTap(sessionID: "s-approve", type: "approval")
     }
     await store.finish()
@@ -6674,7 +6682,8 @@ struct AppFeatureTests {
     await store.receive(\.home.delegate.openSession) {
       $0.pendingApprovalSessionIDs = []
     }
-    await store.finish()
+    await store.receive(\.fillLiveChat)
+    await store.skipInFlightEffects()
     #expect(push.badgeCount == 0)
     #expect(store.state.liveChat?.expectsPendingApproval == true)
     #expect(store.state.liveChat?.storedSessionID == "s-approve")
@@ -6810,7 +6819,7 @@ struct AppFeatureTests {
       $0.push = PushClient.inMemory().client
     }
 
-    await store.send(.home(.delegate(.disconnect))) {
+    await store.send(.home(.delegate(.removeServer(.test)))) {
       $0.home = nil
       $0.liveChat = nil
       $0.path = .init()
@@ -7435,7 +7444,7 @@ struct AppFeatureTests {
 
     var initial = AppFeature.State(onboarding: finishedFlow)
     switch logout {
-    case .settingsDisconnect:
+    case .lastServerRemoved:
       initial.home = SessionListFeature.State(connection: connection)
     case .reauthQuit:
       initial.home = SessionListFeature.State(connection: connection)
@@ -7451,7 +7460,7 @@ struct AppFeatureTests {
     store.exhaustivity = .off(showSkippedAssertions: false)
 
     let action: AppFeature.Action = switch logout {
-    case .settingsDisconnect: .home(.delegate(.disconnect))
+    case .lastServerRemoved: .home(.delegate(.removeServer(.test)))
     case .reauthQuit: .reauth(.presented(.delegate(.quit)))
     case .retryScreenLogOut: .connectionFailed(.delegate(.logoutConfirmed))
     }
@@ -7589,7 +7598,7 @@ struct AppFeatureTests {
     // `SettingsFeature` before delegating. The bearer teardown must be identical across all
     // three regardless.
     for (action, deletesKeychainSession) in [
-      (AppFeature.Action.home(.delegate(.disconnect)), false),
+      (AppFeature.Action.home(.delegate(.removeServer(.test))), false),
       (.connectionFailed(.delegate(.logoutConfirmed)), true),
       (.reauth(.presented(.delegate(.quit))), true),
     ] {
@@ -7780,7 +7789,7 @@ struct AppFeatureTests {
       }
       store.exhaustivity = .off
 
-      await store.send(.home(.delegate(.disconnect))) { $0.home = nil }
+      await store.send(.home(.delegate(.removeServer(.test)))) { $0.home = nil }
       await store.finish()
       #expect(logouts.value == 0, "\(logoutConnection.auth) must not post /auth/logout")
     }

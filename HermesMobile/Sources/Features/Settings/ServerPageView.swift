@@ -3,7 +3,7 @@ import HermesKit
 import SwiftUI
 
 /// Settings → Servers → one server: name, sign-in, agent and its updater, profiles, push
-/// plugin. Pushed by `SettingsView`'s stack. All behavior lives in `ServerPageFeature`.
+/// plugin, Remove server. Pushed by `SettingsView`'s stack. All behavior lives in `ServerPageFeature`.
 struct ServerPageView: View {
   @Bindable var store: StoreOf<ServerPageFeature>
   /// Presentation-only: the "how push works / install the plugin" info sheet.
@@ -15,6 +15,7 @@ struct ServerPageView: View {
       signInSection
       if store.profilesSupported { profilesSection }
       notificationsSection
+      removeSection
     }
     .navigationTitle(store.info.server.displayName)
     .navigationBarTitleDisplayMode(.inline)
@@ -263,6 +264,16 @@ struct ServerPageView: View {
     case .failed:
       Label("Couldn't send test notification", systemImage: "exclamationmark.triangle")
         .foregroundStyle(.orange).font(.footnote)
+    }
+  }
+
+  // MARK: Remove
+
+  private var removeSection: some View {
+    Section {
+      Button("Remove server", role: .destructive) { store.send(.removeServerTapped) }
+    } footer: {
+      Text("Signs you out and removes this server from the app. Its chats stay on the server.")
     }
   }
 

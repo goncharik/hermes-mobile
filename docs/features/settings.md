@@ -5,7 +5,7 @@ history: `docs/plans/completed/` (settings overhaul + app icons).
 
 ## Shape: one Form and a stack
 
-Settings is ONE `Form` on the home screen's Settings TAB, in six groups. It keeps the device-wide
+Settings is ONE `Form` on the home screen's Settings TAB, in five groups. It keeps the device-wide
 rows; everything about one server is on that server's page. Inline groups have no child reducers;
 the server rows and three others push a sub-screen, through a TCA stack:
 
@@ -96,14 +96,24 @@ must outlive it does not run there (profiles and the update, below).
   the page's server. It shows on the running server's page and on that of any other server with a
   stored sign-in (`SettingsServer.canAskAgent`).
 
+- **Remove server.** The last section, on every page. The confirmation (`ConfirmationDialogState`
+  shown with `.bottomActionSheet`) says what goes, and for the last server that everything does. The
+  outcome goes up as `.removeServer`; `AppFeature.removeServer` does the work
+  (`docs/features/servers.md`, "Removing a server"). Settings stays open without the page, except
+  after the last server, where the app returns to Welcome. This is the only way to sign out of a
+  server.
+
 What the rest of the app must follow goes up as `SettingsFeature`'s `.server(connection, delegate)`,
 the connection being the page's; `SessionListFeature.reduceServerPage` decides by
 `isOwnServer`.
 
-## The six groups and their gates
+## The five groups and their gates
 
 1. **Servers.** One button per server in list order: its name, or its address without one, and
-   under it the status of a server with a problem. It pushes that server's page.
+   under it the status of a server with a problem. It pushes that server's page. "Add server" ends
+   the section: it opens `ConnectionFeature` in a sheet (`State.addServer`;
+   `docs/features/servers.md`, "Adding a server"). On success the sheet closes and the new row is
+   there.
 2. **App.** "App Icon" (value `selectedAppIconLabel`, plus a small thumbnail of
    `selectedAppIconOption`'s preview) pushes the picker. "Default swipe
    action" shows while any added server can delete sessions (`offersSwipeActionPicker`;
@@ -129,10 +139,8 @@ the connection being the page's; `SessionListFeature.reduceServerPage` decides b
 5. **About.** `versionLabel` (`"Version 1.0 (79)"`); GitHub repository; Hermes Agent; Privacy
    policy (`FeedbackLinks.privacyPolicy`, the repo's `PRIVACY.md` on GitHub);
    Acknowledgements and Diagnostics push. The Diagnostics row shows no entry count.
-6. **Sign out.** A destructive button sending the same `clearTokenTapped`, with the same
-   name and the same clear list (logout clears every prefs entry, including
-   `clearLiveActivityPrefs()`, which resets both Live Activity toggles to on) plus
-   `debugLog.clear()`. It never calls `appIcon.set`: the icon survives logout.
+
+There is no Sign out row: Remove server on a server's page took its place.
 
 External rows (`ExternalLinkRow`) are `Link`s with a trailing `arrow.up.right`.
 
@@ -241,8 +249,8 @@ a version that lands after the push is forwarded into the open screen. Build fac
 `bundleInfo.info()` at copy time. It owns the live gateway log: `.task` subscribes to
 `debugLog.stream()` (cancellable `logStream`); popping the screen ends it, because the stack
 cancels a removed element's effects (no `.onDisappear` action, which would reach a missing
-element). The log streams only while the screen is pushed. Every logout path clears it
-(`debugLog.clear()`: Settings → Sign out, the retry screen's Log Out, re-auth's "Quit to
+element). The log streams only while the screen is pushed. Every full sign-out clears it
+(`debugLog.clear()`: removing the last server, the retry screen's Log Out, re-auth's "Quit to
 start"), so a report never mixes in a previous server's events. A re-auth that signs back in
 (same or different user, same server) keeps it.
 
@@ -286,13 +294,14 @@ the license text) and takes no store.
 - HermesKit: `AppIconCatalogTests`, `AcknowledgementTests`, `FeedbackLinksTests`, `BundleInfoClientTests`,
   `AuthSessionTests` (labels), `DiagnosticsReportTests`, `AppIconPickerFeatureTests`,
   `DiagnosticsFeatureTests`, `ServerPageFeatureTests` (the Servers rows, the page, two servers side
-  by side), `SettingsFeatureTests` (seeding, pushes, gates, sign out never
-  touching the icon, the Live Activity toggles and the iOS-permission read),
+  by side), `SettingsFeatureTests` (seeding, pushes, gates, the Live Activity toggles and the
+  iOS-permission read), `ServerManagementTests` (Add server, Remove server, the last server never
+  touching the icon),
   `SessionListFeatureTests` (Live Activity seeding, delegate forwarding),
   `AgentUpdateTests` (the updater; see `agent-update.md`).
 - Snapshots: `SettingsSnapshotTests` (the Servers section, a server's page per regime and per
   plugin state at `pageHeight`, unloaded, Acknowledgements,
   the Live Activity rows with titles off, off, and disabled by iOS;
-  whole-Form fixtures at `deviceImage(height: formHeight)`, 1 800 pt, so Feedback, About and
-  Sign out are in frame), `AppIconPickerSnapshotTests`,
+  whole-Form fixtures at `deviceImage(height: formHeight)`, 1 800 pt, so Feedback and About are in
+  frame), `AppIconPickerSnapshotTests`,
   `DiagnosticsSnapshotTests`.

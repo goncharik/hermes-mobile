@@ -15,20 +15,27 @@ import Foundation
 /// - **OAuth** — the shared native PKCE leg (`performNativeOAuthLogin`, #19), then save the
 ///   server URL. Popping this step (swipe-back or Change) cancels the attempt with the
 ///   element's effects; cancellation never drains the shared token store.
+///
+/// The server is listed, and a token or cookie sign-in saved, only as the success arrives here:
+/// the success of a popped step never does, so an abandoned sign-in lists and saves nothing.
 @Reducer
 public struct SignInStep {
   @ObservableState
   public struct State: Equatable {
     /// "Other ways to sign in" — reveals the token field under the two non-token layouts.
     public var isShowingOtherWays = false
+    /// The server is added next to others (Settings): it is listed last, and the app goes on with
+    /// the one it runs.
+    let isAdding: Bool
     public var password = ""
     public let probe: ServerProbe
     public var status: Status = .idle
     public var token: String
     public var username = ""
 
-    public init(probe: ServerProbe, prefilledToken: String? = nil) {
+    public init(probe: ServerProbe, prefilledToken: String? = nil, isAdding: Bool = false) {
       self.probe = probe
+      self.isAdding = isAdding
       self.token = prefilledToken ?? ""
     }
 
@@ -182,7 +189,8 @@ public struct SignInStep {
         return .none
 
       case let .oauthLoginResponse(.success(connection)):
-        return .send(.delegate(.connected(connection)))
+        // The login leg saved the bearer pair already.
+        return connect(connection, state)
 
       case let .oauthLoginResponse(.failure(error)):
         switch error {
@@ -204,14 +212,12 @@ public struct SignInStep {
         // Positive evidence only: a provider this step doesn't offer never starts a sign-in.
         guard state.oauthProviders.contains(provider) else { return .none }
         state.status = .validating(.oauth)
-        // Native PKCE path (#19) — the shared login leg, plus this step's own tail: the
-        // server URL is saved only once a sign-in actually succeeded.
+        // Native PKCE path (#19) — the shared login leg.
         let url = state.probe.baseURL
         let providerName = provider.name
         return .run { [bearerTokens, keychain, oauthLogin, preferences, rest] send in
-          let serverID = preferences.serverID(forAddress: url.absoluteString)
           let outcome = await performNativeOAuthLogin(
-            serverID: serverID,
+            serverID: preferences.serverID(forAddress: url.absoluteString),
             baseURL: url,
             provider: providerName,
             rest: rest,
@@ -219,16 +225,10 @@ public struct SignInStep {
             oauthLogin: oauthLogin,
             bearerTokens: bearerTokens
           )
-          switch outcome {
-          case let .success(success):
-            preferences.putServerFirst(serverID, address: url.absoluteString)
-            await send(.oauthLoginResponse(.success(success.connection)))
-          case let .failure(error):
-            await send(.oauthLoginResponse(.failure(error)))
-          }
+          await send(.oauthLoginResponse(outcome.map(\.connection)))
         }
         // ONE attempt at a time, and only ever the current one: this effect outlives the
-        // browser sheet by minutes, and its tail persists credentials and connects. A second
+        // browser sheet by minutes, and it ends by saving credentials and connecting. A second
         // provider tap supersedes the first (`cancelInFlight`); popping the step cancels it.
         .cancellable(id: CancelID.oauthLogin, cancelInFlight: true)
 
@@ -237,7 +237,8 @@ public struct SignInStep {
         return .none
 
       case let .passwordLoginResponse(.success(connection)):
-        return .send(.delegate(.connected(connection)))
+        try? keychain.saveSession(connection.serverID, connection.auth)
+        return connect(connection, state)
 
       case let .passwordLoginResponse(.failure(error)):
         switch error {
@@ -250,8 +251,8 @@ public struct SignInStep {
         return .none
 
       case .passwordSignInButtonTapped:
-        // Password path: log in for cookies, validate them with one authenticated call,
-        // then persist the cookie session + server URL and signal the parent.
+        // Password path: log in for cookies, validate them with one authenticated call. The
+        // success persists the cookie session + server URL and signals the parent.
         guard state.canSignInWithPassword else { return .none }
         state.status = .validating(.password)
         let url = state.probe.baseURL
@@ -267,9 +268,16 @@ public struct SignInStep {
             return
           }
           // Activate the captured cookies into the server's jar BEFORE the validating call —
-          // otherwise the live REST transport reads an empty jar and 401s.
+          // otherwise the live REST transport reads an empty jar and 401s. On the main actor,
+          // where a step is popped: an abandoned sign-in must not fill the jar after
+          // `AppFeature` emptied it.
           let serverID = preferences.serverID(forAddress: url.absoluteString)
-          keychain.activateCookieSession(serverID, cookieSession)
+          let isAbandoned = await MainActor.run {
+            guard !Task.isCancelled else { return true }
+            keychain.activateCookieSession(serverID, cookieSession)
+            return false
+          }
+          guard !isAbandoned else { return }
           let connection = ServerConnection(
             serverID: serverID, baseURL: url, auth: .cookie(cookieSession)
           )
@@ -279,22 +287,17 @@ public struct SignInStep {
             await send(.passwordLoginResponse(.failure(asRESTError(error))))
             return
           }
-          // Popped (Sign in abandoned) while validating: the success would be dropped, so
-          // nothing may land on disk either.
-          guard !Task.isCancelled else { return }
-          try? keychain.saveSession(serverID, .cookie(cookieSession))
-          preferences.putServerFirst(serverID, address: url.absoluteString)
           await send(.passwordLoginResponse(.success(connection)))
         }
 
       case .tokenSignInButtonTapped:
         // Token path — byte-identical to the legacy one: validate with one authenticated
-        // call, then persist the token + server URL and signal the parent.
+        // call. The success persists the token + server URL and signals the parent.
         guard state.canSignInWithToken else { return .none }
         state.status = .validating(.token)
         let url = state.probe.baseURL
         let session = AuthSession.token(state.token)
-        return .run { [keychain, preferences, rest] send in
+        return .run { [preferences, rest] send in
           let connection = ServerConnection(
             serverID: preferences.serverID(forAddress: url.absoluteString), baseURL: url,
             auth: session
@@ -305,14 +308,12 @@ public struct SignInStep {
             await send(.tokenValidationResponse(.failure(asRESTError(error))))
             return
           }
-          guard !Task.isCancelled else { return }  // popped: see the password path
-          try? keychain.saveSession(connection.serverID, session)
-          preferences.putServerFirst(connection.serverID, address: url.absoluteString)
           await send(.tokenValidationResponse(.success(connection)))
         }
 
       case let .tokenValidationResponse(.success(connection)):
-        return .send(.delegate(.connected(connection)))
+        try? keychain.saveSession(connection.serverID, connection.auth)
+        return connect(connection, state)
 
       case let .tokenValidationResponse(.failure(error)):
         switch error {
@@ -322,5 +323,16 @@ public struct SignInStep {
         return .none
       }
     }
+  }
+
+  /// The sign-in worked: list the server, and tell the parent.
+  private func connect(_ connection: ServerConnection, _ state: State) -> Effect<Action> {
+    let address = connection.baseURL.absoluteString
+    if state.isAdding {
+      preferences.appendServer(connection.serverID, address: address)
+    } else {
+      preferences.putServerFirst(connection.serverID, address: address)
+    }
+    return .send(.delegate(.connected(connection)))
   }
 }

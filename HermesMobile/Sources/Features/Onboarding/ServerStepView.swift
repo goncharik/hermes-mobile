@@ -7,6 +7,7 @@ import SwiftUI
 /// `ServerStep.State.status(of:)`, and a failure renders as a `ProbeFailureCard`.
 struct ServerStepView: View {
   @Bindable var store: StoreOf<ServerStep>
+  var title = "Step 1 of 2"
   let setupGuideButtonTapped: () -> Void
 
   @FocusState private var isAddressFocused: Bool
@@ -26,13 +27,14 @@ struct ServerStepView: View {
           subtitle: "Enter the address you use to open the Hermes dashboard."
         )
         addressField
-        if store.phase == .idle {
+        switch store.phase {
+        case .alreadyAdded, .idle:
           examples
-        } else {
+        case let .failed(failed):
           checklist
-        }
-        if case let .failed(failed) = store.phase {
           ProbeFailureCard(failed: failed, setupGuideButtonTapped: setupGuideButtonTapped)
+        case .probing:
+          checklist
         }
       }
     } footer: {
@@ -45,14 +47,14 @@ struct ServerStepView: View {
       Button("Where do I find the address?", action: setupGuideButtonTapped)
         .onboardingPlainButton()
     }
-    .navigationTitle("Step 1 of 2")
+    .navigationTitle(title)
     .navigationBarTitleDisplayMode(.inline)
     .onAppear { store.send(.onAppear) }
   }
 
   private var continueTitle: String {
     switch store.phase {
-    case .idle: "Continue"
+    case .alreadyAdded, .idle: "Continue"
     case .probing: "Checking…"
     case .failed: "Try again"
     }
@@ -72,7 +74,9 @@ struct ServerStepView: View {
         .foregroundStyle(.secondary)
         .accessibilityHidden(true)
 
-      OnboardingFieldGroup(hasError: store.showsInvalidAddressHint) {
+      OnboardingFieldGroup(
+        hasError: store.showsInvalidAddressHint || store.alreadyAddedMessage != nil
+      ) {
         HStack(spacing: 8) {
           TextField("mac-mini.tail4c2e.ts.net", text: $store.addressText)
             .keyboardType(.URL)
@@ -109,6 +113,11 @@ struct ServerStepView: View {
       Text("That doesn’t look like an address yet.")
         .font(.footnote)
         .foregroundStyle(.red)
+    } else if let message = store.alreadyAddedMessage {
+      Text(verbatim: message)
+        .font(.footnote)
+        .foregroundStyle(.red)
+        .fixedSize(horizontal: false, vertical: true)
     } else if let address = store.address {
       Group {
         if address.candidates.count > 1 {

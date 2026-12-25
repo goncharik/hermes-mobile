@@ -640,7 +640,7 @@ struct ChatMenuArchiveDeleteTests {
     await store.send(.liveChat(.deleteButtonTapped))
     await store.send(.liveChat(.confirmationDialog(.presented(.confirmDelete))))
     await store.receive(\.liveChat.delegate.removeSession)
-    await store.send(.home(.delegate(.disconnect)))
+    await store.send(.home(.delegate(.removeServer(.test))))
     // Sign in again (same server here — the worst case for a stale verdict).
     await store.send(.onboarding(.delegate(.connected(connection))))
     release.yield()

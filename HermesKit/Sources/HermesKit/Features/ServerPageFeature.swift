@@ -32,8 +32,8 @@ public struct SettingsServer: Equatable, Identifiable, Sendable {
   public var agentVersion: String?
   /// Whether the agent has `DELETE /api/sessions/{id}`: the session list's verdict.
   public var deleteSupported: Bool
-  /// The session list's verdict on the push plugin; `nil` for a server the app does not run.
-  public var pushVerdict: Bool?
+  /// Whether this server can send pushes: the session list's verdict, on until it is known.
+  public var pushAvailable: Bool
   /// The Keychain did not answer for this server. Retried, never read as a sign-out.
   var signInUnreadable = false
 
@@ -46,7 +46,7 @@ public struct SettingsServer: Equatable, Identifiable, Sendable {
   public init(
     server: Server, connection: ServerConnection, isRunning: Bool = true,
     problem: ServerProblem? = nil, agentVersion: String? = nil, deleteSupported: Bool = true,
-    pushVerdict: Bool? = nil
+    pushAvailable: Bool = true
   ) {
     self.server = server
     self.connection = connection
@@ -54,7 +54,7 @@ public struct SettingsServer: Equatable, Identifiable, Sendable {
     self.problem = problem
     self.agentVersion = agentVersion
     self.deleteSupported = deleteSupported
-    self.pushVerdict = pushVerdict
+    self.pushAvailable = pushAvailable
   }
 
   /// Read the stored sign-in of a server the app does not run; the running one brings its own.
@@ -243,9 +243,9 @@ public struct ServerPageFeature {
         && token != info.connection.token
     }
 
-    /// Whether this server can send pushes. The session list's verdict wins: it also knows a
-    /// plugin that is installed but not loaded yet.
-    public var pushAvailable: Bool { info.pushVerdict ?? (pushPlugin?.status != .notReady) }
+    /// Whether this server can send pushes: the session list's verdict. It also knows a plugin
+    /// that is installed but not loaded yet, so `pushPlugin` never overrides it.
+    public var pushAvailable: Bool { info.pushAvailable }
 
     /// The installed plugin is behind `PushSetup.minimumPluginVersion` AND the agent can pull
     /// it in place → offer the one-tap update.
@@ -321,12 +321,15 @@ public struct ServerPageFeature {
     case confirmRenameProfile
     case cancelRenameProfile
     case deleteProfileTapped(name: String)
+    /// "Remove server", the last row: ask first.
+    case removeServerTapped
     case confirmationDialog(PresentationAction<Dialog>)
     case delegate(Delegate)
 
     @CasePathable
     public enum Dialog: Equatable, Sendable {
       case confirmDeleteProfile(name: String)
+      case confirmRemoveServer
     }
 
     /// Result of the in-app plugin update, flattened to an `Equatable` shape (the failure
@@ -355,6 +358,9 @@ public struct ServerPageFeature {
       /// can't lose the reply (the drafts move only on it).
       case renameProfile(name: String, newName: String)
       case deleteProfile(name: String)
+      /// Sign out of this server and clear its data, confirmed. `AppFeature` does it, and the
+      /// page goes with the server.
+      case removeServer
     }
   }
 
@@ -492,7 +498,7 @@ public struct ServerPageFeature {
         return .run { [rest, push, preferences, clock, connection = state.info.connection] send in
           guard await ensurePushRegistered(
             rest: rest, push: push, preferences: preferences,
-            connection: connection, clock: clock
+            connections: [connection], clock: clock
           ) else {
             await send(.testPushResult(false))
             return
@@ -577,6 +583,18 @@ public struct ServerPageFeature {
         state.profilesError = nil
         return .send(.delegate(.deleteProfile(name: name)))
 
+      // MARK: Remove server
+
+      case .removeServerTapped:
+        state.confirmationDialog = .removeServer(
+          state.info.server.shortName, isLast: !state.hasOtherServers,
+          confirm: .confirmRemoveServer
+        )
+        return .none
+
+      case .confirmationDialog(.presented(.confirmRemoveServer)):
+        return .send(.delegate(.removeServer))
+
       case .confirmationDialog:
         return .none
 
@@ -659,6 +677,26 @@ extension ConfirmationDialogState {
       }
     } message: {
       TextState("This permanently deletes the profile and its sessions on the server.")
+    }
+  }
+
+  /// Removing a server from the phone, on its page in Settings. The last one is the sign-out.
+  static func removeServer(_ name: String, isLast: Bool, confirm action: Action) -> Self {
+    ConfirmationDialogState {
+      TextState("Remove \(name)?")
+    } actions: {
+      ButtonState(role: .destructive, action: action) {
+        TextState("Remove")
+      }
+      ButtonState(role: .cancel) {
+        TextState("Cancel")
+      }
+    } message: {
+      TextState(
+        "You’ll be signed out, and its pins and unsent drafts on this phone are deleted. "
+          + "The chats stay on the server."
+          + (isLast ? " It’s your only server, so the app starts over." : "")
+      )
     }
   }
 }

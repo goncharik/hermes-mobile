@@ -10,6 +10,7 @@ import SwiftUI
 /// and no imitation of a vendor's own sign-in button (App Store guideline 5.2.1).
 struct SignInStepView: View {
   @Bindable var store: StoreOf<SignInStep>
+  var title = "Step 2 of 2"
 
   var body: some View {
     Group {
@@ -30,7 +31,7 @@ struct SignInStepView: View {
         }
       }
     }
-    .navigationTitle("Step 2 of 2")
+    .navigationTitle(title)
     .navigationBarTitleDisplayMode(.inline)
   }
 

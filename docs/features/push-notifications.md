@@ -22,8 +22,13 @@ Push notifications span THREE artifacts but only the iOS app lives in this repo:
 
 ## Conventions
 
-- **Capability-gate** — the toggle/controls hide when `POST /api/plugins/hermes-push/register`
-  404s → `pushAvailable = false` (mirrors attach/profiles).
+- **The phone registers with every added server** (#63), each with its own plugin, and again on each
+  when its device token changes. There is one token and one iOS permission; the probe, the register
+  request and `pushAvailable` are per server (`ListServer`). A server added or signed in later
+  registers then. Removing a server unregisters only there. The gateway, the plugin and the push text
+  know nothing of this.
+- **Capability-gate, per server** — `POST /api/plugins/hermes-push/register` 404s → that server's
+  `pushAvailable = false` (mirrors attach/profiles). It takes nothing from the other servers.
 - **Generic-body privacy rule** — NO message content/args/reasoning/command ever goes in a push;
   only a generic title/body + `session_id` transit the gateway (content is fetched in-app over
   the private net).
@@ -36,6 +41,8 @@ Push notifications span THREE artifacts but only the iOS app lives in this repo:
   appearance and never at first launch. On appearance `setupPush` probes the plugin and reads
   the permission without prompting: already granted → silent register; never asked → the
   "Turn on" card; plugin missing → the "Ask my agent to install it" card; denied → nothing.
+  With several servers the "Turn on" card goes first, and the install card names the first server
+  that lacks the plugin.
   Both cards share the one Fibonacci snooze. `PushSetupGuideView` is now reached only from
   Settings. Full matrix: `docs/features/onboarding.md` → "After sign-in: the push card".
 - **`PushClient` is iOS-only-guarded** like `AudioRecorderClient` (`#if canImport(UIKit)`;
@@ -90,67 +97,41 @@ A launch-from-push tap is dropped at two independent points unless both are cove
   unchanged)
   and re-sent as `.pushTapped` when `home` is created (`.autoConnectSucceeded` AND the
   manual-login `.onboarding(.delegate(.connected))`) — always replay through the one #32 routing
-  path (slot dedup, approval-hint arming, placeholder `Session(id:)` + `session.resume`), never
-  call `openSession` directly.
+  path (slot dedup, approval-hint arming, the lookup below), never call `openSession` directly.
 
-The stash records the persisted server URL at stash time and a login to a **different** server
-drops it (scrubbing its badge entry) instead of replaying: the session is not there. An unknown
-origin (logged out, no stored URL) replays unverified. Home creation seeds the pills' stored choice
-and each server's capability verdict (`makeHomeState`; see `docs/architecture.md`), because the
-replay fires before the list's `.task` prefs reload; which profile the chat opens in is decided
-below.
+The stash records no server. Whatever server the user lands on, the lookup finds the chat on one of
+the added ones, or says that none has it.
 
-## Which profile a tap opens (#63)
+## Which chat a tap opens (#63)
 
-A push names only a session id, and the chat can be in another profile than the pills show: a new
-chat goes to the last used one. `reduceOpenSessionRouting` looks the session up in this order:
+A push names only a session id: no server, no profile. The live slot is looked at first, then the
+loaded rows, then every server and profile is asked for the session. Several have it → the one updated
+last. The pills never move. An agent without the profiles API is always asked without a profile
+(#114). Widget and Live Activity links go the same way, and name their server and profile.
+Order, time limits, messages and the badge: `docs/features/servers.md`, "Finding the chat a push
+names".
 
-1. the live slot (the chat keeps its own server and profile), unless its session was never found;
-2. the loaded rows of every server;
-3. on the server the app runs, the profile this phone last had the chat in
-   (`ChatSnapshotClient.storedProfile`: the snapshots and turn anchors are saved under the exact
-   profile, and they survive a relaunch);
-4. on that server, the profile the pills show, else the one the last new chat went to.
+**A session nobody has never becomes a chat.** The app opens the list and says so there, and names
+the servers that did not answer.
 
-A widget or Live Activity link names a profile too: the slot and the rows must match it, and it
-stands in place of steps 3 and 4.
-
-The stored profile (3), or the one a link names, can be out of date: a rename on another device does
-not reach this phone's store. It is asked first all the same, also when the server's list of
-profiles no longer has the name: the chat's draft is stored under it. When the server does not find
-the session there, the chat asks once more (`fallbackProfile`,
-`ChatFeature.State.fallbackProfileName`, `.fallbackActivateResult`): in the profile of a loaded row
-with the same id, else in that of step 4. Only a success moves the chat, and its draft, to that
-profile; the next save then makes it the stored one. A loaded row's own profile is no guess, so such
-a chat is asked for only there.
+**The chat can still be gone when it opens**: a loaded row can be stale, or its profile deleted
+elsewhere. A chat opened this way carries `ChatFeature.State.isOpenedByID`. Until its first hydrate
+lands, a "session not found" shows `sessionNotFoundMessage` instead of the #17 recreate, with the
+socket left connected and nothing to send to; the next foreground asks again. Its snapshot is not
+saved until then. After the first hydrate it is a chat like any other.
 
 An agent whose profile is gone does not answer "session not found" there. Hermes from v2026.9.14 on
 answers error 4064, `Profile '<name>' does not exist.`, and a session-authority host the bare reason
-`profile_mismatch`. `GatewayError.isProfileNotFound` matches exactly these two, and only the lookup
-of a chat opened by id treats them as not found (`ChatFeature.isNotFoundByID`). They are not part of
+`profile_mismatch`. `GatewayError.isProfileNotFound` matches exactly these two, and only a chat opened
+by id treats them as not found (`ChatFeature.isNotFoundByID`). They are not part of
 `isSessionNotFound`, which also drives the #17 heal and its `session.create`: a missing profile must
 never create a session.
 
-The second ask knows only what the phone knows at the tap. After a cold launch no row is loaded yet,
-so with all profiles shown and the last new chat in another one the renamed profile is not asked, and
-the chat shows "not found". The list loads its row meanwhile, so the next tap, or the row, opens it.
-
-The pills never move. An agent without the profiles API is always asked without a profile (#114).
-
-**A session the server does not find never becomes a new chat.** Such a chat carries
-`ChatFeature.State.isOpenedByID`. Until its first hydrate lands, a "session not found" shows
-`sessionNotFoundMessage` instead of the #17 recreate, with the socket left connected and nothing to
-send to; the next foreground asks again. Step 4 is a guess, so until then the chat's snapshot is not
-saved either: step 3 would read the wrong profile back on the next tap. After the first hydrate it
-is a chat like any other.
-
-A chat that was not found can stay open under the guessed profile (the iPad's detail column). It is
-marked `wasNotFound`, and the next tap for it does not match the slot: steps 2 to 4 are looked at
-again, and text typed in the meantime goes along. It does not silence its pushes either: the push
-bridge gets `AppFeature.State.pushSilencedSessionID`, which is nil while the chat on screen was not
-found and its id again once it loads.
-
-Widget and Live Activity taps go the same way.
+A chat that was not found can stay open (the iPad's detail column). It is marked `wasNotFound`, and
+the next tap for it matches neither the slot nor its stale row: the servers are asked, and text typed
+in the meantime goes along. It does not silence its pushes either: the push bridge gets
+`AppFeature.State.pushSilencedSessionID`, which is nil while the chat on screen was not found and its
+id again once it loads.
 
 ## Delivered pushes wake the app (#138)
 

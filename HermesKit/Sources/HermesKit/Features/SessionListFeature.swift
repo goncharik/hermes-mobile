@@ -37,8 +37,8 @@ public struct SessionListFeature {
     /// The added servers, in list order, with what each one supports and what is wrong with it.
     /// The one the app runs is always in it.
     public var servers: IdentifiedArrayOf<ListServer>
-    /// The server the app runs (the first listed one).
-    public let runningServerID: ServerID
+    /// The server the app runs (the first listed one). Moves on when that one is removed.
+    public private(set) var runningServerID: ServerID
     /// The choice of the two pills (persisted). It narrows what is shown and what a search asks,
     /// never what is loaded: the widgets and the badge need every server and profile.
     public var filter: SessionFilter
@@ -56,6 +56,9 @@ public struct SessionListFeature {
     /// A refused change (archive, rename, pin, …). A server that can't be loaded has its own
     /// line (`serverNotices`).
     public var loadError: String?
+    /// A chat a push or a link asked for that is not loaded: the servers are being asked, or none
+    /// has it. `AppFeature` runs the lookup and owns this; the user can only hide the message.
+    public var chatLookup: ChatLookupStatus?
     /// Reference "now" for relative row timestamps AND the date-section buckets; set from
     /// the date dependency on load (and so on every poll) so the value is controllable
     /// (deterministic snapshots/tests) and the headers re-bucket on the poll cadence.
@@ -105,17 +108,23 @@ public struct SessionListFeature {
     public var renamingID: Session.ID?
     /// The editable title text bound to the rename alert's `TextField`.
     public var renameDraft: String
-    /// Whether the server the app runs exposes the `hermes-push` plugin (push registration
-    /// endpoint present). `true` once a `registerPush` succeeds; `false` on a definitive 404
-    /// (plugin not installed). Threaded into Settings so the notifications UI is capability-gated.
-    /// Defaults to `true` (optimistic) so we attempt registration before the first probe.
-    public var pushAvailable: Bool
     /// The inline push card at the top of the Sessions tab, or `nil` for none. Set by
-    /// `setupPush`'s verdict: the plugin is ready but notification permission was never asked
-    /// → `.enableNotifications`; the plugin is not ready → `.installPlugin` — each only while
-    /// the prompt isn't snoozed. Every card button clears it. The system permission prompt
-    /// fires only from the card's Turn on button, never on list appearance.
+    /// `setupPush`'s verdicts: a server's plugin is ready but notification permission was never
+    /// asked → `.enableNotifications`; a server's plugin is not ready → `.installPlugin`, about
+    /// `pushInstallServer` — each only while the prompt isn't snoozed. Every card button clears
+    /// it. The system permission prompt fires only from the card's Turn on button, never on list
+    /// appearance.
     public var pushCard: SessionListFeature.PushCard?
+    /// How far the one device token is: a server that turns out ready later either registers with
+    /// it at once, or waits for it with the others.
+    var pushToken: PushToken = .notAsked
+
+    enum PushToken: Equatable {
+      case notAsked
+      /// The permission was asked, or the token is on its way.
+      case requested
+      case received(String)
+    }
     /// Whether the dismissible tips row (#136) is on: `true` until the user taps Hide, which
     /// persists `onboardingTipsDismissed` (cleared on logout, so the next sign-in shows them
     /// again). Seeded from the pref when the list is built and re-read with the other prefs.
@@ -147,8 +156,7 @@ public struct SessionListFeature {
     public var copiedIDToastToken: Int?
     /// The Settings TAB's state: seeded fresh when the tab is selected and dropped when it is
     /// left (`closeSettingsTab()`), so it carries the old sheet's open/close semantics — a
-    /// re-seed on every visit, child effects cancelled on leave. `@Presents` so a child
-    /// `dismiss()` (Sign out) still closes it.
+    /// re-seed on every visit, child effects cancelled on leave.
     @Presents public var settings: SettingsFeature.State?
     @Presents public var archived: ArchivedSessionsFeature.State?
     /// Monotonic count of `archived` sheet presentations, bumped each time the sheet is
@@ -211,6 +219,31 @@ public struct SessionListFeature {
     mutating func resetServer(_ connection: ServerConnection) {
       let id = connection.serverID
       guard let server = servers[id: id]?.server else { return }
+      forgetRows(of: id)
+      servers[id: id] = ListServer(server: server, connection: connection)
+      dropGoneScopes()
+    }
+
+    /// A server was removed: forget everything of it. What is stored is the caller's
+    /// (`ServerDataCleaner`), and so are the requests under way (`Action.serverRemoved`).
+    mutating func removeServer(_ id: ServerID) {
+      guard servers.count > 1, servers.remove(id: id) != nil else { return }
+      if runningServerID == id, let first = servers.first { runningServerID = first.id }
+      forgetRows(of: id)
+      dropGoneScopes()
+      for ids in [\Self.archivingIDs, \.deletingIDs, \.renamingInFlightIDs] {
+        self[keyPath: ids] = self[keyPath: ids].filter { $0.serverID != id }
+      }
+      cronActionInFlightIDs = cronActionInFlightIDs.filter { $0.serverID != id }
+      if renamingID?.serverID == id {
+        renamingID = nil
+        renameDraft = ""
+      }
+      if pushCard == .installPlugin, pushInstallServer == nil { pushCard = nil }
+      settings?.removeServer(id)
+    }
+
+    private mutating func forgetRows(of id: ServerID) {
       sessions.removeAll { $0.id.serverID == id }
       statusSessions?.removeAll { $0.id.serverID == id }
       cronJobs.removeAll { $0.id.serverID == id }
@@ -222,8 +255,14 @@ public struct SessionListFeature {
       pinnedIDs.removeAll { $0.serverID == id }
       seenCounts = seenCounts.filter { $0.key.serverID != id }
       pinMutations = pinMutations.filter { $0.key.serverID != id }
-      servers[id: id] = ListServer(server: server, connection: connection)
-      dropGoneScopes()
+    }
+
+    /// The server the install card is about: the first one without a ready push plugin.
+    public var pushInstallServer: ListServer? { servers.first { !$0.pushAvailable } }
+
+    /// The name the install card gives it; `nil` with one server, where it goes without saying.
+    public var pushInstallServerName: String? {
+      servers.count > 1 ? pushInstallServer?.server.shortName : nil
     }
 
     /// The servers the Add profile screen offers: those known to have profiles.
@@ -389,16 +428,23 @@ public struct SessionListFeature {
       }
     }
 
-    /// The loaded chat with this session id: a push and a widget link name no more. `nil` for the
-    /// profile or the server means any.
-    func row(
-      sessionID: String, profileName: String? = nil, on server: ServerID? = nil
-    ) -> Session? {
-      func isIt(_ row: Session) -> Bool {
-        row.sessionID == sessionID && (server == nil || row.id.serverID == server)
-          && (profileName == nil || row.id.profile == ProfileKey(profileName))
-      }
-      return sessions.first(where: isIt) ?? statusSessions?.first(where: isIt)
+    /// Whether a push or a link means this chat. What it does not name matches any chat, and so
+    /// does a profile on a server without the profiles API: there every call goes without one.
+    func isRequested(_ id: ChatID, by request: SessionRequest) -> Bool {
+      guard id.sessionID == request.sessionID, request.server == nil || request.server == id.serverID
+      else { return false }
+      guard let profileName = request.profileName,
+        servers[id: id.serverID]?.profilesSupported == true
+      else { return true }
+      return id.profile == ProfileKey(profileName)
+    }
+
+    /// The loaded chat a push or a link means; of several, the one updated last.
+    func row(for request: SessionRequest, except stale: ChatID? = nil) -> Session? {
+      newest(
+        of: (sessions.elements + (statusSessions?.elements ?? []))
+          .filter { isRequested($0.id, by: request) && $0.id != stale }
+      )
     }
 
     /// Give the pins and seen counts stored without a profile the exact id of their loaded
@@ -456,8 +502,8 @@ public struct SessionListFeature {
       expandedCronJobID = expandedCronJobID?.renamingProfile(old, to: new, on: server)
     }
 
-    /// `connection` is the server the app runs, and `profiles` … `cronJobsSupported` are its
-    /// facts. `servers` is the stored list; the sign-ins of the others are read by the first load.
+    /// `connection` is the server the app runs, and `profiles` … `cronJobsSupported` and
+    /// `pushAvailable` are its facts. `servers` is the stored list; the sign-ins of the others are read by the first load.
     public init(
       connection: ServerConnection,
       servers: [Server] = [],
@@ -508,7 +554,8 @@ public struct SessionListFeature {
           return ListServer(
             server: server, connection: connection.auth == .token("") ? nil : connection,
             profiles: profiles, profilesSupported: profilesSupported,
-            deleteSupported: deleteSupported, cronJobsSupported: cronJobsSupported
+            deleteSupported: deleteSupported, cronJobsSupported: cronJobsSupported,
+            pushAvailable: pushAvailable
           )
         },
         uniquingIDsWith: { first, _ in first }
@@ -532,7 +579,6 @@ public struct SessionListFeature {
       self.renamingInFlightIDs = renamingInFlightIDs
       self.renamingID = renamingID
       self.renameDraft = renameDraft
-      self.pushAvailable = pushAvailable
       self.pushCard = pushCard
       self.showsOnboardingTips = showsOnboardingTips
       self.cronJobs = cronJobs
@@ -566,8 +612,12 @@ public struct SessionListFeature {
     /// own (it writes them and tells the list).
     mutating func syncSettingsSeed() {
       guard var seeded = settings else { return }
-      seeded.syncRunningServer(connection: connection, pushAvailable: pushAvailable)
-      for server in servers { seeded.syncDeleteSupported(server.deleteSupported, of: server.id) }
+      seeded.syncRunningServer(connection)
+      for server in servers {
+        seeded.syncCapabilities(
+          of: server.id, deleteSupported: server.deleteSupported, pushAvailable: server.pushAvailable
+        )
+      }
       seeded.syncAddProfileServers(addProfileServers)
       if seeded != settings { settings = seeded }
       for row in seeded.servers where servers[id: row.id]?.server.name != row.server.name {
@@ -948,12 +998,14 @@ public struct SessionListFeature {
     case cronJobActionFinished(id: CronJobID, kind: CronJobActionKind, error: RESTError?)
     // MARK: Push notifications
     /// Kicks off contextual push setup once the list appears (right after login): first probe
-    /// the `hermes-push` plugin readiness, then branch on the result. Fired from `.task`.
+    /// the `hermes-push` plugin readiness of every server, then branch on each result. Fired from
+    /// `.task`.
     case setupPush
-    /// Result of the plugin-readiness probe (`rest.pushPluginStatus`). `ready` → read the
-    /// notification permission (no prompt); `notReady` → set `pushAvailable=false` and show
-    /// the install card unless snoozed; `unknown` → leave capability as-is (don't nag).
-    case pushPluginStatusLoaded(PushPluginStatus)
+    /// Result of one server's plugin-readiness probe (`rest.pushPluginStatus`). `ready` →
+    /// register with a token that is already here, else read the notification permission (no
+    /// prompt); `notReady` → set the server's `pushAvailable` off and show the install card unless
+    /// snoozed; `unknown` → leave capability as-is (don't nag).
+    case pushPluginStatusLoaded(ServerID, PushPluginStatus)
     /// The current notification permission, read once the plugin is ready. `authorized` /
     /// `provisional` → silent register (and clear any snooze); `notDetermined` → the Turn on
     /// card unless snoozed; `denied` → nothing.
@@ -970,12 +1022,20 @@ public struct SessionListFeature {
     /// The tips row's "Hide" — hide the row and persist the choice until the next logout.
     case onboardingTipsHideButtonTapped
     /// A device token arrived from `PushClient.register()` (initial registration OR an OS
-    /// rotation) — (re-)register it with the agent. Carries the lowercase-hex token.
+    /// rotation) — (re-)register it with every server. Carries the lowercase-hex token.
     case pushTokenReceived(String)
-    /// `rest.registerPush` succeeded → push is available.
-    case pushRegistered
-    /// `rest.registerPush` failed; a `.notFound` flips `pushAvailable` off (plugin not installed).
-    case pushRegisterFailed(RESTError)
+    /// `rest.registerPush` succeeded on that server → push is available there.
+    case pushRegistered(ServerID)
+    /// `rest.registerPush` failed; a `.notFound` flips the server's `pushAvailable` off (plugin
+    /// not installed).
+    case pushRegisterFailed(ServerID, RESTError)
+    // MARK: Adding and removing servers
+    /// A server was added in Settings (signed in and stored): load its chats and set up push.
+    case serverAdded(ServerConnection)
+    /// `AppFeature` removed a server; the state is changed already. Its requests end here.
+    case serverRemoved(ServerID, scopes: [SessionScope])
+    /// The "Chat not found" message was closed.
+    case chatLookupDismissed
     case delegate(Delegate)
 
     @CasePathable
@@ -1004,7 +1064,9 @@ public struct SessionListFeature {
       /// push guide, on `server`. `initialComposerText` (when non-nil) is pre-filled in the composer
       /// but NOT sent — used by the push "Ask agent to install" flow so the user reviews + sends.
       case createSession(initialComposerText: String?, server: ServerID? = nil)
-      case disconnect
+      /// The user confirmed removing this server on its page: `AppFeature` signs out there and
+      /// clears its data. The last one is the full sign-out.
+      case removeServer(ServerID)
       /// The user confirmed archiving this session (the optimistic removal + PATCH follow).
       /// Emitted FIRST so the parent can tear the live-chat slot down when it matches — a
       /// detached slot's socket must not keep streaming into a now-archived session.
@@ -1059,9 +1121,10 @@ public struct SessionListFeature {
   // the shown scopes. A search cancels every list load and a list load cancels the search, so a
   // late list response can't overwrite search results (and vice versa). `poll` is the separate
   // timer loop. `cronRuns` is the expanded job's `/runs` fetch — its own id so it never cancels
-  // (or is cancelled by) the list load it rides alongside. `pushTokens` covers the whole push
-  // chain (plugin probe, permission read, token stream) on purpose: a Turn on tap during the
-  // permission read cancels it, so a stale `.notDetermined` can't bring the card back.
+  // (or is cancelled by) the list load it rides alongside. `pushTokens` covers the permission
+  // read and the token stream together on purpose: a Turn on tap during the read cancels it, so a
+  // stale `.notDetermined` can't bring the card back. `pushProbe` and `pushRegister` are one
+  // server's plugin probe and its register: the servers never wait for each other.
   // `profilesProbe` is a server's profiles probe, NEVER `fetch`: a list load landing before a
   // slow `/api/profiles` would cancel it silently, and the server's other profiles would be
   // missing until the next `.task`. `refreshes` covers a server's list loads and its jobs-only
@@ -1069,6 +1132,7 @@ public struct SessionListFeature {
   // whatever profiles the server has by then.
   private enum CancelID: Hashable {
     case fetch(SessionScope), profilesProbe(ServerID), refreshes(ServerID)
+    case pushProbe(ServerID), pushRegister(ServerID)
     case search, poll, pushTokens, copyIDToast, cronRuns
   }
 
@@ -1100,6 +1164,9 @@ public struct SessionListFeature {
   public var body: some ReducerOf<Self> {
     BindingReducer()
     Reduce { state, action in
+      // The answer to a change that was still under way when its server was removed: there is
+      // nothing left to confirm, to put back or to report.
+      if let server = action.changedServer, state.servers[id: server] == nil { return .none }
       switch action {
       case .task:
         // Refresh "now", reload persisted prefs, probe every server's profiles (its answer loads
@@ -1127,7 +1194,7 @@ public struct SessionListFeature {
         // send its own `.task` later: everything `.task` starts replaces its earlier run.
         return .concatenate(
           .send(.onDisappear),
-          .merge(state.servers.ids.map { .cancel(id: CancelID.refreshes($0)) }),
+          .merge(state.servers.ids.map(cancelRequests)),
           .send(.task)
         )
 
@@ -1135,7 +1202,9 @@ public struct SessionListFeature {
         // Stop the poll (and any in-flight fetch / search debounce) when the list goes away.
         return .merge(
           .cancel(id: CancelID.poll),
-          .merge(state.servers.ids.map { .cancel(id: CancelID.profilesProbe($0)) }),
+          .merge(state.servers.ids.map {
+            .merge(.cancel(id: CancelID.profilesProbe($0)), .cancel(id: CancelID.pushProbe($0)))
+          }),
           cancelLoads(state),
           .cancel(id: CancelID.search),
           .cancel(id: CancelID.pushTokens),
@@ -1183,19 +1252,43 @@ public struct SessionListFeature {
         }
 
       case let .serverReconnected(id):
-        // Its line stays until the server answered.
-        if state.servers[id: id]?.problem != nil { state.retryingServerIDs.insert(id) }
+        // Its line stays until the server answered. Push follows then too (`applyChats`); without
+        // a line the sign-in is new, and push is set up for it now.
+        let hasProblem = state.servers[id: id]?.problem != nil
+        if hasProblem { state.retryingServerIDs.insert(id) }
         reloadPrefs(&state)
         // An answer to the old sign-in must not land any more. Each request is cancelled by name,
-        // also the two asked again here: `cancelInFlight` acts only once the new one's task runs.
+        // also those asked again here: `cancelInFlight` acts only once the new one's task runs.
         // A running search asks again at once: it is one effect over all servers, and the others
         // must not wait for this one.
         let restartedSearch = state.isSearching ? search(&state) : .none
         return .merge(
-          .cancel(id: CancelID.refreshes(id)), .cancel(id: CancelID.profilesProbe(id)),
-          .cancel(id: CancelID.search),
-          restartedSearch, probeProfiles(of: id, &state)
+          cancelRequests(to: id), .cancel(id: CancelID.search),
+          restartedSearch, probeProfiles(of: id, &state),
+          hasProblem ? .none : probePush(of: id, state)
         )
+
+      case let .serverAdded(connection):
+        state.syncServers(preferences)
+        guard state.servers[id: connection.serverID] != nil else { return .none }
+        state.adopt(connection)
+        return .merge(
+          probeProfiles(of: connection.serverID, &state), probePush(of: connection.serverID, state)
+        )
+
+      case let .serverRemoved(id, scopes):
+        // The state is changed already, so only what still runs is left. A running search is one
+        // effect over all servers: it asks the others again.
+        return .merge(
+          cancelRequests(to: id),
+          .merge(scopes.map { .cancel(id: CancelID.fetch($0)) }),
+          state.expandedCronJobID == nil ? .cancel(id: CancelID.cronRuns) : .none,
+          state.isSearching ? search(&state) : .none
+        )
+
+      case .chatLookupDismissed:
+        if case .notFound = state.chatLookup { state.chatLookup = nil }
+        return .none
 
       case let .sessionRemovedElsewhere(id):
         state.removeRow(id)
@@ -1278,10 +1371,8 @@ public struct SessionListFeature {
         // list's 50-row cron slice. Script-only `cron_output` rows have no session to open.
         guard let run = state.expandedCronRuns?.first(where: { $0.id == id }), run.isCron
         else { return .none }
-        return .merge(
-          markLocallyRead(id, state: &state),
-          .send(.delegate(.openSession(run)))
-        )
+        markLocallyRead(id, state: &state)
+        return .send(.delegate(.openSession(run)))
 
       case let .triggerCronJob(id):
         return performCronAction(&state, id: id, kind: .trigger) { rest, conn, jobID, profile in
@@ -1366,31 +1457,47 @@ public struct SessionListFeature {
         }
 
       case .setupPush:
-        // Push onboarding (after login, on the list). FIRST probe whether the `hermes-push`
-        // plugin is installed + enabled (a REST-only check that works without the WS); the
-        // result decides which card to show, whether to register silently, or nothing.
-        return .run { [rest, connection = state.connection] send in
-          let status = (try? await rest.pushPluginStatus(connection)) ?? .unknown
-          await send(.pushPluginStatusLoaded(status))
-        }
-        .cancellable(id: CancelID.pushTokens, cancelInFlight: true)
+        // Push onboarding (after login, on the list). FIRST probe on every server whether the
+        // `hermes-push` plugin is installed + enabled (a REST-only check that works without the
+        // WS); the results decide which card to show, whether to register silently, or nothing.
+        state.pushToken = .notAsked
+        return .merge(
+          .cancel(id: CancelID.pushTokens),
+          .merge(state.servers.ids.map { probePush(of: $0, state) })
+        )
 
-      case let .pushPluginStatusLoaded(status):
+      case let .pushPluginStatusLoaded(id, status):
+        guard state.servers[id: id] != nil else { return .none }
         switch status {
         case .ready:
-          // Plugin is live → push is available. Read the permission WITHOUT prompting: it
-          // decides between a silent register and the Turn on card. An install card from an
-          // earlier probe is stale now; a Turn on card stays until that read decides.
-          state.pushAvailable = true
-          if state.pushCard == .installPlugin { state.pushCard = nil }
-          return .run { [push] send in
-            await send(.pushAuthorizationStatusLoaded(push.authorizationStatus()))
+          // Plugin is live → push is available. An install card from an earlier probe is stale
+          // now, unless another server still needs it.
+          state.servers[id: id]?.pushAvailable = true
+          if state.pushCard == .installPlugin, state.pushInstallServer == nil {
+            state.pushCard = nil
           }
-          .cancellable(id: CancelID.pushTokens, cancelInFlight: true)
+          switch state.pushToken {
+          case let .received(token):
+            // The other servers have it already; this one was slower, or is new.
+            return registerPush(token, with: id, state)
+          case .requested:
+            return .none
+          case .notAsked:
+            // Read the permission WITHOUT prompting: it decides between a silent register and the
+            // Turn on card. A Turn on card stays until that read decides.
+            return .run { [push] send in
+              await send(.pushAuthorizationStatusLoaded(push.authorizationStatus()))
+            }
+            .cancellable(id: CancelID.pushTokens, cancelInFlight: true)
+          }
         case .notReady:
-          // Plugin absent / disabled → push isn't available. Show the install card unless the
-          // prompt is currently snoozed (Fibonacci backoff from prior "Later" taps).
-          state.pushAvailable = false
+          // Plugin absent / disabled → push isn't available there. Show the install card unless
+          // the prompt is currently snoozed (Fibonacci backoff from prior "Later" taps). The Turn
+          // on card of another server goes first: its push needs only a tap.
+          state.servers[id: id]?.pushAvailable = false
+          if state.pushCard == .enableNotifications, state.servers.contains(where: \.pushAvailable) {
+            return .none
+          }
           state.pushCard = isPushPromptSnoozed() ? nil : .installPlugin
           return .none
         case .unknown:
@@ -1402,9 +1509,11 @@ public struct SessionListFeature {
         switch status {
         case .authorized, .provisional:
           // Already granted → register silently (no prompt: `requestAuthorization` resolves
-          // at once). Clear any prior snooze so a later uninstall re-prompts fresh.
-          state.pushCard = nil
-          preferences.clearPushPromptSnooze()
+          // at once). With one server, clear any prior snooze so a later uninstall re-prompts
+          // fresh; with several, it can be about another one's install card.
+          if state.servers.count == 1 { preferences.clearPushPromptSnooze() }
+          state.pushCard = state.pushInstallServer == nil || isPushPromptSnoozed()
+            ? nil : .installPlugin
           return .send(.requestPushAuthorization)
         case .notDetermined:
           // Never asked → offer the Turn on card unless the user snoozed it.
@@ -1422,6 +1531,7 @@ public struct SessionListFeature {
         // long-running cancellable effect — each emitted token (the first registration and any
         // OS rotation) drives a (re-)register. If denied we do nothing further; the toggle in
         // Settings can re-prompt later.
+        state.pushToken = .requested
         return .run { [push] send in
           guard await push.requestAuthorization() else { return }
           for await token in push.register() {
@@ -1433,9 +1543,11 @@ public struct SessionListFeature {
       case .pushCardAskAgentButtonTapped:
         // Hide the card and open a new chat with the install prompt pre-filled (NOT sent —
         // the user reviews and sends). Bubbles up via the create delegate, carrying the text.
+        // The chat opens on the server that lacks the plugin.
         state.pushCard = nil
         return .send(.delegate(.createSession(
-          initialComposerText: PushSetup.installPrompt, server: state.connection.serverID
+          initialComposerText: PushSetup.installPrompt,
+          server: state.pushInstallServer?.id ?? state.runningServerID
         )))
 
       case .pushCardEnableButtonTapped:
@@ -1459,34 +1571,24 @@ public struct SessionListFeature {
         return .none
 
       case let .pushTokenReceived(token):
-        // (Re-)register this device token with the agent's push plugin, threading the
-        // compile-time APNs env + app version. Persist the token (non-secret) so logout can
-        // unregister with it even when the live stream isn't producing.
+        // (Re-)register this device token with every server's push plugin. Persist the token
+        // (non-secret) so removing a server can unregister with it even when the live stream
+        // isn't producing. A server without the plugin just answers 404.
         preferences.savePushDeviceToken(token)
-        return .run { [rest, push, connection = state.connection] send in
-          let env = PushClient.apnsEnv
-          let version = push.appVersion()
-          do {
-            try await rest.registerPush(connection, token, env, version)
-            await send(.pushRegistered)
-          } catch let error as RESTError {
-            await send(.pushRegisterFailed(error))
-          } catch {
-            await send(.pushRegisterFailed(.unreachable))
-          }
-        }
+        state.pushToken = .received(token)
+        return .merge(state.servers.ids.map { registerPush(token, with: $0, state) })
 
-      case .pushRegistered:
+      case let .pushRegistered(id):
         // Plugin present → push is available. The app does not sign pushes (the plugin signs
         // with a shared secret), so there's nothing to persist on success.
-        state.pushAvailable = true
+        state.servers[id: id]?.pushAvailable = true
         return .none
 
-      case let .pushRegisterFailed(error):
+      case let .pushRegisterFailed(id, error):
         // A definitive 404 means the plugin isn't installed — capability-gate the push UI off.
         // Other (transient) failures leave `pushAvailable` as-is so we retry on the next token.
         if error == .notFound {
-          state.pushAvailable = false
+          state.servers[id: id]?.pushAvailable = false
         }
         return .none
 
@@ -1518,10 +1620,8 @@ public struct SessionListFeature {
 
       case let .sessionTapped(id):
         guard let session = state.sessions[id: id] else { return .none }
-        return .merge(
-          markLocallyRead(id, state: &state),
-          .send(.delegate(.openSession(session)))
-        )
+        markLocallyRead(id, state: &state)
+        return .send(.delegate(.openSession(session)))
 
       case let .pinSession(id):
         return setPinned(&state, id: id, pinned: true)
@@ -2026,9 +2126,8 @@ public struct SessionListFeature {
       case let .settings(.presented(.delegate(.server(connection, delegate)))):
         return reduceServerPage(delegate, on: connection, &state)
 
-      case .settings(.presented(.delegate(.disconnect))):
-        state.closeSettingsTab()
-        return .send(.delegate(.disconnect))
+      case let .settings(.presented(.delegate(.serverAdded(connection)))):
+        return .send(.serverAdded(connection))
 
       case let .settings(.presented(.delegate(.defaultSwipeActionChanged(action)))):
         // Mirror the new default immediately (Settings already persisted it) so the swipe
@@ -2041,12 +2140,6 @@ public struct SessionListFeature {
 
       case let .settings(.presented(.delegate(.liveActivityShowsTitlesToggled(shows)))):
         return .send(.delegate(.liveActivityShowsTitlesToggled(shows)))
-
-      case .settings(.dismiss):
-        // A child `dismiss()` (Sign out) closes the tab: the
-        // presentation reducer nils `settings` after this runs, so fall back to Sessions here.
-        state.closeSettingsTab()
-        return .none
 
       case .settings:
         return .none
@@ -2133,6 +2226,12 @@ public struct SessionListFeature {
 
     case let .deleteProfile(name):
       return deleteProfile(name, on: connection)
+
+    case .removeServer:
+      // The last server is the full sign-out, which drops this whole list: close Settings first,
+      // so its effects end with it. With others, only this page goes.
+      if state.servers.count == 1 { state.closeSettingsTab() }
+      return .send(.delegate(.removeServer(server)))
     }
   }
 
@@ -2244,7 +2343,11 @@ public struct SessionListFeature {
     let server = scope.serverID
     switch result {
     case let .success(sessions):
+      let hadProblem = state.servers[id: server]?.problem != nil
       state.servers[id: server]?.loadProblems[scope.profileName] = nil
+      // While it could not be reached it could not be set up for push either.
+      let push = hadProblem && state.servers[id: server]?.problem == nil
+        ? probePush(of: server, state) : .none
       // Loading clears old errors; keep mutation failures raised during this fetch.
       // Belt-and-suspenders: drop any session whose archive PATCH or DELETE is still in
       // flight, so a fetch that completes during that window can't repopulate the removed row.
@@ -2280,8 +2383,8 @@ public struct SessionListFeature {
         state.seenCounts[session.id] = session.messageCount ?? 0
         seeded = true
       }
-      var effects: [Effect<Action>] = []
-      if seeded { effects.append(persistSeenCounts(state, of: server)) }
+      var effects = [push]
+      if seeded { saveSeenCounts(state, of: server) }
       // Only a capable list reconciles membership. Search never imports pins or
       // enrolls legacy migration, and absent/nil list rows leave pending IDs intact.
       if state.servers[id: server]?.profilesSupported == true, !state.isSearching,
@@ -2517,6 +2620,42 @@ public struct SessionListFeature {
     .cancellable(id: CancelID.profilesProbe(id), cancelInFlight: true)
   }
 
+  /// Drop a server's requests, whose answers would land for its old user or for a server that is
+  /// gone. Its list loads are in `refreshes`.
+  private func cancelRequests(to id: ServerID) -> Effect<Action> {
+    .merge(
+      .cancel(id: CancelID.refreshes(id)), .cancel(id: CancelID.profilesProbe(id)),
+      .cancel(id: CancelID.pushProbe(id)), .cancel(id: CancelID.pushRegister(id))
+    )
+  }
+
+  /// Ask a server whether its push plugin is ready. One without a sign-in is asked when it has one.
+  private func probePush(of id: ServerID, _ state: State) -> Effect<Action> {
+    guard let connection = state.servers[id: id]?.connection else { return .none }
+    return .run { [rest] send in
+      let status = (try? await rest.pushPluginStatus(connection)) ?? .unknown
+      await send(.pushPluginStatusLoaded(id, status))
+    }
+    .cancellable(id: CancelID.pushProbe(id), cancelInFlight: true)
+  }
+
+  /// Register the device token with a server's push plugin, threading the compile-time APNs env +
+  /// app version.
+  private func registerPush(
+    _ token: String, with id: ServerID, _ state: State
+  ) -> Effect<Action> {
+    guard let connection = state.servers[id: id]?.connection else { return .none }
+    return .run { [rest, push] send in
+      do {
+        try await rest.registerPush(connection, token, PushClient.apnsEnv, push.appVersion())
+        await send(.pushRegistered(id))
+      } catch {
+        await send(.pushRegisterFailed(id, asRESTError(error)))
+      }
+    }
+    .cancellable(id: CancelID.pushRegister(id), cancelInFlight: true)
+  }
+
   /// `State.dropGoneScopes`, with a pills' choice that went with them saved.
   private func dropGoneScopes(_ state: inout State) {
     let filter = state.filter
@@ -2628,14 +2767,12 @@ public struct SessionListFeature {
 
   /// Seed the Settings tab from the list's current facts. Fresh on every visit (the tab's
   /// state is dropped on leave), so a capability flip or pref change since the last visit is
-  /// always reflected. Each server's delete verdict follows in `syncSettingsSeed`.
+  /// always reflected. What each server supports follows in `syncSettingsSeed`.
   private func seedSettings(_ state: inout State) {
     state.settings = SettingsFeature.State(
       connection: state.connection,
       servers: preferences.loadServers(),
-      pushAvailable: state.pushAvailable,
       defaultSwipeAction: state.defaultSwipeAction,
-      deleteSupported: state.servers[id: state.runningServerID]?.deleteSupported ?? true,
       liveActivityEnabled: preferences.loadLiveActivityEnabled(),
       liveActivityShowsTitles: preferences.loadLiveActivityShowsTitles()
     )
@@ -2720,20 +2857,37 @@ public struct SessionListFeature {
     }
   }
 
-  private func markLocallyRead(_ id: Session.ID, state: inout State) -> Effect<Action> {
-    guard let session = state.sessions[id: id] else { return .none }
+  /// Stored at once, not in an effect: a write still under way when the server is removed would
+  /// bring its counts back.
+  private func markLocallyRead(_ id: Session.ID, state: inout State) {
+    guard let session = state.sessions[id: id] else { return }
     // Preserve the legacy device watermark for older agents. The app-level common-open
     // path owns the shared server acknowledgement so archived and push opens cannot bypass it.
     state.seenCounts[id] = session.messageCount ?? state.seenCounts[id] ?? 0
     if session.unread != nil {
       state.updateRow(id) { $0.unread = false }
     }
-    return persistSeenCounts(state, of: id.serverID)
+    saveSeenCounts(state, of: id.serverID)
   }
+}
 
-  private func persistSeenCounts(_ state: State, of server: ServerID) -> Effect<Action> {
-    let counts = state.seenCounts.filter { $0.key.serverID == server }
-    return .run { [preferences] _ in preferences.saveSeenCounts(server, counts) }
+private extension SessionListFeature.Action {
+  /// The server whose answer to a change this is; `nil` for every other action.
+  var changedServer: ServerID? {
+    switch self {
+    case let .archiveSucceeded(id), let .renameSucceeded(id): id.serverID
+    case let .archiveFailed(id, _, _, _, _, _, _), let .deleteFailed(id, _, _, _, _, _, _):
+      id.serverID
+    case let .deleteSucceeded(id, _), let .archivedDeleteSucceeded(id, _, _),
+      let .archivedDeleteFailed(id, _, _, _, _), let .renameFailed(id, _, _),
+      let .pinWriteFinished(id, _, _), let .pinMigrationFinished(_, id, _, _):
+      id.serverID
+    case let .cronJobActionFinished(id, _, _): id.serverID
+    case let .renameProfileSucceeded(_, _, server), let .renameProfileFailed(_, server),
+      let .deleteProfileSucceeded(_, server), let .deleteProfileFailed(server):
+      server
+    default: nil
+    }
   }
 }
 

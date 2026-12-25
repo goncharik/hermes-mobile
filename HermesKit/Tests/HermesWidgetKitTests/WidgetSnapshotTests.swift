@@ -7,7 +7,7 @@ struct WidgetSnapshotTests {
 
   static func row(_ id: String, _ status: SessionStatus) -> WidgetSessionRow {
     WidgetSessionRow(
-      id: id,
+      sessionID: id,
       title: "Session \(id)",
       workspace: "~/code/hermes",
       status: status,
@@ -34,7 +34,7 @@ struct WidgetSnapshotTests {
     let bare = WidgetSessionSnapshot(
       freshUntil: Self.freshUntil,
       isSignedIn: true,
-      rows: [WidgetSessionRow(id: "x", title: "Untitled", status: .working)]
+      rows: [WidgetSessionRow(sessionID: "x", title: "Untitled", status: .working)]
     )
     #expect(WidgetSessionSnapshot.decodeLeniently(try bare.encoded()) == bare)
   }
@@ -49,7 +49,54 @@ struct WidgetSnapshotTests {
   @Test func rowsAreCappedAtFive() {
     let rows = (0..<8).map { Self.row("\($0)", .idle) }
     let snapshot = WidgetSessionSnapshot(freshUntil: Self.freshUntil, isSignedIn: true, rows: rows)
-    #expect(snapshot.rows.map(\.id) == ["0", "1", "2", "3", "4"])
+    #expect(snapshot.rows.map(\.sessionID) == ["0", "1", "2", "3", "4"])
+  }
+
+  // MARK: Several servers (#63)
+
+  @Test func rowWithServerRoundTrips() throws {
+    var row = Self.row("a", .working)
+    row.server = "server-1"
+    let written = WidgetSessionSnapshot(freshUntil: Self.freshUntil, isSignedIn: true, rows: [row])
+    let read = try #require(WidgetSessionSnapshot.decodeLeniently(try written.encoded()))
+    #expect(read == written)
+    #expect(read.rows.first?.tapIntent == .openSession(id: "a", profile: "default", server: "server-1"))
+  }
+
+  /// The exact bytes an app without several servers wrote: the widget still shows the row, and
+  /// its tap names no server.
+  @Test func fileWithoutServerStillReads() throws {
+    let data = Data(
+      #"{"freshUntil":800000000,"isSignedIn":true,"rows":[{"id":"a","profile":"default","status":"working","title":"Session a","updatedAt":799999000.5,"workspace":"~\/code\/hermes"}],"version":1}"#.utf8
+    )
+    let read = try #require(WidgetSessionSnapshot.decodeLeniently(data))
+    #expect(read.rows == [Self.row("a", .working)])
+    #expect(read.rows.first?.tapIntent == .openSession(id: "a", profile: "default"))
+    // An unchanged file format: without a server the app writes those same bytes.
+    #expect(try read.encoded() == data)
+  }
+
+  @Test func sameSessionOnTwoServersHasDistinctRowIDs() {
+    let rows = ["server-1", "server-2"].map { server in
+      var row = Self.row("a", .idle)
+      row.server = server
+      return row
+    }
+    #expect(Set(rows.map(\.id)).count == 2)
+    // The same id in two profiles of one server is two rows as well.
+    var otherProfile = rows[0]
+    otherProfile.profile = "work"
+    #expect(otherProfile.id != rows[0].id)
+  }
+
+  /// A Live Activity started by an app without several servers.
+  @Test func activityContentWithoutServerStillReads() throws {
+    let data = Data(
+      #"{"activeCount":1,"headlineProfile":"default","headlineSessionID":"a","headlineTitle":"Fix the build","status":"working"}"#.utf8
+    )
+    let content = try JSONDecoder().decode(AgentActivityContent.self, from: data)
+    #expect(content.headlineServerID == nil)
+    #expect(content.tapIntent == .openSession(id: "a", profile: "default"))
   }
 
   @Test(arguments: [
@@ -157,6 +204,7 @@ struct WidgetSnapshotTests {
       headlineTitle: "Fix the build",
       headlineSessionID: "a",
       headlineProfile: "default",
+      headlineServerID: "server-1",
       status: .needsInput
     )
     let data = try JSONEncoder().encode(content)

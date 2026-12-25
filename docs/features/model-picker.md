@@ -225,8 +225,8 @@ Both prefs live in `PreferencesClient`: `hermes.model-picker.collapsed-providers
 `[String]` of provider ids, loaded as a `Set`) and `hermes.model-picker.favorite-models` (JSON
 `[FavoriteModel]` — `{providerID, model}`; undecodable data reads as `[]`). Saving an empty value
 removes the key. They are device-global, not per profile or account, and loaded on the child's
-first `.task` of a presentation. Every logout (`AppFeature`'s retry-screen Log Out and reauth
-Quit, plus `SettingsFeature`'s clear-token logout) calls `clearModelPickerPrefs()`; a
+first `.task` of a presentation. Every full sign-out (`ServerDataCleaner.clearAll`) calls
+`clearModelPickerPrefs()`; a
 different-user re-auth's
 `clearIdentityScopedPrefs` deliberately leaves them, like the read-aloud toggle.
 

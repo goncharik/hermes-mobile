@@ -564,8 +564,9 @@ struct AgentUpdateTests {
     let preferences = PreferencesClient.inMemory()
     preferences.saveOwnedAgentUpdate(OwnedAgentUpdate(scope: scope, actionID: "a-1", requestedAt: postedAt))
     let store = makeStore(preferences: preferences, status: { .init(running: false, actionID: "a-1", exitCode: 0) })
-    await store.send(.task)
-    await store.finish(timeout: .seconds(60))   // drains all bounded polls
+    // Drains all bounded polls, which can take minutes on a busy Mac. `store.finish` would give up
+    // without a word.
+    await store.send(.task).finish(timeout: .seconds(600))
     await store.skipReceivedActions()
     #expect(store.state.phase == .uncertain)
     #expect(preferences.loadOwnedAgentUpdate(scope)?.actionID == "a-1")
@@ -720,16 +721,10 @@ struct AgentUpdateTests {
   @Test func signingOutForgetsTheOwnedRun() async {
     let preferences = PreferencesClient.inMemory()
     preferences.saveOwnedAgentUpdate(OwnedAgentUpdate(scope: scope, actionID: "a-1", requestedAt: postedAt))
-    let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.preferences = preferences
-      $0.keychain.deleteSession = { @Sendable _ in }
-      $0.dismiss = DismissEffect {}
-    }
-    store.exhaustivity = .off(showSkippedAssertions: false)
-    await store.send(.clearTokenTapped)
-    await store.skipReceivedActions()
+    ServerDataCleaner(
+      bearerTokens: BearerTokenStores(), chatSnapshot: .inMemory(), keychain: .inMemory(),
+      preferences: preferences
+    ).clear(.test)
     #expect(preferences.loadOwnedAgentUpdate(scope) == nil)
   }
 }

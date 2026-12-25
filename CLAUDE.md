@@ -63,6 +63,11 @@ bullets below are the compressed rules.
   so sets that can hold it use `containsMatch`/`insertMatching`/`removeMatching`.
 - **Never `HTTPCookieStorage.shared`, `URLSession.shared` or a `.default` configuration**: they
   share one jar between servers. Only `ServerMigration.swift` touches that jar, to empty it.
+- **Add server** (Settings) is `ConnectionFeature` with `State(adding:)` in a sheet: listed last and
+  only after the sign-in worked; giving up leaves nothing (`AppFeature` clears on `signInURL`); a
+  listed address is refused (`Server.isSameAgent`). **Remove server** (`AppFeature.removeServer`)
+  touches only that server; the last one is the full `signOut`. What a reducer stores for a server it
+  writes synchronously: an effect could write it back after the removal.
 - **An unreadable Keychain (`KeychainRead.unreadable`) is retried, never a sign-out.** Clear data
   only through `ServerDataCleaner` (`clear` one server, `clearAll` = full sign-out). Details:
   `docs/features/servers.md`.
@@ -140,7 +145,7 @@ bullets below are the compressed rules.
   goes through `BearerTokenStore.validAccessToken()`** — the server's store
   (`bearerTokens.store(for:)`) owns its token pair and is the only refresh path; never read the Keychain or `expiresAt` directly. One synchronization
   domain (no state outside its lock, no `await` under it); revocation = DELIBERATE abandonment
-  (`clear` requires a `BearerStoreClaim`). Ordering: `rest.logout`/`rest.unregisterPush` BEFORE
+  (`clear` requires a `BearerStoreClaim`; only `ServerDataCleaner` may `abandon()`). Ordering: `rest.logout`/`rest.unregisterPush` BEFORE
   the store's `clear(claim:)`; `detachPersistence()` BEFORE every `keychain.deleteSession(_:)`.
   `rest.logout` is the one deliberate never-swallow exception. Details:
   `docs/features/oauth-sign-in.md`.
@@ -389,13 +394,14 @@ bullets below are the compressed rules.
   duplicated per feature. Attach the overlay where nothing can swallow it (before a
   bottom `.safeAreaInset`; on the transcript, not the outer `VStack`); announce every
   copy to VoiceOver off the token.
-- **Settings is a home TAB: ONE `Form` (six groups) + a `SettingsPath` stack** owned by
+- **Settings is a home TAB: ONE `Form` (five groups) + a `SettingsPath` stack** owned by
   `SettingsView`, layered over the WHOLE split view in `AppView` (never inside a column — that
   nests stacks); state seeded on select, dropped on leave (`closeSettingsTab()`); every chat
   route (push tap, intent, open, new session) leaves the tab. Rows
   push by reducer append, never `NavigationLink`. The Form keeps the device-wide rows; the
   Servers section lists every server and pushes its page (`ServerPageFeature`: name, sign-in,
-  updater, profiles, push plugin). **Every action there uses the page's connection, never "the
+  updater, profiles, push plugin, Remove server, which is the only sign-out) and ends with Add
+  server. **Every action there uses the page's connection, never "the
   current server"**; what must outlive the page goes up by delegate (profile rename / delete run in
   `SessionListFeature`).
   App icons: every set is an alternate in `Project.swift` (primary included — it differs
@@ -422,13 +428,15 @@ bullets below are the compressed rules.
   and not detached (compact marker on top, or any slot in regular) → in-place hydrate, no
   navigation; matches a detached slot (compact only) → push marker + `.reattached`;
   different session → replace slot + SET the path (single new marker in compact, empty in
-  regular; never stack). Cold-launch taps replay through this same path. A push names no profile:
-  the slot, a loaded row, then the profile the phone stored the chat under
-  (`ChatSnapshotClient.storedProfile`) decide, else the pills' choice, else the last new chat's. A
-  session not found there is asked for in one more profile (`fallbackProfileName`), then shows that
-  and never becomes a new chat (`isOpenedByID`); a missing profile (`isProfileNotFound`, never part
-  of `isSessionNotFound`) counts as not found there. The next tap looks it up again, and its pushes
-  are not silenced (`wasNotFound`).
+  regular; never stack). Cold-launch taps replay through this same path. A push names no server and
+  no profile: the slot, then the loaded rows, then `SessionLookup` asks every server and profile
+  (`GET /api/sessions/{id}`; the newest wins). Nobody has it → the list says so and names the silent
+  servers; **never create a chat for it**. An approval's badge entry goes when the chat opens or when
+  everyone said 404, and stays while a server was silent. A chat opened by id that turns out gone
+  (`isOpenedByID`; also `isProfileNotFound`, never part of `isSessionNotFound`) shows "not found", is
+  looked up again on the next tap and does not silence its pushes (`wasNotFound`).
+- **The phone registers for push with every added server**; `pushAvailable` is per server, the token
+  and the permission are the phone's.
 - **App Intents and quick actions (#93) only route** (quick actions = dynamic shortcut items
   set via `QuickActionsClient` only while signed in, routed by `QuickActionSceneDelegate`; App
   Shortcuts never reach the long-press menu): `LaunchIntentBridge` → `launchIntentReceived` → the
@@ -440,7 +448,7 @@ bullets below are the compressed rules.
 - **Widgets, controls and the Live Activity (#138) are thin**: the `HermesWidgets` extension
   links ONLY the Foundation-only `HermesWidgetKit` (no network, no Keychain); every tap is a
   `hermesmobile://` URL → `LaunchIntentBridge.received(url:)` (`.openSession` = push-tap
-  routing, server-guarded stash). Content derives ONLY from the `agentStatus` edge
+  routing, on the server the link names; rows, links and the activity content carry the server id). Content derives ONLY from the `agentStatus` edge
   (`.onChange(of: \.agentStatusInputs)`; nil = hold, never end); scene edges only restamp,
   toggle-off / landing sweep / logout only end or clear. Both the App Group mirror and the
   aggregate activity (foreground-only start) are stamped `freshUntil` (8 h foreground, ≤ 40 s

@@ -20,7 +20,10 @@ struct WidgetSurfacesTests {
   }
 
   private func row(_ id: String, _ status: SessionStatus) -> WidgetSessionRow {
-    WidgetSessionRow(id: id, title: "Title \(id)", status: status, updatedAt: updatedAt)
+    WidgetSessionRow(
+      sessionID: id, title: "Title \(id)", status: status, updatedAt: updatedAt,
+      server: ServerID.test.rawValue
+    )
   }
 
   /// A list that has had its first unfiltered fetch (`statusSessions` set), so `agentStatus`
@@ -241,7 +244,7 @@ struct WidgetSurfacesTests {
   /// still waiting out its debounce never lands after the clear.
   @Test func everyLogoutClearsTheMirrorAndDropsAPendingWrite() async {
     for action in [
-      AppFeature.Action.home(.delegate(.disconnect)),
+      AppFeature.Action.home(.delegate(.removeServer(.test))),
       .connectionFailed(.delegate(.logoutConfirmed)),
       .reauth(.presented(.delegate(.quit))),
       .reauth(.presented(.delegate(.reauthenticated(
@@ -293,6 +296,7 @@ struct WidgetSurfacesTests {
       activeCount: ids.count,
       headlineTitle: titled ? "Title \(ids[0])" : nil,
       headlineSessionID: ids[0],
+      headlineServerID: ServerID.test.rawValue,
       status: status
     )
   }
@@ -371,7 +375,8 @@ struct WidgetSurfacesTests {
     await store.receive(\.liveActivityStarted)
     #expect(store.state.liveActivityID == "activity-1")
     let content = AgentActivityContent(
-      activeCount: 1, headlineTitle: "new", headlineSessionID: "new", status: .working
+      activeCount: 1, headlineTitle: "new", headlineSessionID: "new",
+      headlineServerID: ServerID.test.rawValue, status: .working
     )
     #expect(activity.calls.value == [
       .endAll, .start(content, staleDate: now.addingTimeInterval(Self.foreground)),
@@ -420,7 +425,8 @@ struct WidgetSurfacesTests {
     }
     await store.finish()
     let done = AgentActivityContent(
-      activeCount: 0, headlineTitle: "Title s1", headlineSessionID: "s1", status: .done
+      activeCount: 0, headlineTitle: "Title s1", headlineSessionID: "s1",
+      headlineServerID: ServerID.test.rawValue, status: .done
     )
     #expect(activity.calls.value == [
       .end("a1", done, dismissAfter: now.addingTimeInterval(5 * 60)),
@@ -751,7 +757,7 @@ struct WidgetSurfacesTests {
 
     await store.send(.home(.profilePicked(SessionScope(serverID: .test, profileName: "work"))))
     #expect(store.state.home?.visibleSessions.isEmpty == true)
-    #expect(store.state.agentStatus?.rows.map(\.id) == ["s1"])
+    #expect(store.state.agentStatus?.rows.map(\.sessionID) == ["s1"])
     await clock.advance(by: .seconds(1))
     await store.finish()
     #expect(mirror.writes.value.isEmpty)
@@ -852,10 +858,48 @@ struct WidgetSurfacesTests {
     ])
   }
 
+  /// A running chat of a named profile leaves the slot for a new chat. Its turn goes on on the
+  /// server, so its loaded row still counts it and the activity stays.
+  @Test func aRunningChatThatLeavesTheSlotStillCounts() async {
+    let activity = ActivityRecorder()
+    let clock = TestClock()
+    let id = ChatID.test("s-work", profile: "work")
+    var home = fetchedHome([
+      Session(id: id, title: "Title s-work", updatedAt: updatedAt, isActive: true),
+    ])
+    home.profiles = [Profile(name: "default", isDefault: true), Profile(name: "work")]
+    home.profilesSupported = true
+    var chat = ChatFeature.State(
+      connection: connection, resumeStoredID: "s-work", profileName: "work", title: "Title s-work"
+    )
+    chat.isSending = true
+    var state = AppFeature.State(
+      home: home, path: StackState([ChatScreen.State(sessionKey: "s-work")]), liveChat: chat
+    )
+    let content = AgentActivityContent(
+      activeCount: 1, headlineTitle: "Title s-work", headlineSessionID: "s-work",
+      headlineProfile: "work", headlineServerID: ServerID.test.rawValue, status: .working
+    )
+    state.liveActivity = seat("a1", content)
+    let store = makeStore(state, activity: activity, clock: clock)
+    store.exhaustivity = .off(showSkippedAssertions: false)
+    #expect(store.state.agentStatus?.activityContent == content)
+
+    await store.send(.home(.delegate(.createSession(initialComposerText: nil))))
+    await store.receive(\.fillLiveChat)
+    #expect(store.state.liveChat?.isPristineNewChat == true)
+    #expect(store.state.agentStatus?.activityContent == content)
+    await clock.advance(by: .seconds(5))
+    await store.skipReceivedActions(strict: false)
+    #expect(store.state.liveActivity == seat("a1", content))
+    #expect(activity.calls.value.isEmpty)
+    await store.skipInFlightEffects(strict: false)
+  }
+
   /// Every identity teardown ends every activity, drops the seat and a pending update.
   @Test func everyLogoutEndsTheActivity() async {
     for action in [
-      AppFeature.Action.home(.delegate(.disconnect)),
+      AppFeature.Action.home(.delegate(.removeServer(.test))),
       .connectionFailed(.delegate(.logoutConfirmed)),
       .reauth(.presented(.delegate(.quit))),
       .reauth(.presented(.delegate(.reauthenticated(
@@ -957,7 +1001,8 @@ struct WidgetSurfacesTests {
       $0.liveActivity = nil
     }
     let done = AgentActivityContent(
-      activeCount: 0, headlineTitle: "Title s1", headlineSessionID: "s1", status: .done
+      activeCount: 0, headlineTitle: "Title s1", headlineSessionID: "s1",
+      headlineServerID: ServerID.test.rawValue, status: .done
     )
     #expect(activity.calls.value == [
       .end("a1", done, dismissAfter: now.addingTimeInterval(5 * 60)),
@@ -1147,7 +1192,7 @@ struct WidgetSurfacesTests {
   /// Every identity teardown drops the push marks with the rest of the identity's state.
   @Test func everyLogoutDropsThePushMarks() async {
     for action in [
-      AppFeature.Action.home(.delegate(.disconnect)),
+      AppFeature.Action.home(.delegate(.removeServer(.test))),
       .connectionFailed(.delegate(.logoutConfirmed)),
       .reauth(.presented(.delegate(.quit))),
       .reauth(.presented(.delegate(.reauthenticated(

@@ -63,8 +63,9 @@ AppFeature                 // root nav + launch auto-connect; onboarding until c
 │  │                       //   delete on the row's own server and profile; a line per server with
 │  │                       //   a problem; working-glow auto-poll; the Settings tab + Archived +
 │  │                       //   AddProfile sheets
-│  ├─ SettingsFeature      // six-group Form; SettingsPath stack → ServerPageFeature (one server:
-│  │                       //   sign-in, updater, profiles, push plugin) / AppIconPickerFeature /
+│  ├─ SettingsFeature      // five-group Form; the Add server sheet (ConnectionFeature);
+│  │                       //   SettingsPath stack → ServerPageFeature (one server: sign-in,
+│  │                       //   updater, profiles, push plugin, remove) / AppIconPickerFeature /
 │  │                       //   DiagnosticsFeature (live debug log + copy report) /
 │  │                       //   AcknowledgementsFeature (docs/features/settings.md)
 │  ├─ ArchivedSessionsFeature // archived list (?archived=only); restore + open delegate +
@@ -156,8 +157,9 @@ migration and clearing live in `docs/features/servers.md`.
   usage, and a per-session turn-start timestamp so a cold open can paint immediately before the
   server responds. The cache can only make the UI appear *faster*, never *differ* from the
   server: on hydrate the server wins, cached rows are replaced wholesale (no merge/dedup), and
-  the whole store is wiped on every sign-out (Settings → Sign out, Log Out on the retry screen,
-  Quit on the re-login sheet). One server's part is wiped when another user signs in there: a
+  the whole store is wiped on every full sign-out (removing the last server, Log Out on the retry
+  screen, Quit on the re-login sheet). One server's part is wiped when that server is removed
+  (`docs/features/servers.md`, "Removing a server") and when another user signs in there: a
   re-login as a different user, or a sign-in after rejected credentials (below). A snapshot write
   runs in an effect, so it goes through `unlessWiped`: one still in flight at the wipe of its
   server is dropped, never written back. `.inMemory()` test variant.
@@ -317,7 +319,8 @@ port) and probes it with `HermesRESTClient.probeStatus`, which classifies the ra
 to `RESTError`. The success is a `ServerProbe` carrying the URL that answered, and Sign in
 connects to and saves that URL. Popping Sign in cancels its effects, including an OAuth
 attempt. The launch path keeps `rest.status`/`RESTError`. Entry points, the failure table, the
-Local Network hint, the push card and the tips: `docs/features/onboarding.md`.
+Local Network hint, the push card and the tips: `docs/features/onboarding.md`. Settings runs the same
+two steps in a sheet to add another server (`State(adding:)`).
 
 **Persistence + re-auth.** The `AuthSession` (cookies + username + provider, the bearer pair, or
 the bare token) is stored in `KeychainClient` and rehydrated on launch — a `.bearer` restore
@@ -548,7 +551,9 @@ the feature is split across **three artifacts** — only the iOS app lives in th
   publisher operates; the only place the `.p8` / ES256 JWT lives. Lives in its own **private**
   repo: `git@github.com:goncharik/hermes-mobile-push-gateway.git` (it holds the Apple secret).
 - **iOS app** (this repo) — `PushClient` + reducer wiring; registers its device token with
-  the user's own agent over the private network and handles incoming pushes.
+  every added server over the private network and handles incoming pushes. A push names only a
+  session id, so a tap on a chat that is not loaded asks the servers which one has it
+  (`SessionLookup`, `docs/features/servers.md`).
 
 This is the Home Assistant push model. **Privacy:** only a generic title/body + `session_id`
 ever transit the gateway; real message content is fetched in-app over the private network.
@@ -557,7 +562,7 @@ ever transit the gateway; real message content is fetched in-app over the privat
 `{device_token, apns_env, app_version}` (auth as for any `/api/` route) and tears down via
 `/unregister`. **The app never signs pushes**, so registration returns nothing the app must
 persist (no secret). A `404` from the register route means the plugin isn't installed → the app
-sets `pushAvailable = false` and hides the toggle (same capability-gating as attach/profiles).
+sets that server's `pushAvailable = false` (same capability-gating as attach/profiles).
 The system permission prompt fires only from the session list's "Turn on" card (#136); an
 already-granted permission registers silently (`docs/features/onboarding.md`).
 The plugin POSTs `{device_token, apns_env, type, session_id, title, body, thread_id, capability}`
@@ -807,9 +812,9 @@ slash pipeline: exec → directive / `command.dispatch` fallback / alias hop) th
 `HealCursor` through its RPCs, so it heals at most once and every later RPC targets the healed id.
 
 The hydrate's own `session.resume` recreates on the same error, with one exception: a chat opened by
-a push or widget tap that was never hydrated asks in one more profile, then shows "not found". It
-does the same when the agent answers that the profile itself is gone (`isProfileNotFound`)
-(`docs/features/push-notifications.md`, "Which profile a tap opens").
+a push or widget tap that was never hydrated shows "not found". It does the same when the agent
+answers that the profile itself is gone (`isProfileNotFound`)
+(`docs/features/push-notifications.md`, "Which chat a tap opens").
 
 On a canonical session-authority host (`session_authority: true` on the ready, v0.22.3+),
 `prompt.submit` must carry a `submission_id` or it is refused with `invalid_params` (#158). The

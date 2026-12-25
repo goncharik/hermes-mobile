@@ -1,5 +1,6 @@
 import ComposableArchitecture
 import Foundation
+import Testing
 
 @testable import HermesKit
 
@@ -32,8 +33,8 @@ extension ChatID: ExpressibleByStringLiteral {
     ChatID(serverID: .test, profileName: profile, sessionID: sessionID)
   }
 
-  /// A chat named by a push alone, so with its profile unknown. Before any server is listed it
-  /// counts for the migrated one, until the landing gives the real server.
+  /// A chat named by a push alone, so with its profile unknown. The server is `.unknown` too unless
+  /// exactly one is listed.
   static func pushed(_ sessionID: String, on server: ServerID) -> ChatID {
     ChatID(serverID: server, profile: .unknown, sessionID: sessionID)
   }
@@ -112,6 +113,129 @@ extension ChatSnapshotClient {
   }
 }
 
+// MARK: - Looking a chat up
+
+extension DependencyValues {
+  /// Every server has whatever chat a push or a link asks for, and no profiles. The lookup's time
+  /// limit never comes.
+  mutating func serversHaveEveryChat() {
+    continuousClock = TestClock()
+    hermesProfiles.list = { @Sendable _ in throw RESTError.notFound }
+    hermesREST.session = { @Sendable server, id, profile in
+      Session(id: ChatID(serverID: server.serverID, profileName: profile, sessionID: id))
+    }
+  }
+}
+
+// MARK: - Two servers
+
+/// The whole app over in-memory clients and two fake agents: "Home" (`.test`, the server the app
+/// runs) with the profiles `default` and `family`, and "Work" (`.other`) with `default` and
+/// `coder`. Their lists have the chat `a` (Home, `default`) and `c` (Work, `coder`).
+@MainActor
+struct TwoServerPhone {
+  let preferences: PreferencesClient
+  let transports = ServerTransports()
+  let keychain: KeychainClient
+  let snapshots = ChatSnapshotClient.inMemory()
+  let tokens = BearerTokenStores()
+  let clock = TestClock()
+  let agents = FakeAgents()
+  let push = PushClient.inMemory()
+  /// The methods sent over a chat's socket.
+  let sent = LockIsolated<[String]>([])
+
+  nonisolated static let now = Date(timeIntervalSince1970: 1_780_000_000)
+  nonisolated static let home = Server(id: .test, name: "Home", address: "http://home.tailnet:9119")
+  nonisolated static let work = Server(id: .other, name: "Work", address: "http://work.tailnet:9119")
+  nonisolated static let homeDefault = SessionScope(serverID: .test)
+  nonisolated static let homeFamily = SessionScope(serverID: .test, profileName: "family")
+  nonisolated static let workDefault = SessionScope(serverID: .other)
+  nonisolated static let workCoder = SessionScope(serverID: .other, profileName: "coder")
+
+  init(servers: [Server] = [home, work]) throws {
+    var preferences = PreferencesClient.inMemory()
+    preferences.newServerID = { _ in .other }
+    self.preferences = preferences
+    keychain = .inMemory(transports: transports)
+    preferences.saveServers(servers)
+    for server in servers { try keychain.saveSession(server.id, .token("tok")) }
+    agents.profiles.setValue([.test: ["default", "family"], .other: ["default", "coder"]])
+    agents.chats.setValue([
+      Self.homeDefault: [Self.chat("a", Self.homeDefault, minutesAgo: 10)],
+      Self.workCoder: [Self.chat("c", Self.workCoder, minutesAgo: 20)],
+    ])
+  }
+
+  nonisolated static func id(_ sessionID: String, _ scope: SessionScope) -> ChatID {
+    ChatID(serverID: scope.serverID, profileName: scope.profileName, sessionID: sessionID)
+  }
+
+  nonisolated static func chat(
+    _ sessionID: String, _ scope: SessionScope, minutesAgo: Double, active: Bool? = nil
+  ) -> Session {
+    Session(
+      id: id(sessionID, scope), title: sessionID,
+      updatedAt: now.addingTimeInterval(-minutesAgo * 60), messageCount: 1, isActive: active
+    )
+  }
+
+  func cookies(of server: ServerID) -> [HTTPCookie] {
+    transports.session(for: server).configuration.httpCookieStorage?.cookies ?? []
+  }
+
+  func app(
+    _ state: AppFeature.State = AppFeature.State(),
+    _ prepare: @escaping (inout DependencyValues) -> Void = { _ in }
+  ) -> StoreOf<AppFeature> {
+    Store(initialState: state) {
+      AppFeature()
+    } withDependencies: {
+      $0.preferences = preferences
+      $0.keychain = keychain
+      $0.chatSnapshot = snapshots
+      $0[BearerTokenStores.self] = tokens
+      $0.continuousClock = clock
+      $0.date = .constant(Self.now)
+      $0.sessionListCalendar = Calendar(identifier: .gregorian)
+      $0.uuid = .incrementing
+      $0.push = push.client
+      $0.hermesGateway.connect = { @Sendable _ in AsyncStream { $0.yield(GatewayFrame(.ready)) } }
+      $0.hermesGateway.send = { @Sendable [sent] method, _ in
+        sent.withValue { $0.append(method) }
+        return .object([:])
+      }
+      agents.stub(&$0)
+      prepare(&$0)
+    }
+  }
+
+  /// The app after a launch, with the rows of every server loaded.
+  func launchedApp(
+    _ state: AppFeature.State = AppFeature.State(),
+    _ prepare: @escaping (inout DependencyValues) -> Void = { _ in }
+  ) async -> StoreOf<AppFeature> {
+    let store = app(state, prepare)
+    store.send(.task)
+    await waitUntil { store.home != nil }
+    store.send(.home(.task))
+    let listed = Set(preferences.loadServers().map(\.id))
+    let rows = agents.chats.value.filter { listed.contains($0.key.serverID) }.flatMap(\.value)
+    await waitUntil {
+      store.home?.isLoading == false
+        && Set(store.home?.statusSessions?.ids ?? []).isSuperset(of: rows.map(\.id))
+    }
+    return store
+  }
+}
+
+extension BearerTokenStores {
+  /// The token a request to the server would carry; `nil` once its store is empty.
+  func accessToken(for server: ServerID) async -> String? {
+    try? await store(for: server).validAccessToken { _, session in session }
+  }
+}
+
 // MARK: - Session list
 
 // The list with one server: its facts read straight off the state, and its answers without the
@@ -136,6 +260,11 @@ extension SessionListFeature.State {
   var cronJobsSupported: Bool {
     get { servers[id: runningServerID]?.cronJobsSupported ?? false }
     set { servers[id: runningServerID]?.cronJobsSupported = newValue }
+  }
+
+  var pushAvailable: Bool {
+    get { servers[id: runningServerID]?.pushAvailable ?? false }
+    set { servers[id: runningServerID]?.pushAvailable = newValue }
   }
 
   var pendingProfileRenames: IdentifiedArrayOf<SessionListFeature.PendingProfileRename> {

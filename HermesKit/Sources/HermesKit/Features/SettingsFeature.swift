@@ -1,15 +1,15 @@
 import ComposableArchitecture
 import Foundation
 
-/// The Settings tab, in six groups: Servers, App, Notifications, Feedback, About, Sign out.
+/// The Settings tab, in five groups: Servers, App, Notifications, Feedback, About.
 /// Everything about one server is on its page (`ServerPageFeature`); this screen keeps the
 /// device-wide rows. The rows push through `path` (`SettingsPath`: a server's page, App Icon,
 /// Diagnostics, Acknowledgements). The live debug log lives in `DiagnosticsFeature`, subscribed
 /// only while that screen is on screen.
 ///
-/// Sign out is surfaced to the parent via a delegate: it clears the stored sessions in whatever
-/// auth regime and returns the app to onboarding. A page's own delegates go up as `.server`,
-/// with the connection of that page.
+/// A page's own delegates go up as `.server`, with the connection of that page. "+ Add server"
+/// presents the onboarding's Server and Sign in steps as a sheet (`addServer`); nothing is stored
+/// before a sign-in worked, and `AppFeature` clears what an abandoned one left.
 @Reducer
 public struct SettingsFeature {
   @ObservableState
@@ -50,6 +50,8 @@ public struct SettingsFeature {
     /// read on appearance. `false` turns the Live Activity footer into an "off in iOS
     /// Settings" note; the toggle stays usable (the pref is kept for when iOS allows them).
     public var liveActivitiesAllowedBySystem: Bool
+    /// The "+ Add server" sheet.
+    @Presents public var addServer: ConnectionFeature.State?
 
     /// `servers` is the stored list. `pushAvailable`, `deleteSupported` and `agentVersion` are
     /// facts of the server the app runs, the one of `connection`.
@@ -82,7 +84,7 @@ public struct SettingsFeature {
           guard server.id != connection.serverID else {
             return SettingsServer(
               server: server, connection: connection, agentVersion: agentVersion,
-              deleteSupported: deleteSupported, pushVerdict: pushAvailable
+              deleteSupported: deleteSupported, pushAvailable: pushAvailable
             )
           }
           // An address is parsed before it is listed, so this drops nothing.
@@ -139,20 +141,32 @@ public struct SettingsFeature {
 
     /// Follow what the session list knows about its server while the tab stays open. The
     /// connection is taken only when the list's own changed: a page's edit reaches the list a
-    /// step later, by delegate.
-    mutating func syncRunningServer(connection: ServerConnection, pushAvailable: Bool) {
+    /// step later, by delegate. The app runs another server once the first one is removed.
+    mutating func syncRunningServer(_ connection: ServerConnection) {
       let id = connection.serverID
-      if self.connection != connection {
-        self.connection = connection
-        servers[id: id]?.connection = connection
-        updatePages(of: id) { $0.adopt(connection) }
-      }
-      follow(id) { $0.pushVerdict = pushAvailable }
+      guard self.connection != connection else { return }
+      self.connection = connection
+      servers[id: id]?.connection = connection
+      updatePages(of: id) { $0.adopt(connection) }
+      for server in servers.ids { follow(server) { $0.isRunning = server == id } }
     }
 
-    /// The list's verdict on a server's session delete.
-    mutating func syncDeleteSupported(_ isSupported: Bool, of server: ServerID) {
-      follow(server) { $0.deleteSupported = isSupported }
+    /// The list's verdicts on what a server supports.
+    mutating func syncCapabilities(
+      of server: ServerID, deleteSupported: Bool, pushAvailable: Bool
+    ) {
+      follow(server) {
+        $0.deleteSupported = deleteSupported
+        $0.pushAvailable = pushAvailable
+      }
+    }
+
+    /// A server was removed: its row goes, and its page with everything pushed over it.
+    mutating func removeServer(_ id: ServerID) {
+      servers.remove(id: id)
+      if let page = path.ids.first(where: { path[id: $0, case: \.server]?.info.id == id }) {
+        path.pop(from: page)
+      }
     }
 
     /// Change a server's facts in its row and on its open page.
@@ -226,7 +240,9 @@ public struct SettingsFeature {
     /// The "Acknowledgements" row — pushes the open-source list.
     case acknowledgementsRowTapped
     case path(StackActionOf<SettingsPath>)
-    case clearTokenTapped
+    /// "+ Add server", the last row of the Servers section: opens the sheet.
+    case addServerTapped
+    case addServer(PresentationAction<ConnectionFeature.Action>)
     /// The current OS authorization status, read on appearance (drives the toggle).
     case authorizationStatusLoaded(PushAuthorizationStatus)
     /// User flipped the "Notify me about approvals" toggle.
@@ -243,7 +259,8 @@ public struct SettingsFeature {
 
     @CasePathable
     public enum Delegate {
-      case disconnect             // token cleared → back to onboarding
+      /// A server was added: signed in, stored and listed.
+      case serverAdded(ServerConnection)
       /// Something on a server's page, with that page's connection.
       case server(ServerConnection, ServerPageFeature.Action.Delegate)
       /// The default swipe action changed — the session list mirrors it immediately so the
@@ -263,13 +280,11 @@ public struct SettingsFeature {
   @Dependency(\.keychain) var keychain
   @Dependency(\.liveActivity) var liveActivity
   @Dependency(\.preferences) var preferences
-  @Dependency(\.chatSnapshot) var chatSnapshot
   @Dependency(\.debugLog) var debugLog
   @Dependency(\.hermesREST) var rest
   @Dependency(\.push) var push
   @Dependency(\.bearerTokens) var bearerTokens
   @Dependency(\.continuousClock) var clock
-  @Dependency(\.dismiss) var dismiss
 
   public init() {}
 
@@ -285,14 +300,8 @@ public struct SettingsFeature {
         for id in state.servers.ids {
           state.servers[id: id]?.readSignIn(keychain: keychain, bearerTokens: bearerTokens)
         }
-        let checks = state.servers.filter { !$0.signInUnreadable }.map { server in
-          Effect<Action>.run { [rest, debugLog, connection = server.connection] send in
-            let check = await checkServer(connection, rest: rest, debugLog: debugLog)
-            await send(.serverChecked(connection.serverID, check))
-          }
-        }
         return .merge(
-          .merge(checks),
+          .merge(state.servers.filter { !$0.signInUnreadable }.map { check($0.connection) }),
           .run { [appIcon] send in
             await send(.currentAppIconLoaded(appIcon.current()))
           },
@@ -317,6 +326,23 @@ public struct SettingsFeature {
             )
           )
         )
+        return .none
+
+      case .addServerTapped:
+        state.addServer = ConnectionFeature.State(adding: preferences.loadServers())
+        return .none
+
+      case let .addServer(.presented(.delegate(.connected(connection)))):
+        // The Sign in step stored the sign-in and listed the server, after the others.
+        state.addServer = nil
+        guard let server = preferences.loadServers().first(where: { $0.id == connection.serverID })
+        else { return .none }
+        state.servers.updateOrAppend(
+          SettingsServer(server: server, connection: connection, isRunning: false)
+        )
+        return .merge(check(connection), .send(.delegate(.serverAdded(connection))))
+
+      case .addServer:
         return .none
 
       case let .authorizationStatusLoaded(status):
@@ -350,12 +376,14 @@ public struct SettingsFeature {
         if granted {
           state.notificationsEnabled = true
           state.notificationsDenied = false
-          // Granted → ensure this device is registered (reuse the C4 register path: obtain a
-          // device token within a bounded wait, then register it). Best-effort.
-          return .run { [rest, push, preferences, clock, connection = state.connection] _ in
+          // Granted → ensure this device is registered with every server it is signed in to (reuse
+          // the C4 register path: obtain a device token within a bounded wait, then register it).
+          // Best-effort.
+          let connections = state.servers.map(\.connection).filter { $0.auth != .token("") }
+          return .run { [rest, push, preferences, clock] _ in
             _ = await ensurePushRegistered(
               rest: rest, push: push, preferences: preferences,
-              connection: connection, clock: clock
+              connections: connections, clock: clock
             )
           }
         } else {
@@ -433,21 +461,6 @@ public struct SettingsFeature {
       case .path:
         return .none
 
-      case .clearTokenTapped:
-        // A full sign-out: every server's session (token, cookies), prefs, chats and drafts.
-        // The server-side half of this logout is `AppFeature.serverSideLogout`, reached
-        // through the `.disconnect` delegate below; it still needs this server's tokens.
-        ServerDataCleaner(
-          bearerTokens: bearerTokens, chatSnapshot: chatSnapshot, keychain: keychain,
-          preferences: preferences
-        )
-        .clearAll(signingOutOf: state.connection)
-        debugLog.clear() // the gateway event log is per-server too (diagnostics report)
-        return .merge(
-          .send(.delegate(.disconnect)),
-          .run { [dismiss] _ in await dismiss() }
-        )
-
       case .delegate:
         return .none
       }
@@ -455,9 +468,19 @@ public struct SettingsFeature {
     .forEach(\.path, action: \.path) {
       SettingsPath.body
     }
+    .ifLet(\.$addServer, action: \.addServer) {
+      ConnectionFeature()
+    }
     Reduce { state, _ in
       state.mirrorOpenPages()
       return .none
+    }
+  }
+
+  private func check(_ connection: ServerConnection) -> Effect<Action> {
+    .run { [rest, debugLog] send in
+      let check = await checkServer(connection, rest: rest, debugLog: debugLog)
+      await send(.serverChecked(connection.serverID, check))
     }
   }
 }
@@ -467,7 +490,7 @@ public struct SettingsFeature {
 /// — otherwise `testPushStatus` would stay `.sending` forever.
 private let pushTokenWaitSeconds: UInt64 = 5
 
-/// Ensure this device is registered with the agent's push plugin — mirrors the C4
+/// Ensure this device is registered with the push plugin of each server — mirrors the C4
 /// `SessionListFeature` register path (obtain a device token, `registerPush` it threading the
 /// compile-time APNs env + app version). The app never signs pushes (the plugin signs with a
 /// shared secret), so there is nothing to persist on success.
@@ -475,13 +498,13 @@ private let pushTokenWaitSeconds: UInt64 = 5
 /// Shared by the toggle-grant and a server page's "send test notification" paths. The wait for a device token
 /// is **bounded** (`pushTokenWaitSeconds`): the first emitted token wins, but if none arrives
 /// in time we fall back to the last persisted token. Returns `true` when registration
-/// succeeded so the caller can surface a failure instead of hanging.
+/// succeeded on all of them, so the caller can surface a failure instead of hanging.
 @Sendable
 func ensurePushRegistered(
   rest: HermesRESTClient,
   push: PushClient,
   preferences: PreferencesClient,
-  connection: ServerConnection,
+  connections: [ServerConnection],
   clock: any Clock<Duration>
 ) async -> Bool {
   // Race the live token stream against a timeout; fall back to the persisted token.
@@ -501,10 +524,17 @@ func ensurePushRegistered(
 
   guard let token else { return false }
   preferences.savePushDeviceToken(token)
-  do {
-    try await rest.registerPush(connection, token, PushClient.apnsEnv, push.appVersion())
-    return true
-  } catch {
-    return false
+  return await withTaskGroup(of: Bool.self) { group in
+    for connection in connections {
+      group.addTask {
+        do {
+          try await rest.registerPush(connection, token, PushClient.apnsEnv, push.appVersion())
+          return true
+        } catch {
+          return false
+        }
+      }
+    }
+    return await group.reduce(true) { $0 && $1 }
   }
 }

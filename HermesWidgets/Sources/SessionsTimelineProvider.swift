@@ -46,23 +46,23 @@ extension WidgetSessionSnapshot {
       isSignedIn: true,
       rows: [
         WidgetSessionRow(
-          id: "demo-1", title: "Review the latest changes", workspace: "hermes",
+          sessionID:"demo-1", title: "Review the latest changes", workspace: "hermes",
           status: .needsInput, updatedAt: now.addingTimeInterval(-60)
         ),
         WidgetSessionRow(
-          id: "demo-2", title: "Polish the session list", workspace: "hermes-mobile",
+          sessionID:"demo-2", title: "Polish the session list", workspace: "hermes-mobile",
           status: .working, updatedAt: now.addingTimeInterval(-120)
         ),
         WidgetSessionRow(
-          id: "demo-3", title: "Add keyboard shortcuts", workspace: "hermes-desktop",
+          sessionID:"demo-3", title: "Add keyboard shortcuts", workspace: "hermes-desktop",
           status: .idle, updatedAt: now.addingTimeInterval(-3_600)
         ),
         WidgetSessionRow(
-          id: "demo-4", title: "Update the documentation", workspace: "docs",
+          sessionID:"demo-4", title: "Update the documentation", workspace: "docs",
           status: .idle, updatedAt: now.addingTimeInterval(-7_200)
         ),
         WidgetSessionRow(
-          id: "demo-5", title: "Fix the search results", workspace: "hermes",
+          sessionID:"demo-5", title: "Fix the search results", workspace: "hermes",
           status: .idle, updatedAt: now.addingTimeInterval(-86_400)
         ),
       ]

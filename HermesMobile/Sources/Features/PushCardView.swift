@@ -15,6 +15,8 @@ import SwiftUI
 /// content, arguments or commands.
 struct PushCardView: View {
   let card: SessionListFeature.PushCard
+  /// The server the install card is about; `nil` with one server.
+  var serverName: String?
   let askAgentButtonTapped: () -> Void
   let enableButtonTapped: () -> Void
   let notNowButtonTapped: () -> Void
@@ -108,8 +110,8 @@ struct PushCardView: View {
     case .installPlugin:
       """
       Notifications come from the small hermes-push plugin on your own agent, and it isn’t \
-      installed yet. Your agent can install it for you. Only a generic alert like “Approval \
-      needed” ever leaves your server.
+      installed\(serverName.map { " on “\($0)”" } ?? "") yet. Your agent can install it for you. \
+      Only a generic alert like “Approval needed” ever leaves your server.
       """
     }
   }

@@ -15,6 +15,8 @@ import Foundation
 /// - A failure lands in `.failed(FailedServerProbe)`: the address, the candidates tried and
 ///   the last one's failure — what the card needs for its copy and its Local Network hint.
 /// - Editing the address resets to `.idle` and cancels an in-flight probe.
+/// - While a server is being added in Settings, one the app has already is refused
+///   (`.alreadyAdded`): by the address that answered, since a typed host can end on `:9119`.
 @Reducer
 public struct ServerStep {
   @ObservableState
@@ -24,13 +26,19 @@ public struct ServerStep {
     /// that probe, so popping back from Sign in never re-probes.
     public var autoProbe: Bool
     public var phase: Phase = .idle
+    /// The servers the app has, while another one is being added; empty in the onboarding, where
+    /// signing in to a known one again is fine.
+    let addedServers: [Server]
 
-    public init(addressText: String = "", autoProbe: Bool = false) {
+    public init(addressText: String = "", autoProbe: Bool = false, addedServers: [Server] = []) {
       self.addressText = addressText
       self.autoProbe = autoProbe
+      self.addedServers = addedServers
     }
 
     public enum Phase: Equatable, Sendable {
+      /// The app has this server already; carries its name.
+      case alreadyAdded(String)
       /// The probe failed; the card renders it.
       case failed(FailedServerProbe)
       case idle
@@ -58,6 +66,24 @@ public struct ServerStep {
       return false
     }
 
+    /// Why Continue went nowhere, under the address field; `nil` unless the server is refused.
+    public var alreadyAddedMessage: String? {
+      guard case let .alreadyAdded(name) = phase else { return nil }
+      return "This server is already added as “\(name)”."
+    }
+
+    private func addedServer(at url: URL) -> Server? {
+      addedServers.first { Server.isSameAgent($0.address, url.absoluteString) }
+    }
+
+    /// Refuse a server the app has. Returns whether it did.
+    mutating func refuseIfAdded(_ urls: [URL]) -> Bool {
+      let found = urls.map(addedServer)
+      guard let server = found.first ?? nil, found.allSatisfy({ $0 != nil }) else { return false }
+      phase = .alreadyAdded(server.shortName)
+      return true
+    }
+
     /// The three rows of the probe checklist, in display order.
     public enum Check: CaseIterable, Equatable, Sendable {
       /// "Reaching <host>" — some candidate answered over HTTP.
@@ -82,7 +108,7 @@ public struct ServerStep {
       let order = Check.allCases
       let index = order.firstIndex(of: check)!
       switch phase {
-      case .idle:
+      case .alreadyAdded, .idle:
         return nil
       case .probing(.reaching):
         return index == 0 ? .running : .pending
@@ -153,6 +179,7 @@ public struct ServerStep {
         return startProbe(&state)
 
       case let .probeResponse(.success(probe)):
+        guard !state.refuseIfAdded([probe.baseURL]) else { return .none }
         state.phase = .idle
         return .send(.delegate(.probeSucceeded(probe)))
 
@@ -170,6 +197,8 @@ public struct ServerStep {
 
   private func startProbe(_ state: inout State) -> Effect<Action> {
     guard !state.isProbing, let address = state.address else { return .none }
+    // Known without asking when every address it could mean is added; the server may be down.
+    guard !state.refuseIfAdded(address.candidates) else { return .none }
     state.phase = .probing(.reaching)
     return .run { [rest, networkPath] send in
       // `candidates` is never empty; the placeholder is always overwritten.

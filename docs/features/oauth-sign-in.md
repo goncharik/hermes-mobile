@@ -250,7 +250,7 @@ registry, never the live one.
   `HermesRESTClient`.** By the time it fires the app has discarded its own credentials and is on
   its way to the login screen, so a failure changes nothing the user could see or act on. It is
   logged, never surfaced, and the closure is non-throwing so no call site can depend on the
-  result. (`AppFeature.unregisterPushOnLogout` swallows too, for the same reason and on the same
+  result. (The unregister in `AppFeature.signOutOnServer` swallows too, for the same reason and on the same
   path — the server prunes dead tokens on a 410.)
 - **Gateway: `.cookie` and `.bearer` SHARE the connect branch** (`case .cookie, .bearer:`).
   Once `mintTicket` takes the whole `AuthSession`, the two gated regimes differ ONLY inside the
@@ -265,16 +265,15 @@ registry, never the live one.
 **`rest.logout` and `rest.unregisterPush` both resolve auth through the store, so both MUST
 fire BEFORE that store's `clear(claim:)`.** A drained store makes either request a silent no-op —
 which for the unregister means this device quietly keeps receiving pushes for an account it
-just left. All three logout paths (`connectionFailed.logoutConfirmed`, `reauth.quit`,
-`.disconnect`) share one `serverSideLogout(connection:)` helper that **concatenates** unregister
-→ logout → drain. Non-bearer connections return the unregister effect unchanged, so token and
+just left. Every way out (`connectionFailed.logoutConfirmed`, `reauth.quit`, removing a server) shares
+one `AppFeature.signOutOnServer(_:pushToken:)` that **concatenates** unregister
+→ logout → drain, for the one server being left. Non-bearer connections return the unregister effect unchanged, so token and
 cookie logout requests stay byte-identical (`tokenAndCookieLogoutSendNoLogoutRequest` asserts
 `/auth/logout` fires zero times for both).
 
 **Every logout path calls `BearerTokenStore.detachPersistence()` synchronously, immediately
-before the server's `keychain.deleteSession(_:)`**: all three go through
-`ServerDataCleaner.clearAll` (`docs/features/servers.md`), and so does clearing one server
-(`clear`). Both logout hops authenticate through the store, so a
+before the server's `keychain.deleteSession(_:)`**: all go through `ServerDataCleaner`
+(`docs/features/servers.md`), `clearAll` for everything and `clear` for one server. Both logout hops authenticate through the store, so a
 pair inside its refresh leeway rotates mid-logout; with the hook still armed that rotation
 rewrites the entry the reducer just deleted and the dead pair is restored on the next launch.
 The detach is synchronous for exactly this reason — an `await`ed one runs after the delete — and
@@ -286,6 +285,11 @@ detach. Both of its hops are best-effort against a server that is often *why* th
 logging out, so each can stall for `URLSession`'s 60 s default while the user completes a fresh
 sign-in on the onboarding screen the same reduction landed them on; an unclaimed `clear()` would
 then erase credentials that just succeeded.
+
+**A drain with nothing to send first is `abandon()`** (`ServerDataCleaner` only: a server that was
+never added, another user's data). It takes no claim and does not look at `Task.isCancelled`: a
+reducer runs on the task of the effect that sent the action, and a sheet that closes itself cancels
+that task.
 
 **`AppFeature` does NOT reseed the store on `.reauthenticated`.** The sign-in leg already put
 the fresh pair there (it is what the sheet's validating call authenticated with) and may have

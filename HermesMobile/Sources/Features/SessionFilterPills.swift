@@ -128,3 +128,35 @@ struct ServerNoticeRow: View {
     .font(.footnote)
   }
 }
+
+/// The line above the list for a chat a notification or a widget asked for that is not loaded:
+/// the servers are being asked, or none has it.
+struct ChatLookupRow: View {
+  let status: ChatLookupStatus
+  let dismissButtonTapped: () -> Void
+
+  var body: some View {
+    HStack(spacing: 8) {
+      if status == .looking {
+        ProgressView()
+          .controlSize(.small)
+          .accessibilityHidden(true)
+      } else {
+        Image(systemName: "questionmark.bubble")
+          .foregroundStyle(.orange)
+          .accessibilityHidden(true)
+      }
+      Text(status.text)
+        .foregroundStyle(.secondary)
+        .fixedSize(horizontal: false, vertical: true)
+      Spacer(minLength: 8)
+      if status != .looking {
+        Button("Dismiss", systemImage: "xmark", action: dismissButtonTapped)
+          .labelStyle(.iconOnly)
+          .foregroundStyle(.secondary)
+          .buttonStyle(.borderless)
+      }
+    }
+    .font(.footnote)
+  }
+}

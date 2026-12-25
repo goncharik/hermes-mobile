@@ -1157,6 +1157,39 @@ final class SessionSnapshotTests: SnapshotTestCase {
     assertSnapshot(of: noticeView(.needsSignIn), as: componentImage(appearance: .light))
   }
 
+  /// The line for a chat a push or a widget asked for: being looked for, and not found while a
+  /// server was silent.
+  private var chatLookupView: some View {
+    VStack(spacing: 24) {
+      ChatLookupRow(status: .looking, dismissButtonTapped: {})
+      ChatLookupRow(
+        status: .notFound("Chat not found. Work didn’t answer, so it may be there."),
+        dismissButtonTapped: {}
+      )
+    }
+    .padding()
+    .frame(width: device.size?.width ?? 390)
+  }
+
+  func testChatLookup_dark() {
+    assertSnapshot(of: chatLookupView, as: componentImage())
+  }
+
+  func testChatLookup_light() {
+    assertSnapshot(of: chatLookupView, as: componentImage(appearance: .light))
+  }
+
+  /// With two servers the install card names the one it is about.
+  func testPushCard_installOnServer() {
+    let card = PushCardView(
+      card: .installPlugin, serverName: "Work",
+      askAgentButtonTapped: {}, enableButtonTapped: {}, notNowButtonTapped: {}
+    )
+    assertSnapshot(
+      of: card.padding().frame(width: device.size?.width ?? 390), as: componentImage()
+    )
+  }
+
   /// The whole list over two servers: pills, a server's line, and the merged cards by date.
   func testSessionList_twoServers() {
     let mobile = "/Users/me/dev/hermes-mobile"

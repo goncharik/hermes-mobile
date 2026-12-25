@@ -22,6 +22,12 @@ struct SessionListView: View {
 
   var body: some View {
     List {
+      if let lookup = store.chatLookup {
+        ChatLookupRow(status: lookup) { store.send(.chatLookupDismissed) }
+          .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 16))
+          .listRowSeparator(.hidden)
+          .listRowBackground(Color.clear)
+      }
       if let error = store.loadError {
         Label(error, systemImage: "exclamationmark.triangle")
           .foregroundStyle(.red)
@@ -187,6 +193,7 @@ struct SessionListView: View {
     let animation: Animation? = reduceMotion ? nil : .snappy
     return PushCardView(
       card: card,
+      serverName: store.pushInstallServerName,
       askAgentButtonTapped: { store.send(.pushCardAskAgentButtonTapped) },
       enableButtonTapped: { store.send(.pushCardEnableButtonTapped, animation: animation) },
       notNowButtonTapped: { store.send(.pushCardNotNowButtonTapped, animation: animation) }

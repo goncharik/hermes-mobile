@@ -147,6 +147,7 @@ struct WidgetLaunchRoutingTests {
       $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.push = PushClient.inMemory().client
       $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
@@ -230,16 +231,17 @@ struct WidgetLaunchRoutingTests {
       AppFeature()
     } withDependencies: {
       $0.push = PushClient.inMemory().client
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
     await store.send(.launchIntentReceived(.openSession(id: "s1", profile: nil))) {
       $0.home?.renamingID = nil
     }
+    // The Settings tab is left at once, while the servers are still asked for the chat.
+    await store.receive(\.home.selectTab, .sessions)
     await store.receive(\.home.delegate.openSession)
     #expect(store.state.liveChat?.storedSessionID == "s1")
-    // The Settings tab is left by the path rule once the chat's marker lands.
-    await store.receive(\.home.selectTab, .sessions)
     #expect(store.state.home?.settings == nil)
     #expect(store.state.home?.effectiveTab == .sessions)
   }
@@ -260,6 +262,10 @@ struct WidgetLaunchRoutingTests {
       AppFeature()
     } withDependencies: {
       $0.push = PushClient.inMemory().client
+      $0.serversHaveEveryChat()
+      $0.hermesProfiles.list = { @Sendable _ in
+        [Profile(name: "default", isDefault: true), Profile(name: "work")]
+      }
       $0.hermesREST.setUnread = { _, id, _, profile in
         writes.withValue { $0.append((id, profile)) }
       }
@@ -309,6 +315,7 @@ struct WidgetLaunchRoutingTests {
       AppFeature()
     } withDependencies: {
       $0.push = PushClient.inMemory().client
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
@@ -468,27 +475,25 @@ struct WidgetLaunchRoutingTests {
 
   // MARK: Pre-home stash
 
-  /// Cold launch from a widget row: the open is stashed with the stored server URL, then
-  /// replayed through the push-tap routing when the list lands.
+  /// Cold launch from a widget row: the open is stashed, then replayed through the push-tap
+  /// routing when the list lands. Nothing is loaded yet, so the servers are asked for the chat.
   @Test func preHomeOpenSessionStashedThenReplayedOnAutoConnect() async {
     let store = TestStore(initialState: AppFeature.State(autoConnecting: true)) {
       AppFeature()
     } withDependencies: {
       $0.preferences.loadServerURL = { "http://mac.tailnet:9119" }
+      $0.serversHaveEveryChat()
       $0.push = PushClient.inMemory().client
     }
 
     await store.send(.launchIntentReceived(.openSession(id: "s-w", profile: nil))) {
       $0.pendingLaunchIntent = .openSession(id: "s-w", profile: nil)
-      $0.pendingLaunchIntentServerID = .test
     }
     #expect(store.state.liveChat == nil)
 
     store.exhaustivity = .off
     await store.send(.autoConnectSucceeded(connection)) {
-      $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingLaunchIntent = nil
-      $0.pendingLaunchIntentServerID = nil
     }
     await store.receive(\.home.delegate.openSession)
     await store.finish()
@@ -507,6 +512,10 @@ struct WidgetLaunchRoutingTests {
     } withDependencies: {
       $0.preferences.loadServerURL = { "http://mac.tailnet:9119" }
       $0.preferences.loadProfilesSupported = { _ in true }
+      $0.serversHaveEveryChat()
+      $0.hermesProfiles.list = { @Sendable _ in
+        [Profile(name: "default", isDefault: true), Profile(name: "work")]
+      }
       $0.push = PushClient.inMemory().client
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
@@ -522,13 +531,13 @@ struct WidgetLaunchRoutingTests {
     #expect(store.state.path.last?.sessionKey == "s-w")
   }
 
-  /// The stash survives an onboarding fallback and replays on a manual login to the SAME
-  /// server (the compare ignores scheme/host casing).
+  /// The stash survives an onboarding fallback and replays on a manual login to the server.
   @Test func preHomeOpenSessionReplaysAfterManualLoginToSameServer() async {
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     } withDependencies: {
       $0.preferences.loadServerURL = { "HTTP://Mac.tailnet:9119" }
+      $0.serversHaveEveryChat()
       $0.push = PushClient.inMemory().client
     }
     store.exhaustivity = .off
@@ -539,58 +548,56 @@ struct WidgetLaunchRoutingTests {
     #expect(store.state.liveChat?.storedSessionID == "s-same")
   }
 
-  /// A stash recorded under one server is DROPPED on a login to a different one — resuming a
-  /// foreign id there would self-heal into a spurious empty chat. Exhaustive: a stray replay
-  /// would fail the send.
-  @Test func preHomeOpenSessionDroppedWhenLoginTargetsDifferentServer() async {
+  /// A stashed open whose chat the server of the landing does not have, next to a server that is
+  /// signed out: no chat opens, and the list says who could not be asked.
+  @Test func preHomeOpenSessionOfAnotherServerOpensNoChat() async {
+    let old = Server(id: .other, name: "Old", address: "http://old.tailnet:9119")
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     } withDependencies: {
-      $0.preferences.loadServers = { [Server(id: .other, address: "http://old.tailnet:9119")] }
+      $0.preferences.loadServers = { [old] }
+      $0.serversHaveEveryChat()
+      $0.hermesREST.session = { @Sendable _, _, _ in nil }
       $0.push = PushClient.inMemory().client
     }
+    store.exhaustivity = .off
 
-    await store.send(.launchIntentReceived(.openSession(id: "s-old", profile: nil))) {
-      $0.pendingLaunchIntent = .openSession(id: "s-old", profile: nil)
-      $0.pendingLaunchIntentServerID = .other
-    }
+    await store.send(.launchIntentReceived(.openSession(id: "s-old", profile: nil)))
     await store.send(.onboarding(.delegate(.connected(connection)))) {
-      $0.home = .landing(
-        on: self.connection, besides: Server(id: .other, address: "http://old.tailnet:9119")
-      )
       $0.pendingLaunchIntent = nil
-      $0.pendingLaunchIntentServerID = nil
+      $0.home?.chatLookup = .looking
     }
+    await store.receive(\.sessionLookedUp) {
+      $0.home?.chatLookup =
+        .notFound("Chat not found. Old didn’t answer, so it may be there.")
+    }
+    #expect(store.state.liveChat == nil)
   }
 
-  /// …and in regular width the dropped open still leaves the detail seated (never blank).
-  @Test func preHomeOpenSessionDroppedInRegularStillSeatsTheDetail() async {
+  /// …and in regular width that still leaves the detail seated (never blank).
+  @Test func preHomeOpenSessionNotFoundInRegularStillSeatsTheDetail() async {
     let store = TestStore(initialState: AppFeature.State(layout: .regular)) {
       AppFeature()
     } withDependencies: {
-      $0.preferences.loadServers = { [Server(id: .other, address: "http://old.tailnet:9119")] }
+      $0.serversHaveEveryChat()
+      $0.hermesREST.session = { @Sendable _, _, _ in nil }
       $0.push = PushClient.inMemory().client
     }
+    store.exhaustivity = .off
 
-    await store.send(.launchIntentReceived(.openSession(id: "s-old", profile: nil))) {
-      $0.pendingLaunchIntent = .openSession(id: "s-old", profile: nil)
-      $0.pendingLaunchIntentServerID = .other
-    }
+    await store.send(.launchIntentReceived(.openSession(id: "s-old", profile: nil)))
     await store.send(.autoConnectSucceeded(connection)) {
-      $0.home = .landing(
-        on: self.connection, besides: Server(id: .other, address: "http://old.tailnet:9119")
-      )
       $0.pendingLaunchIntent = nil
-      $0.pendingLaunchIntentServerID = nil
       $0.liveChat = ChatFeature.State(connection: self.connection, profileName: nil, composerText: "")
       $0.slotGeneration = 1
     }
+    await store.receive(\.sessionLookedUp)
+    #expect(store.state.liveChat?.isPristineNewChat == true)
     #expect(store.state.path.isEmpty)
   }
 
-  /// A new-chat intent records no origin: it belongs to no session, so it replays on any
-  /// server (the #93 rule stays unchanged).
-  @Test func preHomeNewChatIntentRecordsNoOrigin() async {
+  /// A new-chat intent belongs to no session, so it replays on any server (the #93 rule).
+  @Test func preHomeNewChatIntentReplaysOnAnyServer() async {
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     } withDependencies: {
@@ -612,29 +619,26 @@ struct WidgetLaunchRoutingTests {
 
   // MARK: Last-wins against a push tap
 
-  /// An open, then a push tap, pre-home → only the TAP replays; the open's origin goes with it.
+  /// An open, then a push tap, pre-home → only the TAP replays.
   @Test func preHomeOpenSessionThenPushTapReplaysOnlyTheTap() async {
     let store = TestStore(initialState: AppFeature.State()) {
       AppFeature()
     } withDependencies: {
       $0.preferences.loadServerURL = { "http://mac.tailnet:9119" }
+      $0.serversHaveEveryChat()
       $0.push = PushClient.inMemory().client
     }
 
     await store.send(.launchIntentReceived(.openSession(id: "s-widget", profile: nil))) {
       $0.pendingLaunchIntent = .openSession(id: "s-widget", profile: nil)
-      $0.pendingLaunchIntentServerID = .test
     }
     await store.send(.pushTapped(PushTap(sessionID: "s-tap"))) {
       $0.pendingPushTap = PushTap(sessionID: "s-tap")
-      $0.pendingPushTapServerID = .test
       $0.pendingLaunchIntent = nil
-      $0.pendingLaunchIntentServerID = nil
     }
     await store.send(.onboarding(.delegate(.connected(connection)))) {
       $0.home = SessionListFeature.State(connection: self.connection)
       $0.pendingPushTap = nil
-      $0.pendingPushTapServerID = nil
     }
     store.exhaustivity = .off(showSkippedAssertions: false)
     await store.receive(\.pushTapped)
@@ -650,26 +654,22 @@ struct WidgetLaunchRoutingTests {
       AppFeature()
     } withDependencies: {
       $0.preferences.loadServerURL = { "http://mac.tailnet:9119" }
+      $0.serversHaveEveryChat()
       $0.push = PushClient.inMemory().client
     }
 
     await store.send(.pushTapped(PushTap(sessionID: "s-tap"))) {
       $0.pendingPushTap = PushTap(sessionID: "s-tap")
-      $0.pendingPushTapServerID = .test
     }
     await store.send(.launchIntentReceived(.openSession(id: "s-widget", profile: nil))) {
       $0.pendingLaunchIntent = .openSession(id: "s-widget", profile: nil)
-      $0.pendingLaunchIntentServerID = .test
       $0.pendingPushTap = nil
     }
-    await store.send(.onboarding(.delegate(.connected(connection)))) {
-      $0.home = SessionListFeature.State(connection: self.connection)
-      $0.pendingLaunchIntent = nil
-      $0.pendingLaunchIntentServerID = nil
-      $0.pendingPushTapServerID = nil
-    }
-    // The open's replay; the landing itself cleared the tap stash (asserted above).
+    // The open's replay; the open itself cleared the tap stash (asserted above).
     store.exhaustivity = .off(showSkippedAssertions: false)
+    await store.send(.onboarding(.delegate(.connected(connection)))) {
+      $0.pendingLaunchIntent = nil
+    }
     await store.receive(\.home.delegate.openSession)
     await store.finish()
     #expect(store.state.liveChat?.storedSessionID == "s-widget")
@@ -678,8 +678,8 @@ struct WidgetLaunchRoutingTests {
 
   // MARK: Logout
 
-  /// The open stash and its origin die with the identity: a retry-screen logout clears both,
-  /// so a later login replays nothing (exhaustive).
+  /// The open stash dies with the identity: a retry-screen logout clears it, so a later login
+  /// replays nothing (exhaustive).
   @Test func retryScreenLogoutClearsOpenSessionStash() async {
     let store = TestStore(
       initialState: AppFeature.State(
@@ -697,7 +697,6 @@ struct WidgetLaunchRoutingTests {
     await store.send(.launchIntentReceived(.openSession(id: "s-w", profile: nil)))
     await store.send(.connectionFailed(.delegate(.logoutConfirmed)))
     #expect(store.state.pendingLaunchIntent == nil)
-    #expect(store.state.pendingLaunchIntentServerID == nil)
     await store.finish()
 
     store.exhaustivity = .on
@@ -706,28 +705,25 @@ struct WidgetLaunchRoutingTests {
     }
   }
 
-  /// The Settings disconnect and the re-auth quit clear it too (defensive — with `home`
+  /// Removing the last server and the re-auth quit clear it too (defensive — with `home`
   /// present the stash is structurally nil).
-  @Test func disconnectAndQuitClearOpenSessionStash() async {
+  @Test func removingTheLastServerAndQuitClearOpenSessionStash() async {
     var initial = AppFeature.State(home: SessionListFeature.State(connection: connection))
     initial.pendingLaunchIntent = .openSession(id: "s-w", profile: nil)
-    initial.pendingLaunchIntentServerID = .test
     let store = TestStore(initialState: initial) {
       AppFeature()
     } withDependencies: {
       $0.push = PushClient.inMemory().client
     }
     store.exhaustivity = .off
-    await store.send(.home(.delegate(.disconnect)))
+    await store.send(.home(.delegate(.removeServer(.test))))
     #expect(store.state.pendingLaunchIntent == nil)
-    #expect(store.state.pendingLaunchIntentServerID == nil)
 
     var quitting = AppFeature.State(
       home: SessionListFeature.State(connection: connection),
       reauth: ReauthFeature.State(serverURL: URL(string: "http://mac.tailnet:9119")!, method: .token)
     )
     quitting.pendingLaunchIntent = .openSession(id: "s-w", profile: nil)
-    quitting.pendingLaunchIntentServerID = .test
     let quitStore = TestStore(initialState: quitting) {
       AppFeature()
     } withDependencies: {
@@ -736,7 +732,6 @@ struct WidgetLaunchRoutingTests {
     quitStore.exhaustivity = .off
     await quitStore.send(.reauth(.presented(.delegate(.quit))))
     #expect(quitStore.state.pendingLaunchIntent == nil)
-    #expect(quitStore.state.pendingLaunchIntentServerID == nil)
     await store.finish()
     await quitStore.finish()
   }

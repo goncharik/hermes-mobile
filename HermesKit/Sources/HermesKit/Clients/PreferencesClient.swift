@@ -174,7 +174,7 @@ public extension PreferencesClient {
   }
 
   /// The id to sign in under: a known address keeps its entry's id, a new one gets a new id.
-  /// Writes nothing; `putServerFirst` lists the server once the sign-in worked.
+  /// Writes nothing; `putServerFirst` or `appendServer` lists the server once the sign-in worked.
   func serverID(forAddress address: String) -> ServerID {
     server(atAddress: address)?.id ?? newServerID(address)
   }
@@ -187,6 +187,11 @@ public extension PreferencesClient {
     entry.address = address
     servers.removeAll { $0.id == id }
     saveServers([entry] + servers)
+  }
+
+  /// List a server added in Settings after the others: the first one stays the one the app runs.
+  func appendServer(_ id: ServerID, address: String) {
+    saveServers(loadServers().filter { $0.id != id } + [Server(id: id, address: address)])
   }
 
   /// Name a listed server; an empty name is allowed. Surrounding spaces are not saved.

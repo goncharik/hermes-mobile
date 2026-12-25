@@ -8,104 +8,6 @@ import Testing
 struct SettingsFeatureTests {
   private let connection = ServerConnection(baseURL: URL(string: "http://mac.tailnet:9119")!, token: "tok")
 
-  @Test func clearTokenDeletesAndEmitsDisconnect() async {
-    let deleted = LockIsolated(false)
-    let preferences = PreferencesClient.inMemory()
-    // Two servers: a full sign-out clears every one of them.
-    preferences.saveServers([
-      Server(id: .test, address: "http://mac.tailnet:9119"),
-      Server(id: .other, address: "http://other.tailnet:9119"),
-    ])
-    preferences.savePinnedIDs(["s1"])
-    preferences.saveSeenCounts(["s1": 4])
-    preferences.saveDefaultSessionSwipeAction(.delete)
-    preferences.saveProfilesSupported(.other, true)
-    preferences.saveSessionFilter(SessionFilter(serverID: .other, profileName: "staging"))
-    preferences.savePinOrder(["s1"])
-    preferences.savePinMigration(.test,PinMigration(pendingIDs: ["legacy"]))
-    preferences.savePinMigration(.other,PinMigration(pendingIDs: []))
-    preferences.saveAutoSpeakReplies(true)
-    preferences.saveCollapsedModelProviders(["openrouter"])
-    preferences.saveFavoriteModels([FavoriteModel(providerID: "anthropic", model: "claude-opus-4-6")])
-    preferences.saveLiveActivityEnabled(false)
-    preferences.saveLiveActivityShowsTitles(false)
-    preferences.saveOnboardingTipsDismissed(true)
-    let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
-      SettingsFeature()
-    } withDependencies: {
-      // Logout deletes the full session (token + any gated cookies), not just the token.
-      $0.keychain.deleteSession = { @Sendable _ in deleted.setValue(true) }
-      $0.preferences = preferences
-      $0.dismiss = DismissEffect {}
-    }
-
-    await store.send(.clearTokenTapped)
-    await store.receive(\.delegate.disconnect)
-    #expect(deleted.value)
-    #expect(preferences.loadServerURL() == nil) // logout forgets the server URL too
-    #expect(preferences.loadPinnedIDs() == []) // pins are per-server — cleared on logout
-    #expect(preferences.loadSeenCounts() == [:]) // unread state cleared too
-    #expect(preferences.loadDefaultSessionSwipeAction() == .archive) // swipe pref reset on logout
-    #expect(!preferences.loadProfilesSupported(.other))
-    #expect(preferences.loadSessionFilter() == .all) // the pills' choice cleared on logout
-    #expect(preferences.loadPinOrder() == [])
-    #expect(preferences.loadPinMigration(.test) == nil)
-    #expect(preferences.loadPinMigration(.other) == nil)
-    #expect(preferences.loadAutoSpeakReplies() == false) // read-aloud toggle off after logout
-    #expect(preferences.loadCollapsedModelProviders() == []) // model picker prefs (#130)
-    #expect(preferences.loadFavoriteModels() == [])
-    #expect(preferences.loadLiveActivityEnabled()) // Live Activity toggles back on (#138)
-    #expect(preferences.loadLiveActivityShowsTitles())
-    #expect(preferences.loadOnboardingTipsDismissed() == false) // list tips shown again (#136)
-  }
-
-  /// The gateway event log belongs to the old server: sign out empties it, so a later
-  /// diagnostics report under a new server carries none of its events.
-  @Test func clearTokenClearsTheGatewayEventLog() async {
-    let debugLog = DebugLogClient.ringBuffer()
-    debugLog.note("session.resume", "old server")
-    let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.keychain.deleteSession = { @Sendable _ in }
-      $0.preferences = .inMemory()
-      $0.chatSnapshot = .inMemory()
-      $0.debugLog = debugLog
-      $0.dismiss = DismissEffect {}
-    }
-
-    await store.send(.clearTokenTapped)
-    await store.receive(\.delegate.disconnect)
-    #expect(debugLog.snapshot().isEmpty)
-  }
-
-  @Test func clearTokenWipesChatSnapshotStore() async {
-    // Logout must clear the non-authoritative chat cache (snapshots + turn anchors) too —
-    // they are per-server, like the prefs cleared above.
-    let chatSnapshot = ChatSnapshotClient.inMemory()
-    let now = Date(timeIntervalSince1970: 1_000)
-    chatSnapshot.saveSnapshot("s1", ChatSnapshot(model: "claude-opus-4-8", updatedAt: now))
-    chatSnapshot.setTurnAnchor("s1", now)
-    // Seeded state is present before logout.
-    #expect(chatSnapshot.loadSnapshot("s1") != nil)
-    #expect(chatSnapshot.turnAnchor("s1") == now)
-
-    let store = TestStore(initialState: SettingsFeature.State(connection: connection)) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.keychain.deleteSession = { @Sendable _ in }
-      $0.preferences = PreferencesClient.inMemory()
-      $0.chatSnapshot = chatSnapshot
-      $0.dismiss = DismissEffect {}
-    }
-
-    await store.send(.clearTokenTapped)
-    await store.receive(\.delegate.disconnect)
-    // The snapshot store is empty after logout.
-    #expect(chatSnapshot.loadSnapshot("s1") == nil)
-    #expect(chatSnapshot.turnAnchor("s1") == nil)
-  }
-
   // MARK: Servers
 
   /// The row's status: the sign-in was refused, or the server didn't answer.
@@ -418,28 +320,6 @@ struct SettingsFeatureTests {
       )
     }
     await store.send(.path(.popFrom(id: 0))) { $0.path.pop(from: 0) }
-  }
-
-  /// Sign out leaves the home-screen icon alone (iOS owns that choice, not the account).
-  @Test func clearTokenNeverTouchesTheAppIcon() async {
-    let setCalled = LockIsolated(false)
-    let store = TestStore(
-      initialState: SettingsFeature.State(
-        connection: connection, appIconCatalog: .testCatalog, selectedAppIcon: "AppIconHermesNeo"
-      )
-    ) {
-      SettingsFeature()
-    } withDependencies: {
-      $0.keychain.deleteSession = { @Sendable _ in }
-      $0.preferences = .inMemory()
-      $0.chatSnapshot = .inMemory()
-      $0.appIcon.set = { @Sendable _ in setCalled.setValue(true) }
-      $0.dismiss = DismissEffect {}
-    }
-
-    await store.send(.clearTokenTapped)
-    await store.receive(\.delegate.disconnect)
-    #expect(!setCalled.value)
   }
 
   // MARK: Notifications (C6)

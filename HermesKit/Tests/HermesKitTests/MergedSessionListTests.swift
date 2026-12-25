@@ -16,7 +16,7 @@ struct MergedSessionListTests {
   private let snapshots = ChatSnapshotClient.inMemory()
   private let tokens = BearerTokenStores()
   private let clock = TestClock()
-  private let agents = Agents()
+  private let agents = FakeAgents()
 
   nonisolated private static let now = Date(timeIntervalSince1970: 1_780_000_000)
 
@@ -669,7 +669,7 @@ struct MergedSessionListTests {
       agents.calls.setValue([])
       for action in actions { store.send(.home(action)) }
       await waitUntil({ agents.count(name) > 0 }, "\(name) was not asked")
-      #expect(agents.calls.value.filter { $0.name == name } == [Agents.Call(name, target, row)])
+      #expect(agents.calls.value.filter { $0.name == name } == [FakeAgents.Call(name, target, row)])
     }
 
     await expect("pin", "pin", [.pinSession(id: id("pin"))])
@@ -912,8 +912,9 @@ private extension MergedSessionListTests {
   }
 }
 
-/// Two fake agents: what each server and profile holds, and every request that came in.
-private final class Agents: Sendable {
+/// Two fake agents: what each server and profile holds, and every request that came in. Shared
+/// with `ServerRoutingTests` and `ServerManagementTests`.
+final class FakeAgents: Sendable {
   struct Call: Equatable, Sendable {
     var name: String
     var scope: SessionScope
@@ -929,6 +930,10 @@ private final class Agents: Sendable {
   /// A server missing here has no profiles API.
   let profiles = LockIsolated<[ServerID: [String]]>([:])
   let chats = LockIsolated<[SessionScope: [Session]]>([:])
+  /// Chats the server has and the list's page does not: only `GET /api/sessions/{id}` finds them.
+  let unlisted = LockIsolated<[SessionScope: [Session]]>([:])
+  /// The servers with a ready push plugin.
+  let pushServers = LockIsolated<Set<ServerID>>([])
   let archived = LockIsolated<[SessionScope: [Session]]>([:])
   let jobs = LockIsolated<[SessionScope: [CronJob]]>([:])
   /// The pinned chats as the servers report them; `nil` leaves the rows as they are.
@@ -987,7 +992,20 @@ private final class Agents: Sendable {
       self.validated.withValue { $0.append(connection.serverID) }
       if let error = self.failures.value[connection.serverID] { throw error }
     }
-    values.hermesREST.pushPluginStatus = { @Sendable _ in .unknown }
+    values.hermesREST.session = { @Sendable connection, id, profile in
+      let scope = try await self.note("lookup", connection, profile, id)
+      return ((self.unlisted.value[scope] ?? []) + (self.chats.value[scope] ?? []))
+        .first { $0.sessionID == id }
+    }
+    values.hermesREST.pushPluginStatus = { @Sendable connection in
+      self.pushServers.value.contains(connection.serverID) ? .ready : .unknown
+    }
+    values.hermesREST.registerPush = { @Sendable connection, token, _, _ in
+      _ = try await self.note("register", connection, nil, token)
+    }
+    values.hermesREST.unregisterPush = { @Sendable connection, token in
+      _ = try await self.note("unregister", connection, nil, token)
+    }
     values.hermesREST.sessions = { @Sendable connection, _, _, _, source in
       try await self.page(connection, nil, source)
     }

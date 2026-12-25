@@ -27,6 +27,9 @@ The merge, the filter and the grouping are pure (`Models/SessionScope.swift`); t
   sign-in is asked by the first load that has one; a token saved on its page loads it at once.
 - Every row action takes its connection and wire profile from the row's own id. There is no
   "selected profile" to thread.
+- `State.chatLookup` is the first line of the list while the app looks for a chat that a push or a
+  widget asked for, and says so when none has it (`docs/features/servers.md`, "Finding the chat a push
+  names").
 
 **The pills** (`SessionFilterPills`, `State.filter`: `SessionFilter`)
 - Under the tab's title, on Sessions and Cron Jobs, and above the search results. A pill is muted
@@ -93,8 +96,8 @@ testing, `.accessibilityHidden`; the Settings layer also carries the `.isModal` 
 hidden modifier does not reach the list's UIKit-backed rows — and toggling it on the `List`
 itself broke the tab switch on device) so the list's `.task` poll, its sheets and the live chat are not
 torn down per switch. `selectTab(.settings)` seeds `settings` fresh (the
-old `settingsButtonTapped` seeding); re-tapping keeps it; any other tab, a child `dismiss()`
-(Sign out) and the disconnect / install delegates all go through
+old `settingsButtonTapped` seeding); re-tapping keeps it; any other tab, a child `dismiss()`,
+removing the last server and the install delegate all go through
 `closeSettingsTab()` (state dropped → child effects cancelled, tab back to Sessions). While the
 tab is open, a trailing reducer (`syncSettingsSeed()`) mirrors the list-owned seed facts —
 `connection`, `pushAvailable`, `deleteSupported` — so a long-lived tab never shows a stale
@@ -556,8 +559,8 @@ all deliberate:
 ## Swipe default, row polish & confirmation presentation (#73)
 
 **The default swipe action is a device-local pref**: `SessionSwipeAction` (`archive` |
-`delete`, `.archive` default) persisted via `PreferencesClient`, reset in **all three logout
-recipes** (Settings → Sign out, retry-screen logout, reauth quit). Views must read the
+`delete`, `.archive` default) persisted via `PreferencesClient`, reset by **every full sign-out**
+(`ServerDataCleaner.clearAll`). Views must read the
 computed **`effectiveSwipeAction(for:)`**, which clamps back to `.archive` while the row's server
 cannot delete — the stored pref survives the clamp, so it re-activates if a capable agent
 returns. Settings exposes a "Default swipe action" `Picker`, rendered only when

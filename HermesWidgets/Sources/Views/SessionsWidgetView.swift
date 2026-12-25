@@ -85,7 +85,7 @@ struct SessionsWidgetView: View {
   private var rows: some View {
     VStack(alignment: .leading, spacing: 14) {
       ForEach(snapshot.rows.prefix(layout.maxRows)) { row in
-        Link(destination: WidgetDeepLink.url(for: .openSession(id: row.id, profile: row.profile))) {
+        Link(destination: WidgetDeepLink.url(for: row.tapIntent)) {
           SessionsWidgetRowView(
             row: row,
             status: WidgetStaleness.glyph(for: row, snapshot: snapshot, at: date),

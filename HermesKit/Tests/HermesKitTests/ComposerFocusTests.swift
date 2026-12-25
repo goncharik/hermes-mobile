@@ -176,6 +176,7 @@ struct ComposerFocusTests {
       AppFeature()
     } withDependencies: {
       $0.push = PushClient.inMemory().client
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 
@@ -192,6 +193,7 @@ struct ComposerFocusTests {
       AppFeature()
     } withDependencies: {
       $0.push = PushClient.inMemory().client
+      $0.serversHaveEveryChat()
     }
     store.exhaustivity = .off
 

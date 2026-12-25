@@ -7,8 +7,8 @@ import XCTest
 @testable import HermesMobile
 
 final class SettingsSnapshotTests: SnapshotTestCase {
-  /// The six-group Form runs well past one phone screen; every Form fixture renders at this
-  /// height so the whole Form — Sign out included — is in frame and the groups below the fold
+  /// The five-group Form runs well past one phone screen; every Form fixture renders at this
+  /// height so the whole Form is in frame and the groups below the fold
   /// (Feedback, About) are proven too, not just the Servers block.
   private let formHeight: CGFloat = 1_800
   /// The same for one server's page.
@@ -67,7 +67,7 @@ final class SettingsSnapshotTests: SnapshotTestCase {
     return ServerPageFeature.State(
       info: SettingsServer(
         server: homeServer, connection: connection, problem: problem, agentVersion: "0.12.0",
-        pushVerdict: pushAvailable
+        pushAvailable: pushAvailable
       ),
       pushPlugin: pushPlugin,
       pluginUpdate: pluginUpdate,
@@ -124,7 +124,37 @@ final class SettingsSnapshotTests: SnapshotTestCase {
     assertSnapshot(of: settingsView(twoServersState), as: deviceImage(appearance: .light))
   }
 
+  /// "Add server" ends the section, under every server.
+  private var addServerState: SettingsFeature.State {
+    loadedState(servers: [
+      homeServer,
+      Server(id: ServerID(rawValue: "server-2"), name: "Work", address: "http://work.tailnet:9119"),
+    ])
+  }
+
+  func testServersSection_addServer_dark() {
+    assertSnapshot(of: settingsView(addServerState), as: deviceImage())
+  }
+
+  func testServersSection_addServer_light() {
+    assertSnapshot(of: settingsView(addServerState), as: deviceImage(appearance: .light))
+  }
+
   // MARK: The page of a server
+
+  /// The page ends with Remove server and what it does.
+  func testServerPage_removeServer_dark() {
+    assertSnapshot(
+      of: pageView(pageState(auth: cookieAuth)), as: deviceImage(height: pageHeight)
+    )
+  }
+
+  func testServerPage_removeServer_light() {
+    assertSnapshot(
+      of: pageView(pageState(auth: cookieAuth)),
+      as: deviceImage(appearance: .light, height: pageHeight)
+    )
+  }
 
   /// Token regime: the re-paste field with its Save button, and no Profiles section on an
   /// agent without the profiles API.

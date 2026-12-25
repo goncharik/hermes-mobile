@@ -517,7 +517,9 @@ struct ComposerDraftTests {
     #expect(snapshots.loadDraft("s1", nil) == "secret plans")
     switch path {
     case .settings:
-      store.send(.home(.settings(.presented(.clearTokenTapped))))
+      store.send(.home(.settings(.presented(
+        .delegate(.server(connection, .removeServer))
+      ))))
     case .retryScreen:
       store.send(.connectionFailed(.delegate(.logoutConfirmed)))
     case .reauthQuit:
@@ -557,7 +559,9 @@ struct ComposerDraftTests {
     #expect(disk.loadDraft("s1", nil) == "secret plans") // there is something to leave behind
 
     store.send(.home(.selectTab(.settings)))
-    store.send(.home(.settings(.presented(.clearTokenTapped))))
+    store.send(.home(.settings(.presented(
+        .delegate(.server(connection, .removeServer))
+      ))))
     #expect(store.home == nil)
     await settle() // the pop's snapshot write may still be on its way
 
@@ -677,6 +681,7 @@ struct ComposerDraftTests {
       $0.keychain.loadSession = { @Sendable _ in .found(rejected.auth) }
       $0.preferences.saveServerURL(rejected.baseURL.absoluteString)
       $0.hermesREST.validateConnection = { @Sendable _ in throw RESTError.unauthorized }
+      $0.serversHaveEveryChat()
     }
     switch rejection {
     case .launch: store.send(.task)
@@ -737,7 +742,7 @@ struct ComposerDraftTests {
     }
     let store = appStore(state)
     switch path {
-    case .settings: store.send(.home(.delegate(.disconnect)))
+    case .settings: store.send(.home(.delegate(.removeServer(.test))))
     case .retryScreen: store.send(.connectionFailed(.delegate(.logoutConfirmed)))
     default: store.send(.reauth(.presented(.delegate(.quit))))
     }
