@@ -1939,7 +1939,9 @@ public struct SessionListFeature {
     switch delegate {
     case .tokenSaved:
       if isOwn { state.connection = connection }
-      return .none
+      // The open chat can be on this server, whichever one the list runs: it takes the new token
+      // like after a sign-in by the same user.
+      return .send(.delegate(.serverSignedIn(connection, sameUser: true)))
 
     case .reconnect:
       // Manual reconnect = re-fetch the list over REST.

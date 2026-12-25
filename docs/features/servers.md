@@ -129,7 +129,9 @@ It never writes the last used one and never moves a new chat.
 
 An open chat can be on another server than the list. So whatever acts on the slot uses the CHAT's
 connection and profile, and whatever the list's server says (the delete verdict, a sign-in) reaches
-the slot only when it is on that server.
+the slot only when it is on that server. A token saved on a server's page reaches the open chat of
+that server like a sign-in by the same user: a chat that is not connected dials again with it, a
+connected one keeps its socket and uses it for the next dial.
 
 ## Migration
 

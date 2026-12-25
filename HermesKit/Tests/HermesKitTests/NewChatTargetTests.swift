@@ -21,6 +21,8 @@ struct NewChatTargetTests {
     let dials = LockIsolated<[ServerConnection]>([])
     let creates = LockIsolated<[JSONValue]>([])
     let failsCreate = LockIsolated(false)
+    /// Tokens the servers no longer take: a dial with one closes without a `.ready`.
+    let refusedTokens = LockIsolated<Set<String>>([])
   }
 
   nonisolated private static let profiles: [ServerID: [Profile]] = [
@@ -62,7 +64,10 @@ struct NewChatTargetTests {
       $0.hermesREST.pushPluginStatus = { @Sendable _ in .unknown }
       $0.hermesGateway.connect = { @Sendable connection in
         calls.dials.withValue { $0.append(connection) }
-        return AsyncStream { $0.yield(GatewayFrame(.ready)) }
+        let isRefused = connection.token.map(calls.refusedTokens.value.contains) ?? false
+        return AsyncStream {
+          if isRefused { $0.finish() } else { $0.yield(GatewayFrame(.ready)) }
+        }
       }
       $0.hermesGateway.send = { @Sendable method, params in
         guard method == "session.create" else { return .object([:]) }
@@ -537,6 +542,119 @@ struct NewChatTargetTests {
     #expect(store.state.path.isEmpty)
     #expect(store.state.home?.connection == own)
     #expect(preferences.loadLastUsedProfile(.other) == nil)
+    await end(store)
+  }
+
+  // MARK: A token saved on a server's page
+
+  /// The sign-in the server's page has after "Save token", which the page stored already.
+  private func savedToken(on server: ServerID) throws -> ServerConnection {
+    try keychain.saveSession(server, .token("fresh"))
+    let address = server == .test ? connection.baseURL : URL(string: "http://studio.tailnet:9119")!
+    return ServerConnection(serverID: server, baseURL: address, auth: .token("fresh"))
+  }
+
+  private func saveToken(_ page: ServerConnection, _ store: TestStoreOf<AppFeature>) async {
+    await store.send(.home(.settings(.presented(.delegate(.server(page, .tokenSaved))))))
+    await store.receive(\.home.delegate.serverSignedIn)
+  }
+
+  enum WayToNewChat: CaseIterable { case askAgent, newSession }
+
+  /// The empty chat beside the list on an iPad, on a server whose token has changed.
+  @Test(arguments: [ServerID.test, .other], WayToNewChat.allCases)
+  func aSavedTokenReachesTheOpenChat(server: ServerID, way: WayToNewChat) async throws {
+    preferences.rememberNewChat(on: server, profileName: server == .test ? "work" : "coder")
+    calls.refusedTokens.setValue(["tok", "tok-2"])
+    let clock = TestClock()
+    let store = makeStore(clock: clock)
+    await store.send(.layoutChanged(.regular))
+    await store.send(.liveChat(.task))
+    await store.receive(\.liveChat.gatewayClosed)
+    #expect(store.state.liveChat?.connection.serverID == server)
+    #expect(store.state.liveChat?.status != .ready)
+    await store.send(.liveChat(.binding(.set(\.composerText, "a draft"))))
+    await store.send(.home(.selectTab(.settings)))
+
+    let page = try savedToken(on: server)
+    let dialsBefore = calls.dials.value.count
+    #expect(dialsBefore > 0)
+    await saveToken(page, store)
+    await store.receive(\.liveChat.gatewayFrame)
+    #expect(store.state.liveChat?.status == .ready)
+    #expect(store.state.liveChat?.connection == page)
+    #expect(store.state.liveChat?.composerText == "a draft")
+    #expect(store.state.home?.settings != nil)
+    #expect(store.state.home?.connection.token == (server == .test ? "fresh" : "tok"))
+
+    switch way {
+    case .askAgent:
+      await store.send(.home(.settings(.presented(.delegate(.server(page, .installPushPlugin))))))
+      await store.receive(\.home.delegate.createSession)
+      #expect(store.state.liveChat?.composerText == PushSetup.installPrompt)
+    case .newSession:
+      await store.send(.home(.delegate(.createSession(initialComposerText: nil))))
+      #expect(store.state.liveChat?.composerText == "")
+    }
+    await store.skipReceivedActions(strict: false)
+    #expect(store.state.liveChat?.connection == page)
+
+    // The retry the old token had waiting is gone, and a dropped socket dials with the new one.
+    await store.send(.liveChat(.gatewayClosed))
+    await clock.advance(by: .seconds(120))
+    await store.receive(\.liveChat.gatewayFrame)
+    let dialsAfter = calls.dials.value.dropFirst(dialsBefore)
+    #expect(dialsAfter.count == 2)
+    #expect(dialsAfter.allSatisfy { $0 == page })
+    await end(store)
+  }
+
+  @Test(arguments: [ServerID.test, .other])
+  func aSavedTokenKeepsAWorkingSocket(server: ServerID) async throws {
+    preferences.rememberNewChat(on: server, profileName: server == .test ? "work" : "coder")
+    let clock = TestClock()
+    let store = makeStore(clock: clock)
+    await openNewChat(store)
+    #expect(store.state.liveChat?.status == .ready)
+    await store.send(.liveChat(.binding(.set(\.composerText, "a draft"))))
+    await store.send(.home(.selectTab(.settings)))
+
+    let page = try savedToken(on: server)
+    await saveToken(page, store)
+    await store.skipReceivedActions(strict: false)
+    #expect(calls.dials.value.count == 1)
+    #expect(store.state.liveChat?.status == .ready)
+    #expect(store.state.liveChat?.connection == page)
+    #expect(store.state.liveChat?.composerText == "a draft")
+
+    // Its next dial has the new token.
+    await store.send(.liveChat(.gatewayClosed))
+    await clock.advance(by: .seconds(120))
+    await store.receive(\.liveChat.gatewayFrame)
+    #expect(calls.dials.value.dropFirst() == [page])
+    await end(store)
+  }
+
+  /// Not connected, so a sign-in on its own server would dial it again.
+  @Test(arguments: [ServerID.test, .other])
+  func aSavedTokenLeavesAChatOnAnotherServer(chatServer: ServerID) async throws {
+    preferences.rememberNewChat(on: chatServer, profileName: chatServer == .test ? "work" : "coder")
+    calls.refusedTokens.setValue(["tok", "tok-2"])
+    let store = makeStore()
+    await store.send(.layoutChanged(.regular))
+    await store.send(.liveChat(.task))
+    await store.receive(\.liveChat.gatewayClosed)
+    await store.send(.liveChat(.binding(.set(\.composerText, "a draft"))))
+    await store.send(.home(.selectTab(.settings)))
+    let chat = try #require(store.state.liveChat)
+    #expect(chat.connection.serverID == chatServer)
+    let dials = calls.dials.value
+
+    try await saveToken(savedToken(on: chatServer == .test ? .other : .test), store)
+    await store.skipReceivedActions(strict: false)
+    #expect(store.state.liveChat?.connection == chat.connection)
+    #expect(store.state.liveChat?.composerText == "a draft")
+    #expect(calls.dials.value == dials)
     await end(store)
   }
 }

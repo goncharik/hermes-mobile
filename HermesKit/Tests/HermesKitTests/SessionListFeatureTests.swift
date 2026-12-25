@@ -4409,6 +4409,8 @@ struct SessionListFeatureTests {
       $0.settings?.connection.token = "newtok"
       $0.settings?.servers[id: .test]?.connection.token = "newtok"
     }
+    // The app passes it to the open chat.
+    await store.receive(\.delegate.serverSignedIn)
   }
 
   // MARK: - Grouping mode
