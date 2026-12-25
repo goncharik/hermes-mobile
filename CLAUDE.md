@@ -413,7 +413,9 @@ bullets below are the compressed rules.
   the slot, a loaded row, then the profile the phone stored the chat under
   (`ChatSnapshotClient.storedProfile`) decide, else the list's. A session not found there is asked
   for in the list's profile (`fallbackProfileName`), then shows that and never becomes a new chat
-  (`isOpenedByID`); the next tap looks it up again (`wasNotFound`).
+  (`isOpenedByID`); a missing profile (`isProfileNotFound`, never part of `isSessionNotFound`) counts
+  as not found there. The next tap looks it up again, and its pushes are not silenced
+  (`wasNotFound`).
 - **App Intents and quick actions (#93) only route** (quick actions = dynamic shortcut items
   set via `QuickActionsClient` only while signed in, routed by `QuickActionSceneDelegate`; App
   Shortcuts never reach the long-press menu): `LaunchIntentBridge` → `launchIntentReceived` → the

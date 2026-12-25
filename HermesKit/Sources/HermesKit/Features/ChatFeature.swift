@@ -2241,7 +2241,7 @@ public struct ChatFeature {
           state.liveSessionID = nil
           return probeBranchResume(sessionID: storedID, profile: state.profileName)
         }
-        if error.isSessionNotFound, state.isOpenedByID, !state.hasHydrated,
+        if Self.isNotFoundByID(error, state),
            let storedID = state.storedSessionID, let fallback = state.fallbackProfileName {
           return hydrateInFallbackProfile(sessionID: storedID, profileName: fallback)
         }
@@ -5828,6 +5828,13 @@ public struct ChatFeature {
     if let seed { state.transcript.append(seed) }
   }
 
+  /// Whether a chat opened by id, and not hydrated yet, is not where it was asked for: the profile
+  /// does not have the session, or there is no such profile.
+  private static func isNotFoundByID(_ error: GatewayError, _ state: State) -> Bool {
+    state.isOpenedByID && !state.hasHydrated
+      && (error.isSessionNotFound || error.isProfileNotFound)
+  }
+
   /// The not-found/degrade/reconnect handling shared by a plain `session.activate` or
   /// `session.resume` hydrate failure AND — after review finding 1's resume probe comes back
   /// empty — a confirmed-unpersisted branch. Unchanged from before the probe was introduced:
@@ -5861,7 +5868,7 @@ public struct ChatFeature {
     // profile (`fallbackProfileName`): it was deleted, or it lives in another profile. A new
     // session in its place would only hide that. The socket is fine, so the chat stays connected
     // without a session (nothing can be sent), and the next foreground asks again.
-    if error.isSessionNotFound, state.isOpenedByID, !state.hasHydrated {
+    if Self.isNotFoundByID(error, state) {
       state.status = .ready
       state.liveSessionID = nil
       state.wasNotFound = true

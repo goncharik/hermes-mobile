@@ -36,7 +36,8 @@ Before #80, `path.isEmpty` in `AppFeature` meant "the chat is detached (user is 
 In a split view the chat is never detached in regular width — the slot IS the detail column
 and the path is always empty there — so a bare `path.isEmpty` would read every regular-width
 chat as popped and tear it down. Every former `path.isEmpty` read moved to the predicate:
-`currentViewingSessionID` (nil when detached → pushes for that session are NOT suppressed),
+`currentViewingSessionID` (nil when detached → pushes for that session are NOT suppressed; the push
+bridge reads it through `pushSilencedSessionID`, also nil while the chat was not found),
 the `chatViewDisappeared` idle-pop teardown guard, the `runningChanged(false)`
 detached-turn-end teardown, the `openSession` re-open marker push, and the #32 push-tap dedup.
 Compact is byte-identical by construction: with `layout == .compact` the predicate reduces to

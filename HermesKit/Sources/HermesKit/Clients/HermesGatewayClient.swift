@@ -159,6 +159,17 @@ public enum GatewayError: Error, Equatable, Sendable {
     return false
   }
 
+  /// The server has no such profile (it was renamed or deleted on another device), so it never
+  /// looked for the session: Hermes' 4064 `Profile '<name>' does not exist.`, or a
+  /// session-authority host's bare reason `profile_mismatch`. Both are matched whole.
+  /// Deliberately not part of `isSessionNotFound`, which also recreates sessions: a missing
+  /// profile must never create one. Read only while a chat opened by id is looked up.
+  public var isProfileNotFound: Bool {
+    guard case let .server(message) = self else { return false }
+    return message == "profile_mismatch"
+      || message.wholeMatch(of: #/Profile '[^']+' does not exist\./#) != nil
+  }
+
   /// A session-authority host refused a `prompt.submit` with `permission_denied`: its
   /// `submission()` raises that when THIS connection isn't attached to the session (a new
   /// socket before its hydrate's `session.resume` lands, or after the server dropped the

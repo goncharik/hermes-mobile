@@ -31,6 +31,30 @@ import Testing
     #expect(!GatewayError.server("permission_denied").isSessionNotFound)
   }
 
+  /// The two answers for a profile that is gone. They are no "session not found": that one also
+  /// recreates sessions.
+  @Test(arguments: ["Profile 'work' does not exist.", "profile_mismatch"])
+  func profileNotFoundMatchesBothAnswers(message: String) {
+    let error = GatewayError.server(message)
+    #expect(error.isProfileNotFound)
+    #expect(!error.isSessionNotFound)
+  }
+
+  @Test(arguments: [
+    "session not found", "not_found", "permission_denied", "",
+    "File 'a.txt' does not exist.", "The path does not exist", "Profile does not exist.",
+    "Profile '' does not exist.", "Profile 'work' does not exist. Create it first.",
+    "error: Profile 'work' does not exist.", "error: profile_mismatch",
+  ])
+  func profileNotFoundFalseForOtherServerMessages(message: String) {
+    #expect(!GatewayError.server(message).isProfileNotFound)
+  }
+
+  @Test func profileNotFoundFalseForNonServerCases() {
+    #expect(!GatewayError.disconnected.isProfileNotFound)
+    #expect(!GatewayError.timedOut(method: "session.resume").isProfileNotFound)
+  }
+
   @Test func submitUnattachedMatchesOnlyPermissionDenied() {
     #expect(GatewayError.server("permission_denied").isSubmitUnattached)
     #expect(!GatewayError.server("not_found").isSubmitUnattached)

@@ -169,11 +169,19 @@ public struct AppFeature {
     /// screen, or `nil` when no chat is on screen (or a new chat whose id hasn't resolved yet).
     /// A detached slot
     /// (user on the list) reads `nil` so pushes for that session are NOT suppressed.
-    /// Drives foreground push suppression via `.onChange`; the sidebar highlight reads
-    /// `highlightedSessionID` below.
+    /// Foreground push suppression reads `pushSilencedSessionID` and the sidebar highlight
+    /// `highlightedSessionID`, both below.
     public var currentViewingSessionID: ChatID? {
       guard !isChatDetached else { return nil }
       return liveChat?.chatID
+    }
+
+    /// The chat whose foreground pushes show no banner and make no sound, because the user sees it.
+    /// `nil` while the chat on screen was not found: it shows nothing of the session, so its push
+    /// is the only news of it, and the tap looks it up again. Drives the push bridge via
+    /// `.onChange`.
+    var pushSilencedSessionID: ChatID? {
+      liveChat?.wasNotFound == true ? nil : currentViewingSessionID
     }
 
     /// The sidebar row to highlight (#80) — the session the detail column is showing, and
@@ -1378,8 +1386,9 @@ public struct AppFeature {
     // Keep the push bridge's "currently viewing" session in sync with the slot + nav stack
     // (one source of truth, evaluated AFTER the child reducers so pops/dismissals AND a new chat
     // resolving its `liveSessionID` are reflected) so a foreground push for the on-screen session
-    // is suppressed. Opening, popping back to the list, and id-resolution all flow through here.
-    .onChange(of: \.currentViewingSessionID) { _, newValue in
+    // is suppressed, unless that chat was not found. Opening, popping back to the list, and
+    // id-resolution all flow through here.
+    .onChange(of: \.pushSilencedSessionID) { _, newValue in
       Reduce { _, _ in
         // A push carries only a session id.
         .run { [push] _ in push.setCurrentSession(newValue?.sessionID) }
@@ -1910,7 +1919,7 @@ public struct AppFeature {
     let expectsApproval = state.pendingApprovalSessionIDs.containsMatch(session.id)
     // Opening a session clears its pending-approval badge entry (the user is now viewing it).
     // The current-viewing marker is updated by the reducer's
-    // `.onChange(of: currentViewingSessionID)` (one source of truth for nav-derived state).
+    // `.onChange(of: pushSilencedSessionID)` (one source of truth for nav-derived state).
     state.pendingApprovalSessionIDs.removeMatching(session.id)
     let badge = setBadge(state)
     // The profile a tap found can be out of date (renamed on another device): the list's is next.

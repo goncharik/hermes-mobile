@@ -116,6 +116,13 @@ asks once more in the list's profile (`ChatFeature.State.fallbackProfileName`,
 `.fallbackActivateResult`). Only a success moves the chat, and its draft, to that profile; the next
 save then makes it the stored one.
 
+An agent whose profile is gone does not answer "session not found" there. Hermes from v2026.9.14 on
+answers error 4064, `Profile '<name>' does not exist.`, and a session-authority host the bare reason
+`profile_mismatch`. `GatewayError.isProfileNotFound` matches exactly these two, and only the lookup
+of a chat opened by id treats them as not found (`ChatFeature.isNotFoundByID`). They are not part of
+`isSessionNotFound`, which also drives the #17 heal and its `session.create`: a missing profile must
+never create a session.
+
 The list's own selection never changes. An agent without the profiles API is always asked without
 a profile (#114).
 
@@ -128,7 +135,9 @@ is a chat like any other.
 
 A chat that was not found can stay open under the guessed profile (the iPad's detail column). It is
 marked `wasNotFound`, and the next tap for it does not match the slot: the rows, the stored profile
-and the list's profile are looked at again, and text typed in the meantime goes along.
+and the list's profile are looked at again, and text typed in the meantime goes along. It does not
+silence its pushes either: the push bridge gets `AppFeature.State.pushSilencedSessionID`, which is
+nil while the chat on screen was not found and its id again once it loads.
 
 Widget and Live Activity taps go the same way.
 

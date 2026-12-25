@@ -9,17 +9,38 @@ import Testing
 /// the server does not find never becomes a new chat.
 ///
 /// The gateway stub keeps its sessions per profile, as the agent does: `session.resume` in the
-/// wrong one answers "session not found".
+/// wrong one answers "session not found". A profile it does not have gets `MissingProfile`.
 @MainActor
 struct PushTapProfileTests {
   private let preferences = PreferencesClient.inMemory()
   private let chats = ChatSnapshotClient.inMemory()
   private let agent = Agent()
+  private let push = PushClient.inMemory()
   private let connection = ServerConnection(
     baseURL: URL(string: "http://mac.tailnet:9119")!, token: "tok"
   )
 
+  /// How an agent answers a call in a profile it does not have.
+  enum MissingProfile: CaseIterable {
+    /// Hermes before v2026.9.14.
+    case sessionNotFound
+    /// Error 4064.
+    case doesNotExist
+    /// A session-authority host.
+    case mismatch
+
+    func message(_ profile: String) -> String {
+      switch self {
+      case .sessionNotFound: "session not found"
+      case .doesNotExist: "Profile '\(profile)' does not exist."
+      case .mismatch: "profile_mismatch"
+      }
+    }
+  }
+
   private final class Agent: Sendable {
+    let profiles = LockIsolated<Set<String>>(["default", "work"])
+    let missingProfile = LockIsolated(MissingProfile.sessionNotFound)
     /// Session id → profile.
     let sessions = LockIsolated<[String: String]>([:])
     let running = LockIsolated(false)
@@ -35,6 +56,9 @@ struct PushTapProfileTests {
           "session_id": .string("live-new"), "stored_session_id": .string("s-new"),
         ])
       case "session.resume":
+        guard profile == "launch" || profiles.value.contains(profile) else {
+          throw GatewayError.server(missingProfile.value.message(profile))
+        }
         guard let id = params["session_id"]?.stringValue, sessions.value[id] == profile else {
           throw GatewayError.server("session not found")
         }
@@ -53,6 +77,12 @@ struct PushTapProfileTests {
     func count(_ method: String) -> Int { calls.value.count { $0.hasPrefix(method) } }
   }
 
+  /// The desktop app renamed `work` to `job`.
+  private func renameWorkToJob(_ answer: MissingProfile) {
+    agent.profiles.setValue(["default", "job"])
+    agent.missingProfile.setValue(answer)
+  }
+
   init() {
     preferences.saveServers([Server(id: .test, address: "http://mac.tailnet:9119")])
     // The list shows `default`; the last new chat went to `work`.
@@ -63,14 +93,14 @@ struct PushTapProfileTests {
   private func makeStore(_ state: AppFeature.State) -> TestStoreOf<AppFeature> {
     let store = TestStore(initialState: state) {
       AppFeature()
-    } withDependencies: { [preferences, chats, agent] in
+    } withDependencies: { [preferences, chats, agent, push] in
       $0.preferences = preferences
       $0.keychain = .inMemory()
       $0.chatSnapshot = chats
       $0.continuousClock = TestClock()
       $0.date = .constant(Date(timeIntervalSince1970: 100))
       $0.uuid = .incrementing
-      $0.push = PushClient.inMemory().client
+      $0.push = push.client
       $0.hermesProfiles.list = { @Sendable _ in
         [Profile(name: "default", isDefault: true), Profile(name: "work")]
       }
@@ -207,8 +237,11 @@ struct PushTapProfileTests {
 
   /// The phone stored the chat under `work`, which the desktop app renamed to `job`; the list is
   /// on `job`. The chat opens there with its draft, and the next tap finds it at once.
-  @Test(arguments: ["complete", "approval"])
-  func aChatOfAProfileRenamedElsewhereOpensInTheListsProfile(type: String) async {
+  @Test(arguments: ["complete", "approval"], MissingProfile.allCases)
+  func aChatOfAProfileRenamedElsewhereOpensInTheListsProfile(
+    type: String, answer: MissingProfile
+  ) async {
+    renameWorkToJob(answer)
     chats.saveSnapshot(
       .test("s1", profile: "work"), ChatSnapshot(updatedAt: Date(timeIntervalSince1970: 1))
     )
@@ -249,7 +282,12 @@ struct PushTapProfileTests {
 
   /// Neither the stored profile nor the list's has it: the message, no new chat, and the stored
   /// profile and draft stay as they were. The next foreground asks both again.
-  @Test func aChatThatNeitherProfileHasIsNotFound() async {
+  @Test(arguments: MissingProfile.allCases, [false, true])
+  func aChatThatNeitherProfileHasIsNotFound(
+    answer: MissingProfile, isListsProfileGone: Bool
+  ) async {
+    renameWorkToJob(answer)
+    if isListsProfileGone { agent.profiles.setValue(["job"]) }
     chats.saveSnapshot(
       .test("s1", profile: "work"), ChatSnapshot(updatedAt: Date(timeIntervalSince1970: 1))
     )
@@ -259,6 +297,7 @@ struct PushTapProfileTests {
     await store.receive(\.liveChat.fallbackActivateResult)
     #expect(store.state.liveChat?.errorBanner == ChatFeature.sessionNotFoundMessage)
     #expect(store.state.liveChat?.status == .ready)
+    #expect(store.state.liveChat?.wasNotFound == true)
     #expect(store.state.liveChat?.chatID == .test("s1", profile: "work"))
 
     await store.send(.liveChat(.foreground))
@@ -314,7 +353,9 @@ struct PushTapProfileTests {
 
   /// A tap after the list moved to another profile asks there too, though the chat in the detail
   /// column is still under the stored one.
-  @Test func theNextTapAsksInTheListsNewProfile() async {
+  @Test(arguments: MissingProfile.allCases)
+  func theNextTapAsksInTheListsNewProfile(answer: MissingProfile) async {
+    renameWorkToJob(answer)
     chats.saveSnapshot(.test("s1", profile: "work"), ChatSnapshot())
     agent.sessions.setValue(["s1": "job"])
     let store = listStore(layout: .regular)
@@ -328,6 +369,32 @@ struct PushTapProfileTests {
     await store.receive(\.liveChat.fallbackActivateResult)
     #expect(store.state.liveChat?.chatID == .test("s1", profile: "job"))
     #expect(store.state.liveChat?.hasHydrated == true)
+    #expect(agent.count("session.create") == 0)
+    await end(store)
+  }
+
+  /// A chat that was not found shows nothing of the session, so its pushes are not silenced. Once
+  /// the next tap opens it, they are.
+  @Test(arguments: [AppFeature.Layout.regular, .compact])
+  func aChatThatWasNotFoundDoesNotSilenceItsPushes(layout: AppFeature.Layout) async {
+    agent.sessions.setValue(["s-far": "work"])
+    let store = listStore(layout: layout)
+    await store.send(.pushTapped(PushTap(sessionID: "s-far")))
+    await store.receive(\.home.delegate.openSession)
+    await appear(store)
+    #expect(store.state.liveChat?.wasNotFound == true)
+    #expect(store.state.currentViewingSessionID == .test("s-far", profile: "default"))
+    await store.skipReceivedActions(strict: false)
+    #expect(push.currentSession == nil)
+
+    await store.send(.home(.selectProfile(name: "work")))
+    await store.send(.pushTapped(PushTap(sessionID: "s-far", type: "approval")))
+    await store.receive(\.fillLiveChat)
+    if layout == .compact { await store.send(.liveChat(.task)) }
+    await store.receive(\.liveChat.activateResult)
+    #expect(store.state.liveChat?.hasHydrated == true)
+    await store.skipReceivedActions(strict: false)
+    #expect(push.currentSession == "s-far")
     await end(store)
   }
 
@@ -361,6 +428,24 @@ struct PushTapProfileTests {
     #expect(agent.count("session.create") == 0)
     #expect(agent.count("session.resume default") == 2)
     #expect(chats.storedProfile(.test, "s-far") == nil)
+  }
+
+  /// A missing profile creates nothing: a new session there would fail too, or hide the loss.
+  @Test(arguments: [MissingProfile.doesNotExist, .mismatch])
+  func aListRowOfAProfileThatIsGoneIsNotRecreated(answer: MissingProfile) async {
+    renameWorkToJob(answer)
+    // The list still shows the old profile.
+    let store = makeStore(AppFeature.State(home: SessionListFeature.State(
+      connection: connection, selectedProfileName: "work", profilesSupported: true
+    )))
+    await store.send(.home(.delegate(.openSession(
+      Session(id: .test("s1", profile: "work"))
+    ))))
+    await appear(store)
+    #expect(store.state.liveChat?.isOpenedByID == false)
+    #expect(store.state.liveChat?.errorBanner == answer.message("work"))
+    await end(store)
+    #expect(agent.count("session.create") == 0)
   }
 
   /// A chat opened from the list keeps the self-heal of #17.
