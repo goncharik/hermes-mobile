@@ -5,7 +5,6 @@ created = "2026-12-25T00:01:02Z"
 base = "001b93a1e142ad87fa569c2a87ce15dda816b067"
 status = "open"
 head = "156185ce432fa0d2e630e59c4beaab94fb424838"
-ready_head = "94989c02f7ad8678d7f70d935a29563f1a3d5896"
 
 [[revisions]]
 n = 1
