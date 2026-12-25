@@ -76,7 +76,11 @@ must outlive it does not run there (profiles and the update, below).
 - **Sign in** opens the re-login sheet (`ReauthFeature`) with a Cancel button, for the stored
   regime. With nothing stored it asks the server for its sign-in method first. The outcome goes up
   as `.signedIn(sameUser:)` to `AppFeature.applySignIn`, which the re-login sheet shares: another
-  user drops the old user's data of that server only. A live chat whose socket still works keeps it.
+  user drops the old user's data of that server only. When it is the server the list runs, the
+  reducer starts the new list itself (`SessionListFeature` `.startForNewUser`): the list view stays
+  mounted under Settings, so its `.task` does not run again. It first cancels the old user's
+  requests; a later `.task` from the view replaces the poll and the probe, never adds one.
+  A live chat whose socket still works keeps it.
 - **Profiles.** Only with the profiles API: the last verdict stored for that server until the
   page's own `list` answers. "Add profile" opens `AddProfileFeature` for that server. A custom
   profile has Rename and Delete (confirmed); the default has neither. **The requests run in

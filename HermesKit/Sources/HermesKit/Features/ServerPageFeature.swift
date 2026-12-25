@@ -424,7 +424,9 @@ public struct ServerPageFeature {
         state.signIn = nil
         state.adopt(connection)
         state.info.problem = nil
-        return .merge(.send(.delegate(.signedIn(sameUser: sameUser))), load(&state))
+        return .merge(
+          .send(.delegate(.signedIn(sameUser: sameUser))), load(&state, sameUser: sameUser)
+        )
 
       case .signIn:
         return .none
@@ -578,7 +580,7 @@ public struct ServerPageFeature {
 
   /// Read everything the page shows. A second load (a saved token, Reconnect, a sign-in)
   /// replaces the first, so an answer to the old credentials can't land late.
-  private func load(_ state: inout State) -> Effect<Action> {
+  private func load(_ state: inout State, sameUser: Bool = true) -> Effect<Action> {
     state.info.readSignIn(keychain: keychain, bearerTokens: bearerTokens)
     guard !state.info.signInUnreadable else {
       state.reconnect = .idle
@@ -599,8 +601,9 @@ public struct ServerPageFeature {
         loadProfiles(state)
       )
       .cancellable(id: CancelID.load, cancelInFlight: true),
-      // The updater probes the agent's own update endpoints (hidden when absent).
-      .send(.agentUpdate(.task))
+      // The updater probes the agent's own update endpoints (hidden when absent). It keeps an
+      // update that runs or is unsettled, unless another user signed in.
+      .send(.agentUpdate(sameUser ? .task : .anotherUserSignedIn))
     )
   }
 

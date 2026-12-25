@@ -2597,7 +2597,10 @@ public struct AppFeature {
     // list's first fetch writes the new user's rows through the `agentStatus` edge.
     let identityCleanup: Effect<Action> = .merge(
       releaseSlot, setBadge(state), clearSurfaces(&state),
-      .cancel(id: CancelID.sessionRemovals)
+      .cancel(id: CancelID.sessionRemovals),
+      // Started here, not by the list view: under Settings it stays mounted, so its `.task`
+      // does not run again.
+      .send(.home(.startForNewUser))
     )
     // The stash was just cleared, so there is nothing to replay — but in regular the new
     // user's detail column still needs its fresh new chat. Routed through the `.fillLiveChat`

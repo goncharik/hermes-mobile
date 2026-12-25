@@ -581,6 +581,7 @@ struct AppFeatureTests {
       ) {
         AppFeature()
       } withDependencies: {
+        quietList(&$0)
         $0.preferences = .inMemory()
         $0.push = PushClient.inMemory().client
         $0.filePreview.removeTemp = { @Sendable url in removed.withValue { $0.append(url) } }
@@ -588,6 +589,7 @@ struct AppFeatureTests {
       store.exhaustivity = .off
 
       await store.send(action)
+      await stopList(store)
       await store.finish()
       #expect(removed.value == [url], "\(label) left the finished download on disk")
     }
@@ -922,6 +924,7 @@ struct AppFeatureTests {
       ) {
         AppFeature()
       } withDependencies: {
+        quietList(&$0)
         $0.preferences = .inMemory()
         $0.push = PushClient.inMemory().client
         $0.audioRecorder.cancel = { cancelled.withValue { $0 += 1 } }
@@ -929,6 +932,7 @@ struct AppFeatureTests {
       store.exhaustivity = .off
 
       await store.send(action)
+      await stopList(store)
       await store.finish()
       #expect(cancelled.value == 1, "\(action) left the recorder running")
     }
@@ -994,6 +998,7 @@ struct AppFeatureTests {
       ) {
         AppFeature()
       } withDependencies: {
+        quietList(&$0)
         $0.preferences = .inMemory()
         $0.push = PushClient.inMemory().client
         $0.idleTimer = .recording(into: idleCalls)
@@ -1001,6 +1006,7 @@ struct AppFeatureTests {
       store.exhaustivity = .off
 
       await store.send(action)
+      await stopList(store)
       await store.finish()
       #expect(idleCalls.value == [false], "\(action) left auto-lock disabled")
     }
@@ -1882,6 +1888,7 @@ struct AppFeatureTests {
       $0.preferences.saveCollapsedModelProviders = pickerPrefs.saveCollapsedModelProviders
       $0.preferences.loadFavoriteModels = pickerPrefs.loadFavoriteModels
       $0.preferences.saveFavoriteModels = pickerPrefs.saveFavoriteModels
+      quietList(&$0)
       $0.push = push.client
     }
     store.exhaustivity = .off
@@ -1897,10 +1904,219 @@ struct AppFeatureTests {
     #expect(pinsCleared.value)
     #expect(seenCleared.value)
     #expect(profileCleared.value)
+    await stopList(store)
     await store.finish()
     #expect(push.badgeCount == 0)
     #expect(pickerPrefs.loadCollapsedModelProviders() == ["openrouter"])
     #expect(pickerPrefs.loadFavoriteModels() == [favorite])
+  }
+
+  // MARK: Another user signs in on the running server's page
+
+  /// What the app asked for and reduced while `anotherUserStore` ran.
+  private struct ListTrace {
+    /// Answers to the new list's own profile probe.
+    let bobsProbes = LockIsolated(0)
+    /// The profile each of the new user's list requests was scoped to.
+    let bobsListProfiles = LockIsolated<[String?]>([])
+    let pollTicks = LockIsolated(0)
+  }
+
+  /// What alice's list asks the server for.
+  enum ListRequest: Sendable { case profiles, sessions, search, cronJobs }
+
+  /// The app with alice's list running, on the Settings page of its server. `aliceAnswer` runs
+  /// before each answer to alice's list, `bobAnswer` before bob's profiles.
+  private func anotherUserStore(
+    clock: TestClock<Duration>, trace: ListTrace,
+    aliceAnswer: @escaping @Sendable (ListRequest) async -> Void = { _ in },
+    bobAnswer: @escaping @Sendable () async -> Void = {}
+  ) async -> StoreOf<AppFeature> {
+    let preferences = PreferencesClient.inMemory()
+    preferences.saveServers([Server(id: .test, address: "http://mac.tailnet:9119")])
+    @Sendable func isBob(_ connection: ServerConnection) -> Bool {
+      if case let .cookie(session) = connection.auth { return session.username == "bob" }
+      return false
+    }
+    @Sendable func sessions(
+      _ connection: ServerConnection, _ profile: String?, _ source: SessionSourceFilter,
+      _ request: ListRequest = .sessions
+    ) async -> [Session] {
+      guard isBob(connection) else {
+        await aliceAnswer(request)
+        return [Session(id: "s-alice")]
+      }
+      guard source == .interactive else { return [] }
+      trace.bobsListProfiles.withValue { $0.append(profile) }
+      return [Session(id: "s-bob")]
+    }
+    let store = Store(
+      initialState: AppFeature.State(home: SessionListFeature.State(connection: cookieConnection))
+    ) {
+      AppFeature()
+      Reduce { state, action in
+        if case .home(.pollTick) = action { trace.pollTicks.withValue { $0 += 1 } }
+        if case .home(.profilesResponse) = action, let home = state.home, isBob(home.connection) {
+          trace.bobsProbes.withValue { $0 += 1 }
+        }
+        return .none
+      }
+    } withDependencies: {
+      $0.preferences = preferences
+      $0.push = PushClient.inMemory(granted: false, status: .notDetermined).client
+      $0.continuousClock = clock
+      $0.date = .constant(Date(timeIntervalSince1970: 0))
+      $0.chatSnapshot = .inMemory()
+      $0.hermesREST.status = { @Sendable _ in ServerStatus() }
+      $0.hermesREST.validateConnection = { @Sendable _ in }
+      $0.hermesREST.pushPluginInfo = { @Sendable _ in PushPluginInfo(status: .unknown) }
+      $0.hermesREST.pushPluginStatus = { @Sendable _ in .unknown }
+      $0.hermesREST.checkAgentUpdate = { @Sendable _ in throw RESTError.notFound }
+      $0.hermesREST.cronJobs = { @Sendable connection, _ in
+        guard !isBob(connection) else { return [] }
+        await aliceAnswer(.cronJobs)
+        return [CronJob(id: "alice-job")]
+      }
+      $0.hermesREST.sessions = { @Sendable connection, _, _, _, source in
+        await sessions(connection, nil, source)
+      }
+      $0.hermesREST.search = { @Sendable connection, _, profile in
+        await sessions(connection, profile, .interactive, .search)
+      }
+      $0.hermesProfiles.sessions = { @Sendable connection, profile, _, _, _, _, source in
+        await sessions(connection, profile, source)
+      }
+      $0.hermesProfiles.list = { @Sendable connection in
+        guard isBob(connection) else {
+          await aliceAnswer(.profiles)
+          return [Profile(name: "default", isDefault: true)]
+        }
+        await bobAnswer()
+        return [Profile(name: "default", isDefault: true), Profile(name: "bob-work")]
+      }
+    }
+    store.send(.home(.task))
+    return store
+  }
+
+  /// Opens the page of the list's server and signs bob in there. No view action is sent.
+  private func signInBobOnTheServersPage(_ store: StoreOf<AppFeature>) {
+    store.send(.home(.selectTab(.settings)))
+    store.send(.home(.settings(.presented(.serverRowTapped(.test)))))
+    guard let id = store.home?.settings?.path.ids.last else {
+      Issue.record("the server's page is not open")
+      return
+    }
+    for action in [
+      ServerPageFeature.Action.signInTapped,
+      .signIn(.presented(.delegate(.reauthenticated(
+        connection: freshCookieConnection(username: "bob"), sameUser: false
+      )))),
+    ] {
+      store.send(.home(.settings(.presented(.path(.element(id: id, action: .server(action)))))))
+    }
+  }
+
+  /// The list view stays mounted under Settings, so its `.task` does not run again: the
+  /// reducer starts the new user's list. The clock never moves, so no poll helps.
+  @Test func anotherUserOnTheServersPageStartsTheNewList() async {
+    let trace = ListTrace()
+    let store = await anotherUserStore(clock: TestClock(), trace: trace)
+    await waitUntil { store.home?.sessions.ids.map(\.sessionID) == ["s-alice"] }
+
+    signInBobOnTheServersPage(store)
+    await waitUntil { store.home?.sessions.ids.map(\.sessionID) == ["s-bob"] }
+    #expect(store.home?.connection == freshCookieConnection(username: "bob"))
+    #expect(store.home?.settings == nil)
+    #expect(store.home?.profilesSupported == true)
+    #expect(store.home?.profiles.ids.elements == ["default", "bob-work"])
+    #expect(trace.bobsProbes.value == 1)
+    #expect(trace.bobsListProfiles.value == ["default"])
+    #expect(trace.pollTicks.value == 0)
+  }
+
+  /// The view sends its own `.task` when the list appears again (the sign-in sheet over a
+  /// chat): still one poll loop.
+  @Test func startingTheNewListTwiceKeepsOnePoll() async {
+    let clock = TestClock()
+    let trace = ListTrace()
+    let store = await anotherUserStore(clock: clock, trace: trace)
+    await waitUntil { store.home?.sessions.isEmpty == false }
+
+    signInBobOnTheServersPage(store)
+    await waitUntil { trace.bobsListProfiles.value.count == 1 }
+    store.send(.home(.task))
+    await waitUntil { trace.bobsListProfiles.value.count == 2 }
+    #expect(trace.bobsProbes.value == 2)
+
+    for tick in 1...3 {
+      await clock.advance(by: .seconds(10))
+      await waitUntil { trace.bobsListProfiles.value.count == 2 + tick }
+      #expect(trace.pollTicks.value == tick)
+    }
+  }
+
+  /// Answers to requests made with the old user's credentials come while the new list waits for
+  /// its first answer: they are dropped.
+  @Test(arguments: [
+    ("profiles", .profiles), ("list", .sessions), ("search", .search), ("new profile", .profiles),
+    ("cron jobs", .cronJobs),
+  ] as [(String, ListRequest)])
+  func theOldUsersLateAnswersDoNotReachTheNewList(pending: String, request: ListRequest) async {
+    let clock = TestClock()
+    let trace = ListTrace()
+    // The first two are held in the first load, the others once it is over.
+    let isFirstLoad = pending == "profiles" || pending == "list"
+    let toHold = LockIsolated(isFirstLoad ? request : nil)
+    let held = LockIsolated(0)
+    // Waited for in a task of its own: the answer is already on its way, so a cancelled request
+    // still gets it (and can't open the gate for the others).
+    let alice = AgentUpdateTests.Gate(), bob = AgentUpdateTests.Gate()
+    let store = await anotherUserStore(clock: clock, trace: trace, aliceAnswer: { asked in
+      let holds = toHold.withValue { next in
+        guard next == asked else { return false }
+        next = nil
+        return true
+      }
+      guard holds else { return }
+      held.withValue { $0 += 1 }
+      await Task { await alice.wait() }.value
+      held.withValue { $0 += 1 }
+    }, bobAnswer: {
+      await Task { await bob.wait() }.value
+    })
+    if !isFirstLoad {
+      // The cron jobs are the last answer of a load.
+      await waitUntil { store.home?.cronJobs.isEmpty == false }
+      toHold.setValue(request)
+    }
+    switch pending {
+    case "search":
+      store.send(.home(.binding(.set(\.searchQuery, "notes"))))
+      // The debounce, in steps: it may start late. Ten of them stay below one poll.
+      await advanceUntil(clock, step: .milliseconds(300), limit: 10) { held.value == 1 }
+    case "new profile":
+      store.send(.home(.addProfileTapped))
+      store.send(.home(.addProfile(.presented(.delegate(.created(name: "alice-new"))))))
+    case "cron jobs":
+      store.send(.home(.cronJobActionFinished(id: "alice-job", kind: .pauseResume, error: nil)))
+    default:
+      break
+    }
+    await waitUntil { held.value == 1 }
+
+    signInBobOnTheServersPage(store)
+    alice.open()
+    await waitUntil { held.value == 2 }
+    await Task.megaYield()
+    #expect(store.home?.sessions.isEmpty == true)
+    #expect(store.home?.profiles.isEmpty == true)
+    #expect(store.home?.cronJobs.isEmpty == true)
+
+    bob.open()
+    await waitUntil { store.home?.sessions.ids.map(\.sessionID) == ["s-bob"] }
+    #expect(store.home?.profiles.ids.elements == ["default", "bob-work"])
+    #expect(store.home?.searchQuery == "")
   }
 
   @Test func quitFromReauthFullyLogsOutToOnboarding() async {
@@ -6197,11 +6413,10 @@ struct AppFeatureTests {
     ) {
       AppFeature()
     } withDependencies: {
+      quietList(&$0)
       $0.preferences = .inMemory()
       $0.push = PushClient.inMemory().client
-      $0.continuousClock = TestClock()
       $0.chatSnapshot = .inMemory()
-      $0.date = .constant(Date(timeIntervalSince1970: 0))
       $0.hermesGateway.connect = { @Sendable _ in
         connectCount.withValue { $0 += 1 }
         return AsyncStream { _ in }
@@ -6225,6 +6440,7 @@ struct AppFeatureTests {
     #expect(store.state.path.isEmpty)
     #expect(connectCount.value == 1, "the new user's seat is connected, not left idle")
     await store.send(.liveChat(.teardown))
+    await stopList(store)
     await store.finish()
   }
 
@@ -7326,6 +7542,7 @@ struct AppFeatureTests {
     ) {
       AppFeature()
     } withDependencies: {
+      quietList(&$0)
       $0.bearerTokens = tokenStore
       $0.preferences.clearSelectedProfileID = { @Sendable _ in profileCleared.setValue(true) }
       $0.push = PushClient.inMemory().client
@@ -7342,6 +7559,7 @@ struct AppFeatureTests {
       $0.home = SessionListFeature.State(connection: freshConnection)
     }
     #expect(profileCleared.value)
+    await stopList(store)
     await store.finish()
     #expect(
       tokenStore.current == rotated,

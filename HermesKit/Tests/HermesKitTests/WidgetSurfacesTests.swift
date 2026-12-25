@@ -261,6 +261,7 @@ struct WidgetSurfacesTests {
       ) {
         AppFeature()
       } withDependencies: {
+        quietList(&$0)
         $0.widgetMirror = mirror.client
         $0.continuousClock = clock
         $0.date = .constant(now)
@@ -272,6 +273,7 @@ struct WidgetSurfacesTests {
       await store.send(.home(.setSessionRunning(id: "s1", running: true)))
       await store.send(action)
       await clock.advance(by: .seconds(5))
+      await stopList(store)
       await store.finish()
       #expect(mirror.clears.value == 1, "\(label) left the mirror in place")
       #expect(mirror.reloads.value == 1, "\(label) didn't reload the widget")
@@ -920,6 +922,7 @@ struct WidgetSurfacesTests {
       let store = TestStore(initialState: state) {
         AppFeature()
       } withDependencies: {
+        quietList(&$0)
         $0.widgetMirror = MirrorRecorder().client
         $0.liveActivity = activity.client
         $0.continuousClock = clock
@@ -933,6 +936,7 @@ struct WidgetSurfacesTests {
       await store.send(action)
       #expect(store.state.liveActivity == nil, "\(label) kept the seat")
       await clock.advance(by: .seconds(5))
+      await stopList(store)
       await store.finish()
       #expect(activity.calls.value == [.endAll], "\(label)")
     }
@@ -1207,9 +1211,9 @@ struct WidgetSurfacesTests {
       let store = TestStore(initialState: state) {
         AppFeature()
       } withDependencies: {
+        quietList(&$0)
         $0.widgetMirror = MirrorRecorder().client
         $0.liveActivity = ActivityRecorder().client
-        $0.continuousClock = TestClock()
         $0.date = .constant(now)
         $0.preferences = .inMemory()
         $0.push = PushClient.inMemory().client
@@ -1218,6 +1222,7 @@ struct WidgetSurfacesTests {
 
       await store.send(action)
       #expect(store.state.pushFinishedSessionIDs.isEmpty, "\(action) kept the push marks")
+      await stopList(store)
       await store.finish()
     }
   }

@@ -5,7 +5,8 @@ server's Hermes agent can be updated and, for a git install with commits availab
 confirmation the phone asks the server to run `hermes update` (the same action as the
 dashboard's update button) and follows it to a verdict. Reducer: `AgentUpdateFeature`
 (scoped into `ServerPageFeature.agentUpdate`); view: `AgentUpdateRows`; wire models:
-`Models/AgentUpdate.swift`; tests: `AgentUpdateTests`.
+`Models/AgentUpdate.swift`; tests: `AgentUpdateTests`, and `ServerPageFeatureTests` for a load on
+the open page.
 
 ## Server contract
 
@@ -14,13 +15,13 @@ normal dashboard credential (token header, session cookie or bearer).
 
 | Call | When | Notes |
 |---|---|---|
-| `GET /api/hermes/update/check?force=true` | every appearance of the server's page; "Check for updates" | `force` busts the 24 h cache. `can_apply` is true only for git installs; `message` carries guidance for the others. |
+| `GET /api/hermes/update/check?force=true` | the server's page opens; "Check again"; a load on the open page with nothing running or unsettled (below) | `force` busts the 24 h cache. `can_apply` is true only for git installs; `message` carries guidance for the others. |
 | `POST /api/hermes/update` | once, after the confirmation | `{ok, pid, action_id}`; `{ok, already_running: true}` when another update holds the lock; a 2xx `{ok:false, message}` refusal for docker/nix/apt/managed installs. |
 | `GET /api/actions/hermes-update/status?lines=1` | recovery, polling, "Check update status" | `running`, `exit_code`, `action_id` (present only once that run logged its success marker) and `receipt`, a summary of this action's receipt or else the newest receipt of any run. Current agents put the writer's `action_id` in it. |
 
 A 404 (or 405 from an older agent's catch-all) on the check, or a 401/403, hides the whole
 feature silently. Token mode with an empty token has no dashboard credential and never
-probes. Saving a token on the page re-runs the probe with it at once, so the updater can
+probes. Saving a token on the page loads the page again with it at once, so a hidden updater can
 appear without reopening the page. The recovery status read is sent only after the check
 proved the endpoints exist.
 
@@ -43,6 +44,21 @@ confirmation, not an authorization layer.
   also be matched by time (receipt `started_at` at or after our POST, whole seconds),
   because a wrong "failed" is safe and a wrong "succeeded" is not. Outcomes the app
   doesn't know settle as unknown.
+- **A load on the open page forgets nothing.** Reconnect, a saved token and a sign-in as the same
+  user send `.task` again. What it does depends on the phase:
+  - our run is followed (`running`): it stays `running`, and the poll goes on with the page's
+    current credentials and the reads it has left (`pollsLeft`), never a new 30 minutes. A failed
+    read is only the restart;
+  - unsettled (`uncertain`, `externalRunning`): the phase stays and one status read runs. Only an
+    answer that nothing runs leads to a fresh availability check and so to the Update button; a
+    failed read changes nothing;
+  - `starting`: nothing, the request reports back on its own;
+  - any other phase: a fresh probe, as on the first open.
+
+  A sign-in as **another user** (`.anotherUserSignedIn`) drops all of it, the saved ownership and
+  the answer to a request still on its way included, and starts from a fresh check. An unsettled
+  request without an action id is remembered only while the page is open
+  (`docs/backlog/agent-update-reprobe-reoffers-after-uncertain-post.md`).
 - **Ownership persists.** The POST's `action_id` and the POST time are saved
   (`PreferencesClient.saveOwnedAgentUpdate`, `OwnedAgentUpdate`) inside the effect, before
   the result reaches the reducer, through an unstructured task so leaving the page
@@ -55,7 +71,8 @@ confirmation, not an authorization layer.
   Appearing, confirming, rechecking and settling cancel whatever read is still in flight,
   and a cancelled effect's answer never reaches the reducer, so a slow response from an
   earlier phase (for example a recovery read that saw someone else's run) can't relabel
-  the current one. The POST is outside that ID: its result always lands.
+  the current one. The POST is outside that ID: its result always lands, unless another user
+  signed in on the page meanwhile.
 - **Not ours is never ours.** `already_running`, a running action we don't own, or a status
   naming another action id shows "An update started elsewhere is running", never a
   success. If the server has moved on to another action, ours is released as unknown.

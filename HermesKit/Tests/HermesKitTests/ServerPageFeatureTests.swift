@@ -304,6 +304,183 @@ struct ServerPageFeatureTests {
     #expect(posts.value == [.other])
   }
 
+  // MARK: - A load on the open page and the agent updater
+
+  /// Every load after the first one.
+  enum PageLoad: CaseIterable, Sendable { case reconnect, token, signIn }
+
+  /// Loads the open page again; returns the token its requests have to carry from then on.
+  private func load(_ load: PageLoad, _ store: TestStoreOf<ServerPageFeature>) async -> String {
+    switch load {
+    case .reconnect:
+      await store.send(.reconnectTapped)
+      return "tok"
+    case .token:
+      await store.send(.binding(.set(\.token, "fresh")))
+      await store.send(.saveTokenTapped)
+    case .signIn:
+      await signIn(sameUser: true, store)
+    }
+    return "fresh"
+  }
+
+  private func signIn(sameUser: Bool, _ store: TestStoreOf<ServerPageFeature>) async {
+    let signedIn = ServerConnection(
+      serverID: .test, baseURL: connection.baseURL, auth: .token("fresh")
+    )
+    await store.send(.signInTapped)
+    await store.send(.signIn(.presented(.delegate(
+      .reauthenticated(connection: signedIn, sameUser: sameUser)
+    ))))
+  }
+
+  private func updatePageStore(
+    preferences: PreferencesClient = .inMemory(), clock: TestClock<Duration> = TestClock(),
+    status: @escaping @Sendable (ServerConnection) async throws -> AgentUpdateActionStatus,
+    start: @escaping @Sendable () async throws -> AgentUpdateStart
+  ) -> TestStoreOf<ServerPageFeature> {
+    let store = TestStore(initialState: page()) {
+      ServerPageFeature()
+    } withDependencies: {
+      quiet(&$0)
+      $0.keychain.saveSession = { @Sendable _, _ in }
+      $0.preferences = preferences
+      $0.continuousClock = clock
+      $0.hermesREST.checkAgentUpdate = { @Sendable _ in
+        AgentUpdateCheck(currentVersion: "1.0", behind: 3, updateAvailable: true, canApply: true)
+      }
+      $0.hermesREST.agentUpdateStatus = status
+      $0.hermesREST.startAgentUpdate = { @Sendable _ in try await start() }
+    }
+    store.exhaustivity = .off(showSkippedAssertions: false)
+    return store
+  }
+
+  private func confirmUpdate(_ store: TestStoreOf<ServerPageFeature>) async {
+    await store.send(.task)
+    await store.receive(\.agentUpdate.observed)
+    #expect(store.state.agentUpdate.offersUpdate)
+    await store.send(.agentUpdate(.updateTapped))
+    await store.send(.agentUpdate(.confirmationDialog(.presented(.confirmUpdate))))
+  }
+
+  /// The agent restarts, so the read after the load fails. The poll goes on, with the page's
+  /// current credentials, until our receipt is there.
+  @Test(arguments: PageLoad.allCases)
+  func reconnectKeepsFollowingOurRunningUpdate(pageLoad: PageLoad) async {
+    let clock = TestClock()
+    let tokens = LockIsolated<[String?]>([])
+    let posts = LockIsolated(0)
+    let store = updatePageStore(clock: clock, status: { connection in
+      let read = tokens.withValue { $0.append(connection.token); return $0.count }
+      switch read {
+      case 1: return .init(running: false)
+      case 2: return .init(running: true)
+      case 3: throw RESTError.unreachable
+      default:
+        return .init(running: false, actionID: "a-1", receipt: AgentUpdateReceipt(
+          outcome: "success", postVersion: "1.1", startedAt: "2026-10-03T10:00:01+00:00",
+          finishedAt: "2026-10-03T10:05:00+00:00", actionID: "a-1"
+        ))
+      }
+    }, start: {
+      posts.withValue { $0 += 1 }
+      return .started(actionID: "a-1")
+    })
+    await confirmUpdate(store)
+    await store.receive(\.agentUpdate.started)
+    await store.receive(\.agentUpdate.observed)
+    #expect(store.state.agentUpdate.phase == .running)
+
+    let token = await load(pageLoad, store)
+    await store.receive(\.agentUpdate.observed)
+    #expect(store.state.agentUpdate.phase == .running)
+    #expect(store.state.agentUpdate.owned?.actionID == "a-1")
+
+    await clock.advance(by: .seconds(5))
+    await store.receive(\.agentUpdate.delegate.updated)
+    #expect(store.state.agentUpdate.phase == .succeeded("1.1"))
+    #expect(tokens.value == ["tok", "tok", token, token])
+    #expect(posts.value == 1)
+    await store.finish()
+  }
+
+  /// The answer to the update request was lost. A load whose status read fails keeps it
+  /// unsettled; one that finds the server idle offers Update again, after a fresh check.
+  @Test(arguments: PageLoad.allCases)
+  func reconnectAfterALostAnswerDoesNotOfferUpdate(pageLoad: PageLoad) async {
+    let posts = LockIsolated(0)
+    let restarting = LockIsolated(false)
+    let store = updatePageStore(status: { _ in
+      if restarting.value { throw RESTError.unreachable }
+      return .init(running: false)
+    }, start: {
+      posts.withValue { $0 += 1 }
+      restarting.setValue(true)
+      throw RESTError.unreachable
+    })
+    await confirmUpdate(store)
+    await store.receive(\.agentUpdate.started)
+    #expect(store.state.agentUpdate.phase == .uncertain)
+
+    _ = await load(pageLoad, store)
+    await store.receive(\.agentUpdate.task)
+    #expect(!store.state.agentUpdate.offersUpdate)
+    // The page's own check and the status read answer in any order.
+    await store.finish(timeout: .seconds(60))
+    await store.skipReceivedActions()
+    #expect(store.state.agentUpdate.phase == .uncertain)
+    #expect(store.state.agentUpdate.offersStatusRecheck)
+    #expect(!store.state.agentUpdate.isRechecking)
+    #expect(!store.state.agentUpdate.offersUpdate)
+
+    restarting.setValue(false)
+    await store.send(.reconnectTapped)
+    await store.receive(\.agentUpdate.observed)
+    #expect(!store.state.agentUpdate.offersUpdate)
+    await store.receive(\.agentUpdate.checked)
+    #expect(store.state.agentUpdate.offersUpdate)
+    #expect(posts.value == 1)
+    await store.finish()
+  }
+
+  /// Another user starts from a fresh check: neither a followed run, an unsettled request nor
+  /// the late answer to a request still on its way is theirs.
+  @Test(arguments: [AgentUpdateFeature.State.Phase.running, .uncertain, .starting])
+  func anotherUserDoesNotTakeOverTheUpdate(phase: AgentUpdateFeature.State.Phase) async {
+    let preferences = PreferencesClient.inMemory()
+    let gate = AgentUpdateTests.Gate()
+    let store = updatePageStore(preferences: preferences, status: { connection in
+      .init(running: connection.token == "tok" && phase == .running)
+    }, start: {
+      if phase == .uncertain { throw RESTError.unreachable }
+      if phase == .starting { await gate.wait() }
+      return .started(actionID: "a-1")
+    })
+    if phase == .running {
+      preferences.saveOwnedAgentUpdate(.test, OwnedAgentUpdate(
+        scope: connection.agentUpdateScope, actionID: "a-1", requestedAt: t0
+      ))
+      await store.send(.task)
+      await store.receive(\.agentUpdate.observed)
+    } else {
+      await confirmUpdate(store)
+      if phase == .uncertain { await store.receive(\.agentUpdate.started) }
+    }
+    #expect(store.state.agentUpdate.phase == phase)
+
+    await signIn(sameUser: false, store)
+    await store.receive(\.agentUpdate.anotherUserSignedIn)
+    #expect(store.state.agentUpdate.owned == nil)
+    #expect(preferences.loadOwnedAgentUpdate(.test, connection.agentUpdateScope) == nil)
+    await store.receive(\.agentUpdate.checked)
+    gate.open()
+    await store.finish()
+    await store.skipReceivedActions()
+    #expect(store.state.agentUpdate.phase == .ready)
+    #expect(store.state.agentUpdate.owned == nil)
+  }
+
   // MARK: - Sign-in
 
   /// No stored sign-in: the server says how to sign in.

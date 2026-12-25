@@ -1,5 +1,6 @@
 import Clocks
 import ComposableArchitecture
+import Foundation
 import Testing
 
 @testable import HermesKit
@@ -58,6 +59,25 @@ func advanceUntil(
     await clock.advance(by: step)
   }
   await waitUntil(condition, "Clock advanced \(limit) steps without the condition", sourceLocation: sourceLocation)
+}
+
+/// Another user's sign-in on the list's server starts a new list (`.startForNewUser`). For tests
+/// about something else: every request of that list fails offline, so it loads no rows and stores
+/// nothing (a `.notFound` profile probe would itself clear the stored profile names they check).
+/// Call it before the test's own stubs, and `stopList` before `finish()`: the poll never ends.
+func quietList(_ values: inout DependencyValues) {
+  values.continuousClock = TestClock()
+  values.date = .constant(Date(timeIntervalSince1970: 0))
+  values.hermesProfiles.list = { @Sendable _ in throw RESTError.offline }
+  values.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in throw RESTError.offline }
+  values.hermesREST.pushPluginStatus = { @Sendable _ in .unknown }
+  values.hermesREST.sessions = { @Sendable _, _, _, _, _ in throw RESTError.offline }
+  values.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.offline }
+}
+
+@MainActor
+func stopList(_ store: TestStoreOf<AppFeature>) async {
+  if store.state.home != nil { await store.send(.home(.onDisappear)) }
 }
 
 extension AsyncStream<GatewayFrame>.Iterator {

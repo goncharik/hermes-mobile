@@ -292,6 +292,7 @@ struct ServerStorageTests {
     )
     state.reauth = ReauthFeature.State(serverURL: fresh.baseURL, method: .password)
     let store = TestStore(initialState: state) { AppFeature() } withDependencies: {
+      quietList(&$0)
       $0.preferences = phone.preferences
       $0.keychain = phone.keychain
       $0.chatSnapshot = phone.chats
@@ -302,6 +303,7 @@ struct ServerStorageTests {
     await store.send(.reauth(.presented(.delegate(
       .reauthenticated(connection: fresh, sameUser: false)
     ))))
+    await stopList(store)
     await store.finish()
 
     #expect(phone.keychain.loadSession(.test) == .found(fresh.auth))

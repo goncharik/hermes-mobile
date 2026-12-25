@@ -82,9 +82,11 @@ struct ComposerDraftTests {
       // Regular width dials the seat from the reducer; the socket just stays silent.
       $0.hermesGateway.connect = { @Sendable _ in AsyncStream { _ in } }
       $0.keychain.deleteSession = { @Sendable _ in }
+      $0.hermesProfiles.list = { @Sendable _ in throw RESTError.offline }
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
       $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in [] }
       $0.hermesREST.cronJobs = { @Sendable _, _ in throw RESTError.notFound }
+      $0.hermesREST.pushPluginStatus = { @Sendable _ in .unknown }
       prepare(&$0)
     }
   }

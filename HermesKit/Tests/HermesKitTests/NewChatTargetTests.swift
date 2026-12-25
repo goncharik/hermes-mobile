@@ -59,6 +59,7 @@ struct NewChatTargetTests {
       $0.hermesProfiles.list = { @Sendable in profiles[$0.serverID] ?? [] }
       $0.hermesProfiles.sessions = { @Sendable _, _, _, _, _, _, _ in [] }
       $0.hermesREST.cronJobs = { @Sendable _, _ in [] }
+      $0.hermesREST.pushPluginStatus = { @Sendable _ in .unknown }
       $0.hermesGateway.connect = { @Sendable connection in
         calls.dials.withValue { $0.append(connection) }
         return AsyncStream { $0.yield(GatewayFrame(.ready)) }

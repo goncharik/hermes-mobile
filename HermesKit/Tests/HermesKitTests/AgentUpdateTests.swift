@@ -38,9 +38,16 @@ struct AgentUpdateTests {
     },
     status: @escaping @Sendable () async throws -> AgentUpdateActionStatus = { AgentUpdateActionStatus(running: false) },
     start: @escaping @Sendable () async throws -> AgentUpdateStart = { .started(actionID: "a-1") },
-    posts: LockIsolated<Int> = LockIsolated(0)
+    posts: LockIsolated<Int> = LockIsolated(0),
+    following: OwnedAgentUpdate? = nil, pollsLeft: Int = 0
   ) -> TestStoreOf<AgentUpdateFeature> {
-    let store = TestStore(initialState: AgentUpdateFeature.State(connection: connection ?? self.connection)) {
+    var state = AgentUpdateFeature.State(connection: connection ?? self.connection)
+    if let following {
+      state.phase = .running
+      state.owned = following
+      state.pollsLeft = pollsLeft
+    }
+    let store = TestStore(initialState: state) {
       AgentUpdateFeature()
     } withDependencies: { [postedAt] in
       $0.preferences = preferences
@@ -567,6 +574,22 @@ struct AgentUpdateTests {
     #expect(store.state.phase == .uncertain)
     #expect(preferences.loadOwnedAgentUpdate(scope) == nil)
     await store.finish()
+  }
+
+  /// A load on the open page restarts the poll with the reads that are left, not with a new
+  /// 30 minutes.
+  @Test func aLoadWhileRunningKeepsThePollLimit() async {
+    let reads = LockIsolated(0)
+    let store = makeStore(status: {
+      reads.withValue { $0 += 1 }
+      return .init(running: true)
+    }, following: OwnedAgentUpdate(scope: scope, actionID: "a-1", requestedAt: postedAt), pollsLeft: 2)
+    await store.send(.task)
+    await store.finish(timeout: .seconds(60))   // drains the polls that are left
+    await store.skipReceivedActions()
+    #expect(store.state.phase == .uncertain)
+    #expect(store.state.owned?.actionID == "a-1")
+    #expect(reads.value == 2)
   }
 
   @Test func unfinishedOwnReceiptKeepsFollowing() async {

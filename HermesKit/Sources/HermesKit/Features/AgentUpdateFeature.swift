@@ -35,6 +35,9 @@ public struct AgentUpdateFeature {
     /// Consecutive idle statuses that couldn't settle the owned run. Bounded, so a run whose
     /// receipt can't be correlated releases ownership instead of blocking the updater.
     public var idleObservations: Int
+    /// Reads left for the poll that follows the owned run. A load on the open page restarts the
+    /// poll with what is left, so it never gets a new 30 minutes.
+    @ObservationStateIgnored var pollsLeft = 0
     @Presents public var confirmationDialog: ConfirmationDialogState<Action.Dialog>?
 
     public enum Phase: Equatable, Sendable {
@@ -95,7 +98,11 @@ public struct AgentUpdateFeature {
   }
 
   public enum Action {
+    /// The page appeared or loaded again (Reconnect, a saved token, the same user signed in).
+    /// A run being followed and an unsettled request are never forgotten by it.
     case task
+    /// Another user signed in on the page: nothing of the old user's update is theirs.
+    case anotherUserSignedIn
     case updateTapped
     /// "Check update status" (unsettled) or "Check again" (settled). GET only.
     case recheckTapped
@@ -132,8 +139,8 @@ public struct AgentUpdateFeature {
   /// Every read (availability check, status GET, poll) runs under `reads`. Starting a new
   /// phase cancels it, and TCA drops what a cancelled effect sends, so a late answer from an
   /// earlier phase never reaches the reducer. The POST is deliberately NOT under it: its
-  /// result must always land (see `.started`).
-  private enum CancelID { case reads }
+  /// result must always land (see `.started`), unless another user signed in meanwhile.
+  private enum CancelID { case reads, start }
 
   public init() {}
 
@@ -148,8 +155,11 @@ public struct AgentUpdateFeature {
           state.phase = .hidden
           return .cancel(id: CancelID.reads)
         }
+        // Our run is being followed: go on with the current credentials and the polls left. One
+        // read instead of the poll would fail while the update restarts the agent.
+        if state.phase == .running { return poll(state) }
         state.idleObservations = 0
-        state.owned = preferences.loadOwnedAgentUpdate(
+        state.owned = state.owned ?? preferences.loadOwnedAgentUpdate(
           state.connection.serverID, state.connection.agentUpdateScope
         )
         if state.owned != nil {
@@ -159,8 +169,20 @@ public struct AgentUpdateFeature {
           state.isRechecking = true
           return observe(state, .reopen)
         }
+        if state.offersStatusRecheck {
+          // A request whose answer was lost, or a run started elsewhere: only a status read that
+          // finds the server idle may bring the Update button back.
+          state.isRechecking = true
+          return observe(state, .recheck)
+        }
         state.phase = .checking
         return fetchCheck(state)
+
+      case .anotherUserSignedIn:
+        preferences.clearOwnedAgentUpdate(state.connection.serverID, nil)
+        state = State(connection: state.connection, phase: .checking)
+        // Not through `.task`: on the running server this page closes before one more action.
+        return .merge(.cancel(id: CancelID.start), fetchCheck(state))
 
       case let .checked(result):
         state.isRechecking = false
@@ -223,7 +245,8 @@ public struct AgentUpdateFeature {
             preferences.saveOwnedAgentUpdate(connection.serverID, owned!)
           }
           await send(.started(result, owned: owned))
-        })
+        }
+        .cancellable(id: CancelID.start))
 
       case .confirmationDialog:
         return .none
@@ -253,12 +276,11 @@ public struct AgentUpdateFeature {
         case .success(.started):
           state.owned = owned
           state.idleObservations = 0
-          state.phase = .running
-          return poll(state)
+          return startPolling(&state)
         }
 
       case let .observed(source, result):
-        if source != .poll { state.isRechecking = false }
+        if source == .poll { state.pollsLeft -= 1 } else { state.isRechecking = false }
         guard case let .success(status) = result else {
           // A restart briefly cuts the connection: polling carries on. A failed explicit read
           // leaves an owned/uncertain run unknown — never "ready".
@@ -348,8 +370,7 @@ public struct AgentUpdateFeature {
       // In progress (a nil id is the normal running shape): ours, as far as we can tell.
       state.idleObservations = 0
       guard state.phase != .running else { return .none }
-      state.phase = .running
-      return poll(state)
+      return startPolling(&state)
     }
     // Idle but still finishing: our receipt isn't finalized yet, or our success marker is
     // logged while the restart + verify steps run. Keep following it — unless the user
@@ -358,8 +379,7 @@ public struct AgentUpdateFeature {
     let finishing = receipt != nil || status.actionID == owned.actionID
     if finishing, source != .recheck {
       if source == .poll { return .none }
-      state.phase = .running
-      return poll(state)
+      return startPolling(&state)
     }
     // Idle and nothing correlates (no receipt, an older run's, or an unprovable one).
     state.idleObservations += 1
@@ -405,11 +425,18 @@ public struct AgentUpdateFeature {
     .cancellable(id: CancelID.reads, cancelInFlight: true)
   }
 
+  /// Follow the owned run with a full poll budget.
+  private func startPolling(_ state: inout State) -> Effect<Action> {
+    state.phase = .running
+    state.pollsLeft = pollLimit
+    return poll(state)
+  }
+
   /// Bounded (30 min) follow of the owned run while Settings is open. The server update
   /// carries on regardless; reopening Settings resumes the observation.
   private func poll(_ state: State) -> Effect<Action> {
-    .run { [rest, clock, connection = state.connection] send in
-      for _ in 0..<pollLimit {
+    .run { [rest, clock, connection = state.connection, pollsLeft = state.pollsLeft] send in
+      for _ in 0..<max(0, pollsLeft) {
         do {
           await send(.observed(.poll, .success(try await rest.agentUpdateStatus(connection))))
         } catch is CancellationError {

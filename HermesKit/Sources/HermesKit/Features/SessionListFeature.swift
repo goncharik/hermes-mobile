@@ -582,6 +582,8 @@ public struct SessionListFeature {
   public enum Action: BindableAction {
     case binding(BindingAction<State>)
     case task
+    /// Another user signed in on this server and `AppFeature` put a new list in place.
+    case startForNewUser
     case onDisappear
     case pulledToRefresh
     case pollTick
@@ -854,7 +856,11 @@ public struct SessionListFeature {
   // a search keystroke, archive/rename/delete) landing before a slow `/api/profiles` would
   // cancel it silently, and only the next `.task` re-probes — meanwhile the seeded
   // `profilesSupported` showed a profile menu with no profiles in it.
-  private enum CancelID { case fetch, poll, profilesProbe, pushTokens, copyIDToast, cronRuns }
+  // `refreshes` covers the profile and cron job refreshes made outside `.task` and `load`:
+  // they run side by side and end only with their user (`startForNewUser`).
+  private enum CancelID {
+    case fetch, poll, profilesProbe, pushTokens, copyIDToast, cronRuns, refreshes
+  }
 
   /// How often the list auto-refreshes while visible, to keep `isActive` (working glow) fresh.
   private static let pollInterval: Duration = .seconds(10)
@@ -914,6 +920,14 @@ public struct SessionListFeature {
           // to show, or register silently when permission was already granted. The system
           // permission prompt itself waits for the card's Turn on tap.
           .send(.setupPush)
+        )
+
+      case .startForNewUser:
+        // `AppFeature` replaced this state in place, which cancels nothing by itself: drop what
+        // still runs with the old user's credentials, then start as on appearance. The view may
+        // send its own `.task` later: everything `.task` starts replaces its earlier run.
+        return .concatenate(
+          .send(.onDisappear), .cancel(id: CancelID.refreshes), .send(.task)
         )
 
       case .onDisappear:
@@ -1749,6 +1763,7 @@ public struct SessionListFeature {
           }
           await send(.selectProfile(name: name))
         }
+        .cancellable(id: CancelID.refreshes)
 
       case .addProfile:
         return .none
@@ -1957,6 +1972,7 @@ public struct SessionListFeature {
           await send(.profilesRefreshed(result))
         }
       }
+      .cancellable(id: CancelID.refreshes)
 
     case let .renameProfile(name, newName):
       return renameProfile(&state, name, to: newName, on: connection)
@@ -2303,6 +2319,7 @@ public struct SessionListFeature {
     .run { [rest, connection = state.connection, profile = state.scopedProfileName] send in
       await send(fetchCronJobs(rest: rest, connection: connection, profile: profile))
     }
+    .cancellable(id: CancelID.refreshes)
   }
 
   /// The banner for a confirmed delete that hits the job's in-flight guard.
