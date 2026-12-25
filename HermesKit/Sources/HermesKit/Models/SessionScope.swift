@@ -16,6 +16,14 @@ public struct SessionScope: Hashable, Sendable {
   }
 }
 
+/// A fixed order of servers and profiles. Rows merged in it do not depend on who answered last, so
+/// rows that a list sorts as equal never swap places on a refresh.
+extension SessionScope: Comparable {
+  public static func < (lhs: SessionScope, rhs: SessionScope) -> Bool {
+    (lhs.serverID.rawValue, lhs.profileName) < (rhs.serverID.rawValue, rhs.profileName)
+  }
+}
+
 public extension ChatID {
   /// The server and profile the chat's row was loaded from. A row always knows its profile.
   var scope: SessionScope { SessionScope(serverID: serverID, profileName: profile.name) }
@@ -27,10 +35,12 @@ public extension CronJobID {
 
 extension IdentifiedArray where Element == Session, ID == ChatID {
   /// Take a fresh page of one server and profile: it replaces that scope's rows and leaves every
-  /// other scope's. A page can list a session twice (#78): the first one counts.
+  /// other scope's. A page can list a session twice (#78): the first one counts. The scopes stay
+  /// in their fixed order, the rows of one in its server's.
   mutating func replaceRows(of scope: SessionScope, with page: [Session]) {
     self = IdentifiedArray(
-      filter { $0.id.scope != scope } + page, uniquingIDsWith: { first, _ in first }
+      (filter { $0.id.scope != scope } + page).sorted { $0.id.scope < $1.id.scope },
+      uniquingIDsWith: { first, _ in first }
     )
   }
 }

@@ -769,6 +769,103 @@ struct SessionListCronTests {
     #expect(store.state.expandedCronJobID == "job1")
   }
 
+  /// How far a search is when the answer to Run now comes.
+  enum SearchStage: CaseIterable { case typed, asked, shown }
+
+  /// A list load would put the profile's ordinary chats in place of the search results.
+  @Test(arguments: SearchStage.allCases)
+  func runNowSuccessDuringASearchKeepsTheSearch(stage: SearchStage) async {
+    let clock = TestClock()
+    let trigger = AgentUpdateTests.Gate()
+    let queries = LockIsolated<[String]>([]), listLoads = LockIsolated(0)
+    let chat = Session(id: "chat", title: "Ordinary"), hit = Session(id: "hit", title: "Digest")
+    let store = TestStore(
+      initialState: SessionListFeature.State(
+        connection: connection, sessions: [chat], statusSessions: [chat],
+        cronJobs: [CronJob(id: "job1", name: "Digest")]
+      )
+    ) {
+      SessionListFeature()
+    } withDependencies: {
+      $0.date = .constant(now)
+      $0.continuousClock = clock
+      $0.hermesREST.triggerCronJob = { @Sendable _, _, _ in await trigger.wait() }
+      $0.hermesREST.sessions = { @Sendable _, _, _, _, _ in
+        listLoads.withValue { $0 += 1 }
+        return [chat]
+      }
+      $0.hermesREST.cronJobs = { @Sendable _, _ in [CronJob(id: "job1", name: "Digest")] }
+      $0.hermesREST.search = { @Sendable _, query, _ in
+        let isFirst = queries.withValue { $0.append(query); return $0.count == 1 }
+        // Still on its way when the answer to Run now comes.
+        if stage == .asked, isFirst { try await Task.never() }
+        return [hit]
+      }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.triggerCronJob(id: "job1"))
+    await store.send(.binding(.set(\.searchQuery, "digest")))
+    if stage != .typed {
+      await clock.advance(by: .milliseconds(300))
+      await waitUntil { queries.value.count == 1 }
+    }
+    if stage == .shown {
+      await store.receive(\.chatsLoaded)
+      #expect(store.state.searchResults == [hit])
+    }
+
+    trigger.open()
+    await store.receive(\.cronJobActionFinished)
+    await store.finish()
+    await store.skipReceivedActions()
+    #expect(store.state.searchResults == [hit])
+    #expect(store.state.statusSessions == [chat])
+    #expect(store.state.isLoading == false)
+    #expect(queries.value == Array(repeating: "digest", count: stage == .typed ? 1 : 2))
+    #expect(listLoads.value == 0)
+  }
+
+  @Test func runNowSuccessLoadsOnlyTheJobsProfile() async {
+    let job = CronJobID.test("job1", profile: "work")
+    let asked = LockIsolated<Set<String>>([])
+    let run = Session(id: .test("local-new", profile: "work"), messageCount: 1, source: "cron")
+    let store = TestStore(
+      initialState: SessionListFeature.State(
+        connection: connection, selectedTab: .cron,
+        profiles: [Profile(name: "default", isDefault: true), Profile(name: "work")],
+        profilesSupported: true, cronJobs: [CronJob(id: job, name: "Digest")],
+        expandedCronJobID: job, expandedCronRuns: []
+      )
+    ) {
+      SessionListFeature()
+    } withDependencies: {
+      $0.date = .constant(now)
+      $0.continuousClock = TestClock()
+      $0.hermesREST.triggerCronJob = { @Sendable _, _, _ in }
+      $0.hermesProfiles.sessions = { @Sendable _, profile, _, _, _, _, _ in
+        asked.withValue { _ = $0.insert("sessions \(profile)") }
+        return []
+      }
+      $0.hermesREST.cronJobs = { @Sendable _, profile in
+        asked.withValue { _ = $0.insert("jobs \(profile ?? "nil")") }
+        return [CronJob(id: job, name: "Digest")]
+      }
+      $0.hermesREST.cronJobRuns = { @Sendable _, id, profile, _ in
+        asked.withValue { _ = $0.insert("runs \(id) \(profile ?? "nil")") }
+        return [run]
+      }
+    }
+    store.exhaustivity = .off
+
+    await store.send(.triggerCronJob(id: job))
+    await store.receive(\.cronJobActionFinished)
+    await store.finish()
+    await store.skipReceivedActions()
+    #expect(asked.value == ["sessions work", "jobs work", "runs job1 work"])
+    #expect(store.state.expandedCronRuns == [run])
+  }
+
   /// The pills filter on the phone: the jobs stay loaded, but an expanded job they hide closes.
   @Test func aProfileSwitchClearsTheExpandedJobAndItsRuns() async {
     let store = TestStore(

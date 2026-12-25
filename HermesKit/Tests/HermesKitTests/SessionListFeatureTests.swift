@@ -492,7 +492,7 @@ struct SessionListFeatureTests {
     }
     #expect(prefs.loadPinMigration(store.state.connection.serverID)?.pendingIDs == ["default-pin", "off-page"])
     await store.send(.sessionsResponse(.success([Session(id: "default-pin", pinned: false)]))) {
-      $0.sessions = [Session(id: workPin, pinned: true), Session(id: "default-pin", pinned: false)]
+      $0.sessions = [Session(id: "default-pin", pinned: false), Session(id: workPin, pinned: true)]
       $0.seenCounts["default-pin"] = 0
       $0.pinMutations["default-pin"] = .init(pinned: true, previousIndex: 1, profileName: "default")
       if !$0.isSearching { $0.statusSessions = $0.sessions }

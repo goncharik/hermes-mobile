@@ -14,6 +14,9 @@ The merge, the filter and the grouping are pure (`Models/SessionScope.swift`); t
 - The unit is a `SessionScope` (server + profile). Each loads by itself, in its own effect
   (`CancelID.fetch(scope)`), with the two source slices and then the cron jobs. Its answer replaces
   only its own rows (`replaceRows(of:with:)`), so rows appear as each scope answers.
+- Merged rows and cron jobs are kept in the fixed order of `SessionScope` (server id, then profile
+  name), and in the server's own order inside one scope. Rows that a list sorts as equal therefore
+  never swap when the scopes answer in another order.
 - `pendingScopes` = asked, not answered; `isLoading` derives from it. The poll skips a pending scope,
   or a slow server would be started over every 10 s and never answer.
 - A load always covers everything. The widgets, the Live Activity and the badge need it; the pills
@@ -291,8 +294,10 @@ announced.
 
 **Job actions** (context menu): Run now / Pause / Resume / Delete, all through
 `performCronAction` (`cronActionInFlightIDs` double-fire guard; **no optimistic job-state
-mutation**). Success reconciles by kind (`CronJobActionKind`): Run now → full `load` (sessions +
-jobs + the expanded job's runs, so the new run appears); pause/resume → jobs-only refetch.
+mutation**). Success reconciles by kind (`CronJobActionKind`): Run now → `load` of the job's own
+server and profile (sessions + jobs + the expanded job's runs, so the new run appears), or, while a
+search is active, the search again (a list load would replace its results; closing the search reloads
+the list); pause/resume → jobs-only refetch.
 **Delete** raises a `ConfirmationDialogState` (title names the job; presented via
 `.bottomActionSheet`) and is NOT optimistic: the row stays until `DELETE /api/cron/jobs/{id}`
 returns. A confirm that hits the in-flight guard is never dropped silently: it banners

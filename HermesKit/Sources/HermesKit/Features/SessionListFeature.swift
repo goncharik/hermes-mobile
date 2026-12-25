@@ -1231,7 +1231,10 @@ public struct SessionListFeature {
           let others = state.cronJobs.filter {
             isUnscoped ? $0.id.serverID != scope.serverID : $0.id.scope != scope
           }
-          state.cronJobs = IdentifiedArray(others + jobs, uniquingIDsWith: { first, _ in first })
+          state.cronJobs = IdentifiedArray(
+            (others + jobs).sorted { $0.id.scope < $1.id.scope },
+            uniquingIDsWith: { first, _ in first }
+          )
           // A job removed elsewhere (desktop, CLI, a one-shot finishing) takes its expansion
           // with it, so nothing keeps polling its runs.
           return collapseHiddenCronJob(&state)
@@ -1335,11 +1338,14 @@ public struct SessionListFeature {
           state.loadError = error.message
           return .none
         }
-        // Success → reconcile from the server. A trigger just spawned a run session, so do
-        // the full load (sessions + jobs + the expanded job's runs); pause/resume only
-        // changed the job, so a jobs-only refetch avoids churning the list.
+        // Success → reconcile from the server. A trigger just spawned a run session, so load
+        // the job's server and profile (sessions + jobs + the expanded job's runs); pause/resume
+        // only changed the job, so a jobs-only refetch avoids churning the list.
         switch kind {
         case .trigger:
+          // A list load would put ordinary chats in place of the search results: ask the search
+          // again instead. Closing it reloads the list, with the new run.
+          if state.isSearching { return load(&state) }
           reloadPrefs(&state)
           return load([loadedScope(of: id, state)], &state)
         case .pauseResume:

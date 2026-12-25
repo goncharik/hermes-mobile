@@ -96,6 +96,67 @@ struct MergedSessionListTests {
     #expect(nested?.id == branch.id)
   }
 
+  /// Rows equal in all that a list sorts by have one order, whoever answers first or last.
+  @Test func equalRowsNeverSwap() async {
+    let fixed = [Self.homeDefault, Self.homeFamily, Self.workCoder, Self.workDefault]
+    // Two per scope: inside one, the server's order counts.
+    let chatIDs = fixed.flatMap { [Self.id("z", $0), Self.id("a", $0)] }
+    let jobIDs = fixed.flatMap { [Self.job("z", $0).id, Self.job("a", $0).id] }
+    let nextRun = Self.now.addingTimeInterval(3600)
+    let orders = [fixed, fixed.reversed(), [fixed[2], fixed[0], fixed[3], fixed[1]]]
+    let home = await emptyHome()
+
+    for first in orders {
+      let store = app(AppFeature.State(home: home))
+      // The first load, then a refresh in every order.
+      for order in [first] + orders {
+        for scope in order {
+          let chats = ["z", "a"].map { Self.chat($0, scope, minutesAgo: 5) }
+          let jobs = ["z", "a"].map {
+            CronJob(id: Self.job($0, scope).id, name: "Morning briefing", nextRunAt: nextRun)
+          }
+          store.send(.home(.chatsLoaded(scope, .success(chats), replacesAll: false)))
+          store.send(.home(.cronJobsLoaded(scope, .success(jobs))))
+        }
+        #expect(list(store).chronologicalSessions.map(\.id) == chatIDs)
+        #expect(list(store).statusSessions?.ids.elements == chatIDs)
+        #expect(list(store).sortedCronJobs.map(\.id) == jobIDs)
+      }
+    }
+  }
+
+  /// The server ranks the hits of one server and profile; neither date nor id reorders them.
+  @Test func aSearchInOneProfileKeepsTheServersOrder() async {
+    let ranked = ["m", "z", "a"]
+    @Sendable func hits(_ scope: SessionScope) -> [Session] {
+      zip(ranked, [30, 10, 20]).map { Self.chat($0, scope, minutesAgo: $1) }
+    }
+    let store = await launchedApp {
+      $0.hermesREST.search = { @Sendable connection, _, profile in
+        hits(SessionScope(serverID: connection.serverID, profileName: profile))
+      }
+    }
+    store.send(.home(.profilePicked(Self.workCoder)))
+    store.send(.home(.binding(.set(\.searchQuery, "word"))))
+    await advanceUntil(clock, step: .milliseconds(100), limit: 20) {
+      list(store).searchResults.contains { $0.sessionID == "m" } && !list(store).isLoading
+    }
+    #expect(list(store).searchResults.map(\.id) == ranked.map { Self.id($0, Self.workCoder) })
+
+    // Nor does the order in which several answer change the ranking inside each.
+    var home = await emptyHome()
+    home.searchQuery = "word"
+    for order in [Self.allScopes, Self.allScopes.reversed()] {
+      let store = app(AppFeature.State(home: home))
+      for scope in order {
+        store.send(.home(.chatsLoaded(scope, .success(hits(scope)), replacesAll: scope == order[0])))
+      }
+      for scope in order {
+        #expect(list(store).sessions.filter { $0.id.scope == scope }.map(\.sessionID) == ranked)
+      }
+    }
+  }
+
   // MARK: The pills
 
   @Test func eachPillNarrowsEveryList() async {
@@ -838,6 +899,16 @@ private extension MergedSessionListTests {
           .isSuperset(of: loaded.flatMap { agents.jobs.value[$0] ?? [] }.map(\.id))
     }
     return store
+  }
+
+  /// A list that knows every server and profile and has no rows yet, so a test decides who
+  /// answers first.
+  func emptyHome() async -> SessionListFeature.State {
+    var home = list(await launchedApp())
+    home.sessions = []
+    home.statusSessions = nil
+    home.cronJobs = []
+    return home
   }
 }
 
