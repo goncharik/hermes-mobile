@@ -1959,8 +1959,8 @@ public struct SessionListFeature {
 
     case .installPushPlugin:
       // The push guide's "Ask agent" → leave Settings and open a new chat with the install
-      // prompt pre-filled. A chat opens on this list's server only.
-      guard isOwn else { return .none }
+      // prompt pre-filled, on the server of that page, whichever one this list runs. The page
+      // asks only with a sign-in (`SettingsServer.canAskAgent`).
       state.closeSettingsTab()
       return .send(.delegate(.createSession(
         initialComposerText: PushSetup.installPrompt, server: connection.serverID

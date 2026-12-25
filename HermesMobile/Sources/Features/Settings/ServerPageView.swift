@@ -25,8 +25,8 @@ struct ServerPageView: View {
         // purely informational: an installed-but-outdated plugin is exactly the case that
         // needs an action here.
         pluginInstalled: store.pushAvailable,
-        // A new chat opens on the server the app runs, so only its page can ask its agent.
-        onAskAgent: store.info.isRunning
+        // The chat opens on this page's server; without a sign-in there the button is hidden.
+        onAskAgent: store.info.canAskAgent
           ? {
             showingPushGuide = false
             store.send(.askAgentToInstallTapped)

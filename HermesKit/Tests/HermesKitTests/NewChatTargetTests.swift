@@ -452,6 +452,36 @@ struct NewChatTargetTests {
     await end(ask)
   }
 
+  /// "Ask agent" on the page of a server the app does not run.
+  @Test func askAgentChatOpensOnThePagesServer() async {
+    preferences.rememberNewChat(on: .test, profileName: "work")
+    let store = makeStore()
+    let page = ServerConnection(
+      serverID: .other, baseURL: URL(string: "http://studio.tailnet:9119")!, auth: .token("tok-2")
+    )
+    await store.send(.home(.selectTab(.settings)))
+    await store.send(.home(.settings(.presented(.delegate(.server(page, .installPushPlugin))))))
+    await store.receive(\.home.delegate.createSession)
+    #expect(store.state.home?.settings == nil)
+    expectTarget(store, .other, nil)
+    #expect(store.state.liveChat?.connection == page)
+
+    // The chat connects and moves into the server's default profile, with the prompt kept.
+    await store.send(.liveChat(.task))
+    await store.receive(\.newChatProfilesLoaded)
+    await store.receive(\.switchLiveChat)
+    await store.receive(\.liveChat.gatewayFrame)
+    expectTarget(store, .other, "default")
+    #expect(store.state.liveChat?.composerText == PushSetup.installPrompt)
+    #expect(store.state.liveChat?.transcript.isEmpty == true)
+    #expect(calls.creates.value.isEmpty)
+
+    #expect(preferences.loadLastUsedServer() == .test)
+    #expect(preferences.loadLastUsedProfile(.test) == "work")
+    #expect(preferences.loadLastUsedProfile(.other) == nil)
+    await end(store)
+  }
+
   @Test func theIPadSeatFollowsTheLastUsedPair() async {
     preferences.rememberNewChat(on: .other, profileName: "coder")
     let store = makeStore(listProfile: "home")

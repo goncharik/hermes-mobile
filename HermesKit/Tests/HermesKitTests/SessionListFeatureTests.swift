@@ -4025,6 +4025,24 @@ struct SessionListFeatureTests {
     await store.receive(\.delegate.createSession)
   }
 
+  @Test func askAgentOnAnotherServersPageOpensTheChatThere() async {
+    let other = ServerConnection(
+      serverID: .other, baseURL: URL(string: "http://other.tailnet:9119")!, auth: .token("tok2")
+    )
+    var initial = SessionListFeature.State(connection: connection, selectedTab: .settings)
+    initial.settings = SettingsFeature.State(connection: connection)
+    let store = TestStore(initialState: initial) { SessionListFeature() }
+
+    await store.send(.settings(.presented(.delegate(.server(other, .installPushPlugin))))) {
+      $0.settings = nil
+      $0.selectedTab = .sessions
+    }
+    await store.receive {
+      guard case let .delegate(.createSession(text, server)) = $0 else { return false }
+      return text == PushSetup.installPrompt && server == .other
+    }
+  }
+
   // MARK: Settings tab
 
   /// Selecting the Settings tab seeds its state; re-tapping it keeps that state (and any

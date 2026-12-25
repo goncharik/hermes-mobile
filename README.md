@@ -50,9 +50,10 @@ away from your desk and still keep your agent moving.
   resume or start a new one. Cron jobs get their own tab: see each job's status and
   recent runs, and run, pause, resume or delete it.
 - **Switch profiles.** Keep multiple Hermes profiles on one agent and switch between
-  them with one tap from a Safari-style header pill — each profile has its own scoped session list,
-  and new chats are created under the selected one. Create custom profiles (with an
-  optional SOUL.md) right from the app.
+  them with one tap from a Safari-style header pill — each profile has its own scoped session list.
+  A new chat starts in the profile of the last new chat you sent, whichever one the list shows;
+  you can change it on the new chat screen before the first message. Create custom profiles
+  (with an optional SOUL.md) right from the app.
 - **Watch it work.** Streaming responses render as native Markdown. A running turn shows
   the agent's live status and an elapsed timer; when it finishes, its tool calls, reasoning
   and interim commentary fold behind one "Worked for …" line above the reply. Expand it to
@@ -143,7 +144,8 @@ away from your desk and still keep your agent moving.
 - **Start a chat without opening the app first.** "New Hermes chat" and "Dictate to Hermes"
   work from Shortcuts, Siri, Spotlight and the app icon's long-press menu with no setup, and
   can be assigned to the Action button (iPhone 15 Pro and later): the app opens on a fresh
-  chat under your selected profile, and the dictation shortcut starts the mic as soon as the chat appears.
+  chat in the profile of the last new chat you sent (change it there before the first message),
+  and the dictation shortcut starts the mic as soon as the chat appears.
 - **Keep an eye on it from the Home Screen.** A quick-actions widget starts a chat, a photo
   or a dictation in one tap; a sessions widget lists your latest sessions with which ones are
   working or waiting on you; New Chat and Dictate controls sit in Control Center and on the

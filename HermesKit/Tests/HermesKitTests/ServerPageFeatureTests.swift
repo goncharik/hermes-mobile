@@ -511,6 +511,38 @@ struct ServerPageFeatureTests {
     #expect(store.state.signIn?.serverID == .other)
   }
 
+  /// The push guide's "Ask agent" needs a sign-in on the page's server, not the running server.
+  @Test func askAgentIsOfferedOnEverySignedInServer() async {
+    func page(auth: AuthSession, isRunning: Bool) -> TestStoreOf<ServerPageFeature> {
+      TestStore(
+        initialState: ServerPageFeature.State(info: SettingsServer(
+          server: servers[1],
+          connection: ServerConnection(
+            serverID: .other, baseURL: URL(string: servers[1].address)!, auth: auth
+          ),
+          isRunning: isRunning
+        ))
+      ) {
+        ServerPageFeature()
+      }
+    }
+
+    let signedIn = page(auth: .token("tok2"), isRunning: false)
+    #expect(signedIn.state.info.canAskAgent)
+    await signedIn.send(.askAgentToInstallTapped)
+    await signedIn.receive(\.delegate.installPushPlugin)
+
+    let signedOut = page(auth: .token(""), isRunning: false)
+    #expect(!signedOut.state.info.canAskAgent)
+    await signedOut.send(.askAgentToInstallTapped)
+
+    // The running server offers it whatever its sign-in is.
+    let running = page(auth: .token(""), isRunning: true)
+    #expect(running.state.info.canAskAgent)
+    await running.send(.askAgentToInstallTapped)
+    await running.receive(\.delegate.installPushPlugin)
+  }
+
   /// Another user on the page of a server the app does not run: only that server's stored data
   /// goes. The running server's list, chats and prefs stay.
   @Test(arguments: [true, false])

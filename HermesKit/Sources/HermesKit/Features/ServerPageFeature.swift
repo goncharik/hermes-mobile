@@ -25,7 +25,7 @@ public struct SettingsServer: Equatable, Identifiable, Sendable {
   public var server: Server
   /// Carries an empty token until the sign-in of a server the app does not run is read.
   public var connection: ServerConnection
-  /// The app runs this server (the first listed one): the session list and the chats are its.
+  /// The app runs this server (the first listed one).
   public var isRunning: Bool
   public var problem: ServerProblem?
   /// The `/api/status` version; `nil` hides the Agent row.
@@ -38,6 +38,10 @@ public struct SettingsServer: Equatable, Identifiable, Sendable {
   var signInUnreadable = false
 
   public var id: ServerID { server.id }
+
+  /// Whether the push guide offers "Ask agent". A new chat opens on any listed server the app can
+  /// sign in to: the running one, or one whose stored sign-in was read.
+  public var canAskAgent: Bool { isRunning || connection.auth != .token("") }
 
   public init(
     server: Server, connection: ServerConnection, isRunning: Bool = true,
@@ -497,8 +501,8 @@ public struct ServerPageFeature {
         return .none
 
       case .askAgentToInstallTapped:
-        // A new chat opens on the server the app runs, so the prompt is offered only there.
-        guard state.info.isRunning else { return .none }
+        // The chat opens on this page's server, which needs a sign-in for it.
+        guard state.info.canAskAgent else { return .none }
         return .send(.delegate(.installPushPlugin))
 
       // MARK: Profiles

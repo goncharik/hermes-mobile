@@ -9,7 +9,7 @@ import HermesKit
 // runs in the intent. The bridge buffers an intent that races the store's `.task` observer on
 // a cold launch, and `AppFeature` stashes it until `home` exists, so nothing is dropped.
 
-/// Open the app on a fresh chat under the selected profile.
+/// Open the app on a fresh chat, on the server and profile of the last new chat that was sent.
 struct StartNewSessionIntent: AppIntent {
   static let title: LocalizedStringResource = "New Hermes chat"
   static let description = IntentDescription(

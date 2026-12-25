@@ -90,8 +90,9 @@ must outlive it does not run there (profiles and the update, below).
   the server, and a server the app does not run changes only its stored data. A refusal shows on the page while it is open, else on
   the list.
 - **Notifications.** Plugin version, plugin update, test notification and the push guide
-  (`docs/features/push-notifications.md`). The guide's "Ask agent" shows only on the running
-  server's page: a new chat opens on that server.
+  (`docs/features/push-notifications.md`). The guide's "Ask agent" opens a new chat on
+  the page's server. It shows on the running server's page and on that of any other server with a
+  stored sign-in (`SettingsServer.canAskAgent`).
 
 What the rest of the app must follow goes up as `SettingsFeature`'s `.server(connection, delegate)`,
 the connection being the page's; `SessionListFeature.reduceServerPage` decides by
