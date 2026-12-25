@@ -32,6 +32,9 @@ public struct ChatSnapshotClient: Sendable {
   /// deleted session must never repaint from the cache). Keeps the draft: it runs when the
   /// delete starts, before the server confirms it.
   public var deleteSnapshot: @Sendable (_ id: ChatID) -> Void
+  /// The profile this phone last had a chat in, by its session id alone: a push names nothing
+  /// else. `nil` = the phone never had the chat, or only without a known profile.
+  public var storedProfile: @Sendable (_ server: ServerID, _ sessionID: String) -> String?
   /// Read a chat's unsent draft, if any.
   public var loadDraft: @Sendable (_ id: ChatID) -> String?
   /// Save a chat's unsent text exactly as typed; blank text removes the draft.
@@ -82,6 +85,7 @@ public extension ChatSnapshotClient {
       clearTurnAnchor: { _ in },
       turnAnchor: { _ in nil },
       deleteSnapshot: { _ in },
+      storedProfile: { _, _ in nil },
       loadDraft: { _ in nil },
       saveDraft: { _, _, _ in },
       deleteDraft: { _ in },
@@ -104,6 +108,7 @@ public extension ChatSnapshotClient {
       clearTurnAnchor: { try? store.clearTurnAnchor($0) },
       turnAnchor: { try? store.turnAnchor($0) ?? nil },
       deleteSnapshot: { try? store.deleteSnapshot($0) },
+      storedProfile: { try? store.profile(on: $0, sessionID: $1) ?? nil },
       loadDraft: { try? store.loadDraft($0) ?? nil },
       saveDraft: { try? store.saveDraft($0, text: $1, updatedAt: $2) },
       deleteDraft: { try? store.deleteDraft($0) },

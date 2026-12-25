@@ -224,6 +224,27 @@ struct ChatSnapshotStore {
     )
   }
 
+  /// The profile this phone last saved a chat under, when only its server and session id are
+  /// known. Drafts don't count: one can be typed before the server confirmed the chat's profile.
+  func profile(on server: ServerID, sessionID: String) throws -> String? {
+    try queue.read { db in
+      try String.fetchOne(
+        db,
+        sql: """
+          SELECT "profile" FROM (
+            SELECT "profile", "updated_at" AS "at" FROM "sessions"
+            WHERE "server_id" = :server AND "session_id" = :session
+            UNION ALL
+            SELECT "profile", "started_at" AS "at" FROM "turn_anchors"
+            WHERE "server_id" = :server AND "session_id" = :session
+          )
+          WHERE "profile" <> '' ORDER BY "at" DESC LIMIT 1
+          """,
+        arguments: ["server": server.rawValue, "session": sessionID]
+      )
+    }
+  }
+
   private static func delete(_ id: ChatID, from tables: [String], _ db: Database) throws {
     let match = matching(id)
     for table in tables {

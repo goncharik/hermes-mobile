@@ -802,6 +802,10 @@ throws to the caller's own catch, which banners (`.promptSubmitFailed`,
 slash pipeline: exec → directive / `command.dispatch` fallback / alias hop) threads one
 `HealCursor` through its RPCs, so it heals at most once and every later RPC targets the healed id.
 
+The hydrate's own `session.resume` recreates on the same error, with one exception: a chat opened by
+a push or widget tap that was never hydrated shows "not found" instead
+(`docs/features/push-notifications.md`, "Which profile a tap opens").
+
 On a canonical session-authority host (`session_authority: true` on the ready, v0.22.3+),
 `prompt.submit` must carry a `submission_id` or it is refused with `invalid_params` (#158). The
 reducer mints one per user send (`mintSubmissionID`) and threads it through that send's heal

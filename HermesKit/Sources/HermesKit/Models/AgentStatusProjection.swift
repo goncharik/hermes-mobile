@@ -37,12 +37,13 @@ public struct AgentStatusProjection: Equatable, Sendable {
   ///   - needsInput: `AppFeature.State.needsInputSessionIDs`.
   ///   - slotRunning: the live slot's session id and running flag; it overrides that row's
   ///     polled `isActive` (the slot's events are authoritative). `nil` when there is no slot,
-  ///     its id hasn't resolved, or it belongs to another profile than the list.
+  ///     its id hasn't resolved, or it is on another server than the list.
   ///   - slotSession: the live slot as a row, used only when `sessions` doesn't carry its id
-  ///     yet (a new chat the list hasn't fetched since it was created) and the slot is running
-  ///     or needs input — so the first turn of a new chat counts at once.
+  ///     (a new chat the list hasn't fetched since it was created, or a chat in another profile
+  ///     than the list shows) and the slot is running or needs input — so the first turn of a new
+  ///     chat counts at once.
   ///   - showsTitles: the "Show session titles" pref.
-  ///   - profile: the list's wire profile, stamped on every row for the `openSession` link.
+  ///   - profile: the wire profile of a row, stamped on it for the `openSession` link.
   ///   - finishedByPush: sessions a turn-complete / error push reported over while the app was
   ///     backgrounded (`AppFeature.State.pushFinishedSessionIDs`). Overrides the live slot's
   ///     running flag and its needs-input card, both stale with its socket down; the list row
@@ -56,7 +57,7 @@ public struct AgentStatusProjection: Equatable, Sendable {
     slotRunning: (id: ChatID, running: Bool)?,
     slotSession: Session? = nil,
     showsTitles: Bool,
-    profile: String?,
+    profile: (ChatID) -> String?,
     finishedByPush: Set<ChatID> = []
   ) -> AgentStatusProjection {
     var slotRunning = slotRunning
@@ -91,7 +92,7 @@ public struct AgentStatusProjection: Equatable, Sendable {
           workspace: session.workspaceName.map(clamped),
           status: status,
           updatedAt: session.updatedAt,
-          profile: profile
+          profile: profile(session.id)
         ))
       }
       .sorted { lhs, rhs in

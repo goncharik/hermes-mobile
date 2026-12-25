@@ -899,7 +899,7 @@ struct SessionListCronTests {
     await store.send(.cronRunTapped(id: run.id)) {
       $0.seenCounts[run.id] = 5
     }
-    await store.receive(\.delegate.openSession, run)
+    await store.receive { $0[case: \.delegate.openSession]?.0 == run }
   }
 
   @Test func cronRunTappedOpensARunOutsideTheListSlice() async {
@@ -914,7 +914,7 @@ struct SessionListCronTests {
     }
 
     await store.send(.cronRunTapped(id: run.id))
-    await store.receive(\.delegate.openSession, run)
+    await store.receive { $0[case: \.delegate.openSession]?.0 == run }
   }
 
   @Test func cronRunTappedIgnoresScriptRowsAndUnknownIDs() async {

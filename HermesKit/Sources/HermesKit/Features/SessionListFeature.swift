@@ -793,7 +793,8 @@ public struct SessionListFeature {
 
     @CasePathable
     public enum Delegate {
-      case openSession(Session)
+      /// `byID`: a push or widget tap named the session (`ChatFeature.State.isOpenedByID`).
+      case openSession(Session, byID: Bool = false)
       /// Open a NEW chat, on the last used server and profile or, for the push card and the
       /// push guide, on `server`. `initialComposerText` (when non-nil) is pre-filled in the composer
       /// but NOT sent — used by the push "Ask agent to install" flow so the user reviews + sends.

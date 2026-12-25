@@ -27,7 +27,7 @@ struct AgentStatusProjectionTests {
   ) -> AgentStatusProjection? {
     AgentStatusProjection.make(
       sessions: sessions, needsInput: needsInput, slotRunning: slotRunning,
-      slotSession: slotSession, showsTitles: showsTitles, profile: profile
+      slotSession: slotSession, showsTitles: showsTitles, profile: { _ in profile }
     )
   }
 
@@ -279,19 +279,51 @@ struct AppAgentStatusTests {
     #expect(state.agentStatus?.activeCount == 2)
   }
 
-  @Test func slotRunningOverridesOnlyInTheListsProfile() {
+  @Test func slotRunningOverridesOnlyItsOwnRow() {
     var chat = ChatFeature.State(connection: connection, resumeStoredID: "s1", profileName: "work")
     chat.isSending = true
     var state = AppFeature.State(
-      home: home(statusSessions: [Session(id: "s1", isActive: false)], profile: "work"),
+      home: home(
+        statusSessions: [Session(id: .test("s1", profile: "work"), isActive: false)],
+        profile: "work"
+      ),
       liveChat: chat
     )
-    #expect(state.agentStatus?.rows.first?.status == .working)
-    #expect(state.agentStatus?.rows.first?.profile == "work")
+    #expect(state.agentStatus?.rows.map(\.status) == [.working])
+    #expect(state.agentStatus?.rows.map(\.profile) == ["work"])
 
     // The same id opened under another profile is a different session.
     state.liveChat?.profileName = "personal"
-    #expect(state.agentStatus?.rows.first?.status == .idle)
+    #expect(state.agentStatus?.rows.first { $0.profile == "work" }?.status == .idle)
+  }
+
+  /// A new chat goes to the last used profile, which need not be the one the list shows. Its turn
+  /// counts all the same, and its row links to the chat's own profile.
+  @Test func aRunningChatOfAnotherProfileThanTheListCounts() {
+    var chat = ChatFeature.State(connection: connection, resumeStoredID: "new", profileName: "work")
+    chat.isSending = true
+    var state = AppFeature.State(
+      home: home(statusSessions: [Session(id: "old", isActive: true)], profile: "default"),
+      liveChat: chat
+    )
+    #expect(state.agentStatus?.activeCount == 2)
+    #expect(state.agentStatus?.rows.first { $0.id == "new" }?.profile == "work")
+    #expect(state.agentStatus?.rows.first { $0.id == "old" }?.profile == "default")
+
+    // Its turn ended: the list still doesn't carry it, so its row goes.
+    state.liveChat?.isSending = false
+    #expect(state.agentStatus?.rows.map(\.id) == ["old"])
+
+    // A chat on another server stays out: a row's link names no server.
+    var elsewhere = ChatFeature.State(
+      connection: ServerConnection(
+        serverID: .other, baseURL: connection.baseURL, auth: .token("tok-2")
+      ),
+      resumeStoredID: "new", profileName: "work"
+    )
+    elsewhere.isSending = true
+    state.liveChat = elsewhere
+    #expect(state.agentStatus?.rows.map(\.id) == ["old"])
   }
 
   /// A new chat's first turn: its session isn't in the list yet (the compact list doesn't poll

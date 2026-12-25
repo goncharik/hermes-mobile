@@ -218,9 +218,9 @@ public struct AppFeature {
 
     /// What `agentStatus` is built from — the cheap key the surfaces edge watches, so the
     /// projection is only built when an input moved (not on every streaming frame). The live
-    /// slot's running flag overrides its row only when the slot is on the list's server and in
-    /// its profile (the same rule as the row-glow patch): no other id can be in these rows. A slot
-    /// the list doesn't carry yet (a new chat) brings its own row, titled by its first prompt.
+    /// slot's running flag overrides its row. A slot the list doesn't carry (a new chat not
+    /// fetched yet, or one in another profile than the list shows) brings its own row, titled by
+    /// its first prompt. Only on the list's server: a row's link names no server.
     var agentStatusInputs: AgentStatusInputs? {
       guard let home, let sessions = home.statusSessions else { return nil }
       var inputs = AgentStatusInputs(
@@ -228,10 +228,10 @@ public struct AppFeature {
         sessions: sessions,
         needsInput: needsInputSessionIDs,
         showsTitles: liveActivityShowsTitles,
-        profile: home.scopedProfileName,
+        profilesSupported: home.profilesSupported,
         finishedByPush: pushFinishedSessionIDs
       )
-      if let chat = liveChat, let id = chat.chatID, home.covers(id) {
+      if let chat = liveChat, let id = chat.chatID, id.serverID == home.connection.serverID {
         inputs.slotID = id
         inputs.slotRunning = chat.isRunning
         if sessions[id: id] == nil {
@@ -333,7 +333,8 @@ public struct AppFeature {
     var slotRunning = false
     var slotSession: Session?
     var showsTitles: Bool
-    var profile: String?
+    /// Without the profiles API no row may name a profile.
+    var profilesSupported: Bool
     var finishedByPush: Set<ChatID> = []
 
     var projection: AgentStatusProjection {
@@ -343,7 +344,7 @@ public struct AppFeature {
         slotRunning: slotID.map { ($0, slotRunning) },
         slotSession: slotSession,
         showsTitles: showsTitles,
-        profile: profile,
+        profile: { profilesSupported ? $0.profile.name : nil },
         finishedByPush: finishedByPush
       )
     }
@@ -885,10 +886,12 @@ public struct AppFeature {
         // a stashed cold-launch tap (#46).
         return landOnHome(&state, replaysLaunchAction: false)
 
-      case let .home(.delegate(.openSession(session))):
+      case let .home(.delegate(.openSession(session, byID))):
         guard let home = state.home else { return .none }
         // Carry the active profile so resume/history scope to the right `state.db`.
-        return reduceOpenSession(&state, session: session, profileName: home.scopedProfileName)
+        return reduceOpenSession(
+          &state, session: session, profileName: home.scopedProfileName, byID: byID
+        )
 
       case let .home(.delegate(.createSession(initialComposerText, server))):
         // A prefilled chat (push "Ask agent") is not pristine, so its focus token stays nil.
@@ -1793,11 +1796,14 @@ public struct AppFeature {
   /// on screen → in place; detached slot match (compact only) → re-attach; different
   /// session → slot replacement (marker only in compact). Never stacks.
   ///
-  /// `profile` is the intent's row profile (`nil` = the list's selected profile, which is
-  /// all a push tap knows). A row from ANOTHER profile resumes under that profile without
-  /// changing the list's selection — the chat's own `profileName` scopes its calls, exactly
-  /// as a slot that outlived a profile switch does. Ignored on an agent without the profiles
-  /// API, whose calls must stay profile-less (#114).
+  /// `profile` is the intent's row profile; a push tap knows none (`nil`). Then the session is
+  /// looked up by its id: the live slot, the loaded rows, the profile this phone last had the
+  /// chat in (`ChatSnapshotClient.storedProfile`), else the list's profile. A chat of ANOTHER
+  /// profile resumes under that profile without changing the list's selection — the chat's own
+  /// `profileName` scopes its calls, exactly as a slot that outlived a profile switch does.
+  /// Ignored on an agent without the profiles API, whose calls must stay profile-less (#114).
+  ///
+  /// A session the server does not find shows that; it never becomes a new chat (`byID`).
   ///
   /// `armsApprovalHint` is a push tap's `isApproval`: the in-place branch then arms the #30
   /// recovery hint and drives its consuming hydrate. The other branches need no flag — the
@@ -1844,16 +1850,22 @@ public struct AppFeature {
       }
       return .merge(setBadge(state), read)
     }
-    // A row from another profile than the list shows: open it directly under its own
-    // profile (the list's row, if any, belongs to a different `state.db`).
+    let server = home.connection.serverID
     func bareSession(profileName: String?) -> Session {
-      Session(id: ChatID(
-        serverID: home.connection.serverID, profileName: profileName, sessionID: sessionID
-      ))
+      Session(id: ChatID(serverID: server, profileName: profileName, sessionID: sessionID))
     }
-    if let profile, !Self.isSameProfile(profile, home.scopedProfileName) {
+    let slot = state.liveChat?.chatID.flatMap { isRequested($0) ? Session(id: $0) : nil }
+    let row = home.sessions.first { $0.sessionID == sessionID }
+    // A chat of another profile than the list shows: open it directly under its own profile (the
+    // list's row, if any, belongs to a different `state.db`).
+    var chatProfile = profile
+    if chatProfile == nil, slot == nil, row == nil, home.profilesSupported {
+      chatProfile = chatSnapshot.storedProfile(server, sessionID)
+    }
+    if let chatProfile, !Self.isSameProfile(chatProfile, home.scopedProfileName) {
       return reduceOpenSession(
-        &state, session: bareSession(profileName: profile), profileName: profile
+        &state, session: bareSession(profileName: chatProfile), profileName: chatProfile,
+        byID: true
       )
     }
     // Otherwise share the SAME `openSession` flow a list tap uses: a DETACHED slot match
@@ -1868,19 +1880,16 @@ public struct AppFeature {
     // Otherwise prefer the loaded `Session` (carries a title); fall back to a minimal
     // `Session(id:)` if it isn't in the list (the chat resumes by stored id and hydrates the
     // title).
-    let slot = state.liveChat?.chatID.flatMap { isRequested($0) ? Session(id: $0) : nil }
-    let session = slot
-      ?? home.sessions.first { $0.sessionID == sessionID }
-      ?? bareSession(profileName: home.scopedProfileName)
+    let session = slot ?? row ?? bareSession(profileName: home.scopedProfileName)
     // Opening clears the badge entry + marks current-viewing (handled in the openSession case).
-    return .send(.home(.delegate(.openSession(session))))
+    return .send(.home(.delegate(.openSession(session, byID: true))))
   }
 
   /// Open `session` into the live-chat slot under `profileName` — the body of the list's
   /// `openSession` delegate (which passes the selected profile) and of a cross-profile
-  /// widget open (which passes the row's).
+  /// push or widget open (which passes the chat's). `byID`: see `ChatFeature.State.isOpenedByID`.
   private func reduceOpenSession(
-    _ state: inout State, session: Session, profileName: String?
+    _ state: inout State, session: Session, profileName: String?, byID: Bool
   ) -> Effect<Action> {
     guard let home = state.home else { return .none }
     // Approval-recovery hint (#30 workaround): a badged session (approval push tapped or
@@ -1935,6 +1944,7 @@ public struct AppFeature {
       profileName: profileName
     )
     chat.expectsPendingApproval = expectsApproval
+    chat.isOpenedByID = byID
     guard state.liveChat != nil else {
       seatLiveChat(chat, into: &state)
       return .merge(badge, read)

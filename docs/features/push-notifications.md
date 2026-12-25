@@ -94,11 +94,31 @@ A launch-from-push tap is dropped at two independent points unless both are cove
   call `openSession` directly.
 
 The stash records the persisted server URL at stash time and a login to a **different** server
-drops it (scrubbing its badge entry) instead of replaying — resuming a foreign session id would
-trip the resume self-heal into creating a spurious empty chat; an unknown origin (logged out, no
-stored URL) replays unverified. Home creation seeds the persisted profile selection
-and capability verdict (`makeHomeState`; see `docs/architecture.md`) so the replayed open resumes under the right profile — the replay fires before
-the list's `.task` prefs reload.
+drops it (scrubbing its badge entry) instead of replaying: the session is not there. An unknown
+origin (logged out, no stored URL) replays unverified. Home creation seeds the persisted profile
+selection and capability verdict (`makeHomeState`; see `docs/architecture.md`), because the replay
+fires before the list's `.task` prefs reload; which profile the chat opens in is decided below.
+
+## Which profile a tap opens (#63)
+
+A push names only a session id, and the chat can be in another profile than the list shows: a new
+chat goes to the last used one. `reduceOpenSessionRouting` looks the session up in this order:
+
+1. the live slot (the chat keeps its own profile);
+2. the loaded rows;
+3. the profile this phone last had the chat in (`ChatSnapshotClient.storedProfile`: the snapshots
+   and turn anchors are saved under the exact profile, and they survive a relaunch);
+4. the profile the list shows.
+
+The list's own selection never changes. An agent without the profiles API is always asked without
+a profile (#114).
+
+**A session the server does not find never becomes a new chat.** Such a chat carries
+`ChatFeature.State.isOpenedByID`. Until its first hydrate lands, a "session not found" shows
+`sessionNotFoundMessage` instead of the #17 recreate, with the socket left connected and nothing to
+send to; the next foreground asks again. Step 4 is a guess, so until then the chat's snapshot is not
+saved either: step 3 would read the wrong profile back on the next tap. After the first hydrate it
+is a chat like any other. Widget and Live Activity taps go the same way.
 
 ## Delivered pushes wake the app (#138)
 

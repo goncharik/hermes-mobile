@@ -409,7 +409,10 @@ bullets below are the compressed rules.
   and not detached (compact marker on top, or any slot in regular) → in-place hydrate, no
   navigation; matches a detached slot (compact only) → push marker + `.reattached`;
   different session → replace slot + SET the path (single new marker in compact, empty in
-  regular; never stack). Cold-launch taps replay through this same path.
+  regular; never stack). Cold-launch taps replay through this same path. A push names no profile:
+  the slot, a loaded row, then the profile the phone stored the chat under
+  (`ChatSnapshotClient.storedProfile`) decide, else the list's; a session not found there shows
+  that and never becomes a new chat (`isOpenedByID`).
 - **App Intents and quick actions (#93) only route** (quick actions = dynamic shortcut items
   set via `QuickActionsClient` only while signed in, routed by `QuickActionSceneDelegate`; App
   Shortcuts never reach the long-press menu): `LaunchIntentBridge` → `launchIntentReceived` → the

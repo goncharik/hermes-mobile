@@ -128,7 +128,9 @@ sees one module.
   hint on re-attach / replace; in place it only clears the badge entry. A row from another
   profile than the list's (profiles API present)
   opens directly under the row's profile without changing the list's selection; a `nil`
-  profile or an agent without the profiles API routes exactly like a push tap.
+  profile or an agent without the profiles API routes exactly like a push tap. A session the
+  server does not find shows that and creates no new chat (`docs/features/push-notifications.md`,
+  "Which profile a tap opens").
 - **Its stash remembers the server.** Before `home` exists, `.openSession` records
   `pendingLaunchIntentServerID`; a landing on a different server drops it (the same guard as
   `pendingPushTapServerID`). New-chat intents stay origin-free.
@@ -153,11 +155,13 @@ from `State.agentStatusInputs` (the raw inputs plus the list's connection):
 - **Rules**: interactive sessions only (cron excluded); status from `needsInputSessionIDs` and
   the working flag, never `.unread` (the widgets paint no unread state, and a read flip must
   not churn the mirror). The live slot's running flag overrides its row's polled `isActive`,
-  but only when the slot is in the list's profile (`isSameProfile`), and a delivered
+  matched by the whole `ChatID`, and a delivered
   turn-end push overrides the slot's flag in turn (`finishedByPush`, see "Delivered pushes"
   below). A running or needs-input
-  slot the list doesn't carry yet (a new chat's first turn) gets its own row (`slotSession`),
-  titled by its first prompt.
+  slot the list doesn't carry (a new chat's first turn, or a chat in another profile than the list
+  shows) gets its own row (`slotSession`), titled by its first prompt. Only on the list's server: a
+  row's link names no server.
+- **Each row links under its own profile** (from its `ChatID`; none without the profiles API).
 - **Text is clamped**: every row's title and workspace keeps its first line, cut to
   `maxTextScalars` (120) Unicode scalars with an ellipsis, so an untitled session named by a
   pasted multi-KB prompt can't push the activity content past ActivityKit's ~4 KB limit.

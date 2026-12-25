@@ -769,6 +769,11 @@ public struct ChatFeature {
     /// after the fact, because a new chat's `session.create` handshake writes one too.
     /// Read only by `isUnpromptedNewChat` (and through it the regular-width seat policy).
     let resumesStoredSession: Bool
+    /// Opened by a session id from outside the list (a push or widget tap), so the profile can be
+    /// a guess. Until the first hydrate confirms it, a "session not found" must not start a new
+    /// session in the chat's place, and the chat is not cached under that profile. Set by
+    /// `AppFeature`.
+    var isOpenedByID = false
     /// Set when this chat was opened from a branch `session.create` (#34): the session is
     /// live in server memory but has NO DB row until its first prompt (the server creates
     /// it lazily), so every hydrate must attach by THIS live id via `session.activate` —
@@ -5362,6 +5367,10 @@ public struct ChatFeature {
       + "be recovered after reconnecting. Approve only if you know what it's doing."
   )
 
+  /// What a push or widget tap shows for a session the server does not find (`isOpenedByID`).
+  static let sessionNotFoundMessage =
+    "This chat wasn’t found. It may have been deleted, or it may be in another profile."
+
   /// Apply a server-authoritative `ActivateResponse` into state: bind the live/stored ids,
   /// `applyRuntimeInfo` (model/reasoning/usage), drive the working indicator from the
   /// authoritative `running` flag, rebuild the transcript wholesale from `messages`
@@ -5797,6 +5806,16 @@ public struct ChatFeature {
       state.hasRequestedSession = true // the replayed create is the in-flight request
       state.hasReplayedBranchSeed = true
       return replayBranchSeed(seed, profile: state.profileName)
+    }
+    // A push or widget tap named this session and the server never had it here: it was deleted,
+    // or it lives in another profile. A new session in its place would only hide that. The socket
+    // is fine, so the chat stays connected without a session (nothing can be sent), and the next
+    // foreground asks again.
+    if error.isSessionNotFound, state.isOpenedByID, !state.hasHydrated {
+      state.status = .ready
+      state.liveSessionID = nil
+      state.errorBanner = Self.sessionNotFoundMessage
+      return .none
     }
     // A real server "session not found" from the foreground `session.resume` is NOT a
     // benign socket drop: the stored id the agent had is gone (e.g. it expired/rebuilt).
@@ -6559,7 +6578,8 @@ public struct ChatFeature {
   /// the server and base64 blobs would bloat the cache. An `isUnpromptedNewChat` is skipped
   /// too: its key comes from a `session.create` handshake the server has no DB row for until
   /// the first prompt, so the row would be an empty cache entry for a session the list can
-  /// never show and nothing prunes.
+  /// never show and nothing prunes. So is a chat whose profile is still a guess (`isOpenedByID`):
+  /// the cache is where the next push tap looks the profile up.
   ///
   /// The unsent composer text is saved with it (#183), but synchronously: a queued draft write
   /// could land after the clear of a send. The snapshot write is large, so it stays in an
@@ -6567,6 +6587,7 @@ public struct ChatFeature {
   private func persistSnapshotNow(_ state: State) -> Effect<Action> {
     guard let id = state.chatID, !state.isUnpromptedNewChat else { return .none }
     saveDraft(state)
+    guard !state.isOpenedByID || state.hasHydrated else { return .none }
     let snapshot = ChatSnapshot(
       model: state.model,
       reasoningEffort: state.reasoningEffort,

@@ -254,6 +254,28 @@ struct ChatSnapshotClientTests {
     #expect(client.loadSnapshot("kept") != nil)
   }
 
+  // MARK: - storedProfile
+
+  @Test func storedProfileIsTheLastOneTheChatWasSavedUnder() {
+    let client = ChatSnapshotClient.inMemory()
+    func date(_ seconds: TimeInterval) -> Date { Date(timeIntervalSince1970: seconds) }
+    #expect(client.storedProfile(.test, "s1") == nil)
+
+    // Migrated data has no profile, and a draft is no proof of one.
+    client.saveSnapshot(.pushed("s1", on: .test), ChatSnapshot(updatedAt: date(1)))
+    client.saveDraft(.test("s1", profile: "home"), "text", date(9))
+    #expect(client.storedProfile(.test, "s1") == nil)
+
+    client.saveSnapshot(.test("s1", profile: "default"), ChatSnapshot(updatedAt: date(2)))
+    #expect(client.storedProfile(.test, "s1") == "default")
+    // A turn that was started counts before any snapshot is written.
+    client.setTurnAnchor(.test("s1", profile: "work"), date(3))
+    #expect(client.storedProfile(.test, "s1") == "work")
+
+    #expect(client.storedProfile(.other, "s1") == nil)
+    #expect(client.storedProfile(.test, "s2") == nil)
+  }
+
   // MARK: - wipeAll
 
   @Test func wipeAllClearsSnapshotsAndAnchors() {

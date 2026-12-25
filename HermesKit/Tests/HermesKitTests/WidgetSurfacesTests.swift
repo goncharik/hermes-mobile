@@ -780,7 +780,11 @@ struct WidgetSurfacesTests {
     var content = working(["s1"])
     content.headlineProfile = "work"
     state.liveActivity = seat("a1", content)
-    let rows = [session("s1", active: true)]
+    let rows = [
+      Session(
+        id: .test("s1", profile: "work"), title: "Title s1", updatedAt: updatedAt, isActive: true
+      ),
+    ]
     let store = TestStore(initialState: state) {
       AppFeature()
     } withDependencies: {
@@ -1152,7 +1156,7 @@ struct WidgetSurfacesTests {
       needsInput: ["s1"],
       slotRunning: ("s1", true),
       showsTitles: true,
-      profile: nil,
+      profile: { _ in nil },
       finishedByPush: ["s1"]
     )
     #expect(projection.activeCount == 0)

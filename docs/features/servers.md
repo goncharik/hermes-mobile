@@ -45,9 +45,9 @@ connection and profile. An omitted profile and `default` are the same key (`Prof
   (`resolvingProfiles(from:)`) or a save (`ChatSnapshotStore.resolveProfile`) gives the profile;
   then the exact key replaces it. An exact entry that already exists wins.
 - **A push** names only a session id. It matches the loaded row or the live slot with that id; an
-  approval entry for neither keeps the unknown profile. Its tap looks at the live slot first and
-  opens it under the slot's own profile, whichever profile the list shows by then
-  (`reduceOpenSessionRouting`).
+  approval entry for neither keeps the unknown profile. Its tap opens the chat in the chat's own
+  profile, whichever one the list shows by then: the live slot's, else the one this phone stored the
+  chat under (`docs/features/push-notifications.md`, "Which profile a tap opens").
 
 So a set that can hold such an entry (`pendingApprovalSessionIDs`, `needsInputSessionIDs`) is read
 with `containsMatch` and changed with `insertMatching` / `removeMatching`, never with `contains`.
