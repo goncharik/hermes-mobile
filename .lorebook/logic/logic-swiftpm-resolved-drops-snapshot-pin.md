@@ -2,15 +2,16 @@
 key = "logic-swiftpm-resolved-drops-snapshot-pin"
 kind = "logic"
 state = "active"
-version = "v-e4ea12a3a028e9ba"
-seq = 3
-base = "v-b910b1f104ab7e04"
+version = "v-2eb368913b9bcefa"
+seq = 5
+base = "v-e4ea12a3a028e9ba"
 author = "worker:work"
 human = false
 adr = false
-title = "swift build/test in HermesKit drops the swift-snapshot-testing pin from Package.resolved"
-short = "Restore the pin in HermesKit/Package.resolved after the last swift test; Project.swift fixes the version exactly"
-at = 2026-12-24T18:50:58Z
+title = "HermesKit/Package.swift declares swift-snapshot-testing only to keep its entry in Package.resolved"
+short = "Keep the unused-looking dependency line in HermesKit/Package.swift: without it every swift build/test drops the entry from Package.resolved"
+refs = ["HermesKit/Package.swift", "HermesKit/Package.resolved", "Project.swift"]
+at = 2026-12-25T03:41:37Z
 ```
 
-Running swift build or swift test --package-path HermesKit rewrites HermesKit/Package.resolved: new originHash, swift-snapshot-testing pin removed (that package is used only by the Tuist app test target). After the last run, check git diff main -- HermesKit/Package.resolved and restore it before committing. If HEAD itself has lost the pin, a plain git checkout -- is not enough: take the file from a commit that has it (0fb16f8b). Project.swift requires swift-snapshot-testing .exact("1.19.4"), so a lost pin no longer changes the version used by the snapshot tests; an upgrade must change Project.swift and the pin together.
+swift build / swift test in HermesKit removed the swift-snapshot-testing entry from HermesKit/Package.resolved, because only the Tuist app test target used the package, and automatic commits after the tests landed that loss three times (6819885b, f3ac2369, b38577eb). Since servers#15 HermesKit/Package.swift declares the package at the same exact version as Project.swift. No target there uses it, so SwiftPM warns "not used by any target": expected, do not remove the line. swift test and tuist generate then both leave the file unchanged, and no restore after a test run is needed. AcknowledgementTests (make test) fails when the entry is missing. An upgrade changes Project.swift, Package.swift and the entry together. originHash follows the text of the manifests and is rewritten only when the entries change, so a different originHash alone means nothing.
