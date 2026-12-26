@@ -240,6 +240,42 @@ final class ApprovalCardLayoutTests: XCTestCase {
     )
   }
 
+  /// With no card asking for an answer, a resumed chat must keep the latest message visible
+  /// as the keyboard opens. Closing the keyboard and tapping again must keep the draft editable.
+  @MainActor
+  func testEditingAResumedChatThroughRepeatedKeyboardResizes() throws {
+    let chat = try hostedChat(width: 393, height: 800, raiseACard: false)
+    let host = try XCTUnwrap(chat.window.rootViewController?.view)
+    chat.window.makeKeyAndVisible()
+    chat.relayout()
+    let initialHeight = chat.transcript.bounds.height
+    XCTAssertGreaterThan(chat.transcript.contentSize.height, initialHeight)
+    for index in 1...3 {
+      XCTAssertTrue(chat.composer.becomeFirstResponder())
+      for height: CGFloat in [740, 675, 615, 515] {
+        host.frame.size.height = height
+        host.layoutIfNeeded()
+      }
+      chat.relayout()
+      XCTAssertLessThan(chat.transcript.bounds.height, initialHeight - 200)
+      chat.composer.insertText("a")
+      chat.relayout()
+      XCTAssertEqual(chat.store.composerText, String(repeating: "a", count: index))
+      XCTAssertTrue(chat.composer.isFirstResponder)
+      let view = chat.transcript
+      let target = TranscriptScrollMath.maxOffsetY(
+        contentHeight: view.contentSize.height, viewportHeight: view.bounds.height,
+        topInset: view.adjustedContentInset.top, bottomInset: view.adjustedContentInset.bottom
+      )
+      XCTAssertEqual(view.contentOffset.y, target, accuracy: 0.5)
+      XCTAssertTrue(chat.composer.resignFirstResponder())
+      host.frame.size.height = 800
+      chat.relayout()
+      XCTAssertFalse(chat.composer.isFirstResponder)
+      XCTAssertEqual(chat.store.composerText, String(repeating: "a", count: index))
+    }
+  }
+
   /// **The keyboard itself.** A blocking card cannot be answered from the composer (`canSend`
   /// is false while one stands), and the keyboard costs the card roughly half the screen — the
   /// card lives in the non-scrolling region between the transcript and the composer, which is
